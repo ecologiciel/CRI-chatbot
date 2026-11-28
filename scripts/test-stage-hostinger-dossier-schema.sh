@@ -30,6 +30,8 @@ services:
     networks: [fixture]
   backend:
     image: redis:7-alpine
+    pull_policy: build
+    build: { context: ., dockerfile: Dockerfile }
     entrypoint: ["sleep", "600"]
     environment:
       ENVIRONMENT: development
@@ -57,7 +59,7 @@ git init -q
 git -c user.name=Fixture -c user.email=fixture@example.invalid add scripts docker-compose.hostinger.yml docker-compose.hostinger.local.yml
 git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm fixture
 head=$(git rev-parse HEAD)
-"${c[@]}" up -d --wait postgres backend >/dev/null
+"${c[@]}" up -d --no-build --wait postgres backend >/dev/null
 [[ "$TEST_CANDIDATE" =~ ^[a-z0-9][a-z0-9._/:\-]*$ ]] || exit 1
 printf 'services:\n  backend:\n    image: %s\n' "$TEST_CANDIDATE" > "$root/candidate.yml"
 "${c[@]}" -f "$root/candidate.yml" run --rm --no-deps --entrypoint python --pull never backend -m alembic upgrade 0019d_reply >/dev/null

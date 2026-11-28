@@ -24,6 +24,7 @@ from app.core.tenant import TenantContext
 from app.services.whatsapp.media import (
     MAX_SIZE_AUDIO,
     MAX_SIZE_IMAGE,
+    MediaTooLargeError,
     WhatsAppMediaHandler,
 )
 
@@ -66,7 +67,11 @@ def _make_mock_http_client(
     client = AsyncMock()
     client.__aenter__ = AsyncMock(return_value=client)
     client.__aexit__ = AsyncMock(return_value=False)
-    client.get = AsyncMock(side_effect=[url_response, binary_response])
+    client.get = AsyncMock(return_value=url_response)
+    stream = MagicMock()
+    stream.__aenter__ = AsyncMock(return_value=binary_response)
+    stream.__aexit__ = AsyncMock(return_value=False)
+    client.stream = MagicMock(return_value=stream)
     return client
 
 
@@ -84,6 +89,11 @@ def _make_binary_response(content: bytes = FAKE_IMAGE_BYTES) -> MagicMock:
     resp = MagicMock()
     resp.status_code = 200
     resp.content = content
+
+    async def chunks():
+        yield content
+
+    resp.aiter_raw = chunks
     resp.headers = {"content-length": str(len(content))}
     resp.raise_for_status = MagicMock()
     return resp
@@ -260,6 +270,92 @@ class TestFileTooLarge:
 
 class TestDownloadMetaApi:
     @pytest.mark.asyncio
+    async def test_compressed_response_is_rejected_before_reading(self):
+        binary = _make_binary_response()
+        binary.headers = {"content-encoding": "gzip"}
+        binary.aiter_raw = MagicMock(side_effect=AssertionError("must not read compressed data"))
+        client = _make_mock_http_client(_make_url_response(), binary)
+        with patch("app.services.whatsapp.media.httpx.AsyncClient", return_value=client):
+            result = await WhatsAppMediaHandler().process_media(
+                _make_tenant_context(), "media_123", "image/png"
+            )
+        assert not result.success
+        binary.aiter_raw.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_provider_redirect_is_not_followed(self):
+        hosts = []
+
+        def handle(request):
+            hosts.append(request.url.host)
+            if request.url.host == "graph.facebook.com":
+                return httpx.Response(200, json={"url": FAKE_CDN_URL})
+            return httpx.Response(302, headers={"Location": "https://attacker.example/steal"})
+
+        real_client = httpx.AsyncClient
+
+        def fixture_client(**kwargs):
+            return real_client(transport=httpx.MockTransport(handle), **kwargs)
+
+        with patch("app.services.whatsapp.media.httpx.AsyncClient", side_effect=fixture_client):
+            result = await WhatsAppMediaHandler().process_media(
+                _make_tenant_context(), "media_123", "image/png"
+            )
+        assert not result.success
+        assert hosts == ["graph.facebook.com", "lookaside.fbsbx.com"]
+
+    @pytest.mark.asyncio
+    async def test_stream_stops_before_reading_past_limit(self):
+        binary = _make_binary_response()
+        observed = []
+
+        async def chunks():
+            for value in (b"1234", b"5678", b"should-not-be-read"):
+                observed.append(value)
+                yield value
+
+        binary.aiter_raw = chunks
+        client = _make_mock_http_client(_make_url_response(), binary)
+        with patch("app.services.whatsapp.media.httpx.AsyncClient", return_value=client):
+            with pytest.raises(MediaTooLargeError, match="Media size limit"):
+                await WhatsAppMediaHandler()._download_media(
+                    _make_tenant_context(), "media_123", max_size=6
+                )
+        assert observed == [b"1234", b"5678"]
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://lookaside.fbsbx.com/file",
+            "https://lookaside.fbsbx.com.attacker.example/file",
+            "https://lookaside.fbsbx.com@attacker.example/file",
+            "https://127.0.0.1/file",
+            "https://lookaside.fbsbx.com:444/file",
+            "https://attacker.example/file",
+            "https://lookaside.fbsbx.com/file\r\nX-Injected: yes",
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_untrusted_media_url_never_receives_token(self, url):
+        client = _make_mock_http_client(_make_url_response(url), _make_binary_response())
+        with patch("app.services.whatsapp.media.httpx.AsyncClient", return_value=client):
+            result = await WhatsAppMediaHandler().process_media(
+                _make_tenant_context(), "media_123", "image/png"
+            )
+        assert not result.success
+        assert client.get.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_path_injection_in_media_id_is_rejected(self):
+        client = _make_mock_http_client(_make_url_response(), _make_binary_response())
+        with patch("app.services.whatsapp.media.httpx.AsyncClient", return_value=client):
+            result = await WhatsAppMediaHandler().process_media(
+                _make_tenant_context(), "../other/path", "image/png"
+            )
+        assert not result.success
+        client.get.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_download_meta_api_two_step(self):
         """Verifies 2 GET calls: resolve URL, then download binary."""
         tenant = _make_tenant_context()
@@ -275,8 +371,9 @@ class TestDownloadMetaApi:
         with patches[0], patches[1], patches[2], patches[3]:
             await handler.process_media(tenant, "media_123", "image/png")
 
-        # Exactly 2 GET calls
-        assert mock_client.get.call_count == 2
+        # One metadata request and one streamed download.
+        assert mock_client.get.call_count == 1
+        assert mock_client.stream.call_count == 1
 
         # First call: Meta Graph API
         first_call = mock_client.get.call_args_list[0]
@@ -284,8 +381,8 @@ class TestDownloadMetaApi:
         assert "media_123" in first_call.args[0]
 
         # Second call: CDN URL
-        second_call = mock_client.get.call_args_list[1]
-        assert second_call.args[0] == FAKE_CDN_URL
+        second_call = mock_client.stream.call_args
+        assert second_call.args[:2] == ("GET", FAKE_CDN_URL)
 
 
 class TestUploadToMinio:
@@ -436,7 +533,9 @@ class TestMetaApiError:
         tenant = _make_tenant_context()
         handler = WhatsAppMediaHandler()
         handler.logger = MagicMock()
-        with patch.object(handler, "_download_media", new=AsyncMock(side_effect=RuntimeError("private-token-123"))):
+        with patch.object(
+            handler, "_download_media", new=AsyncMock(side_effect=RuntimeError("private-token-123"))
+        ):
             result = await handler.process_media(tenant, "media_err", "image/jpeg")
         assert result.success is False
         assert "private-token-123" not in result.analysis

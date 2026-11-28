@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import suppress
 from time import monotonic
 
 import structlog
@@ -17,6 +19,7 @@ from app.services.notification.leases import (
     quarantine_expired_notifications,
     quarantine_notification,
 )
+from app.services.notification.presence import presence_loop
 from app.services.notification.transition_processor import (
     process_next_transition,
     record_transition_failure,
@@ -27,6 +30,23 @@ from app.workers.notification import shutdown as infrastructure_shutdown
 from app.workers.notification import startup as infrastructure_startup
 
 logger = structlog.get_logger()
+
+
+async def startup(ctx: dict) -> None:
+    settings = get_settings()
+    if settings.is_production and settings.runtime_role != "dossier_outbox":
+        raise RuntimeError("Notification worker requires its dedicated runtime role")
+    await infrastructure_startup(ctx)
+    ctx["dossier_notification_presence"] = asyncio.create_task(presence_loop())
+
+
+async def shutdown(ctx: dict) -> None:
+    task = ctx.pop("dossier_notification_presence", None)
+    if task is not None:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+    await infrastructure_shutdown(ctx)
 
 
 async def process_one_notification(ctx: dict) -> str:
@@ -133,8 +153,8 @@ class WorkerSettings:
         cron(recover_expired_notifications, minute=set(range(0, 60, 5))),
     ]
     queue_name = "arq:notification-outbox"
-    on_startup = infrastructure_startup
-    on_shutdown = infrastructure_shutdown
+    on_startup = startup
+    on_shutdown = shutdown
     redis_settings = _get_redis_settings()
     max_jobs = 1
     job_timeout = 120

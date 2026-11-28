@@ -48,6 +48,7 @@ from app.services.notification.outbox import (
     NotificationRequestConflictError,
     register_manual_notification,
 )
+from app.services.notification.presence import HEARTBEAT_KEY
 from app.services.notification.review import review_notification
 from app.services.notification.service import (
     _EVENT_TEMPLATE_MAP,
@@ -95,6 +96,66 @@ class TransitionReviewRequest(BaseModel):
 def _require_durable_notifications() -> None:
     if not get_settings().notification_outbox_enabled:
         raise HTTPException(status_code=503, detail="Notifications durables indisponibles")
+
+
+@router.get("/availability")
+async def notification_availability(
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(*_READ_ROLES)),
+) -> dict:
+    """Report tenant-scoped backlog and a worker signal, never delivery proof."""
+    result = {
+        "enabled": get_settings().notification_outbox_enabled,
+        "worker_seen": None,
+        "pending_requests": None,
+        "processing_requests": None,
+        "review_requests": None,
+        "oldest_pending_seconds": None,
+        "pending_transitions": None,
+        "review_transitions": None,
+    }
+    if not result["enabled"]:
+        return result
+    try:
+        result["worker_seen"] = bool(await get_redis().exists(HEARTBEAT_KEY))
+    except Exception:
+        result["worker_seen"] = None
+    async with get_session_factory()() as session:
+        requests = (
+            await session.execute(
+                select(
+                    func.count().filter(NotificationOutboxEvent.state == "pending"),
+                    func.count().filter(NotificationOutboxEvent.state == "processing"),
+                    func.count().filter(
+                        NotificationOutboxEvent.state.in_(["uncertain", "follow_up"])
+                    ),
+                    func.extract(
+                        "epoch",
+                        func.clock_timestamp()
+                        - func.min(NotificationOutboxEvent.created_at).filter(
+                            NotificationOutboxEvent.state == "pending"
+                        ),
+                    ),
+                ).where(NotificationOutboxEvent.tenant_id == tenant.id)
+            )
+        ).one()
+        transitions = (
+            await session.execute(
+                select(
+                    func.count().filter(NotificationTransition.state == "pending"),
+                    func.count().filter(NotificationTransition.state == "review"),
+                ).where(NotificationTransition.tenant_id == tenant.id)
+            )
+        ).one()
+    result.update(
+        pending_requests=requests[0],
+        processing_requests=requests[1],
+        review_requests=requests[2],
+        oldest_pending_seconds=max(0, int(requests[3])) if requests[3] is not None else None,
+        pending_transitions=transitions[0],
+        review_transitions=transitions[1],
+    )
+    return result
 
 
 @router.get("/transitions")

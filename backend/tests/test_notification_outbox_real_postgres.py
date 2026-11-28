@@ -3,7 +3,7 @@
 import asyncio
 import os
 import uuid
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
@@ -20,6 +20,7 @@ from app.api.v1.notifications import (
     create_notification_request,
     list_notification_requests,
     list_notification_transitions,
+    notification_availability,
     review_notification_request,
     review_notification_transition,
 )
@@ -43,6 +44,7 @@ from app.services.notification.outbox import (
     NotificationRequestConflictError,
     register_manual_notification,
 )
+from app.services.notification.presence import HEARTBEAT_KEY, publish_presence
 from app.services.notification.review import review_notification
 from app.services.notification.service import NotificationEventType
 from app.services.notification.transition_processor import process_next_transition
@@ -56,6 +58,90 @@ from app.workers.notification_outbox import (
 
 URL = os.getenv("TEST_NOTIFICATION_OUTBOX_DB_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="requires disposable migrated PostgreSQL")
+
+
+@pytest.mark.asyncio
+async def test_availability_counts_only_current_institution_and_reports_unknown_redis(
+    environment, monkeypatch
+):
+    sessions, engine, tenant, cipher, actor, _, contact, _, dossier = environment
+    event = await register_manual_notification(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type=NotificationEventType.decision_finale,
+        cipher=cipher,
+    )
+    foreign_id, foreign_slug = uuid.uuid4(), "foreign" + uuid.uuid4().hex[:12]
+    settings = get_settings().model_copy(update={"notification_outbox_enabled": True})
+    monkeypatch.setattr("app.api.v1.notifications.get_settings", lambda: settings)
+    monkeypatch.setattr("app.api.v1.notifications.get_session_factory", lambda: sessions)
+    redis = MagicMock(exists=AsyncMock(return_value=1))
+    monkeypatch.setattr("app.api.v1.notifications.get_redis", lambda: redis)
+    admin = AdminTokenPayload(
+        sub=str(actor),
+        role="admin_tenant",
+        tenant_id=str(tenant.id),
+        exp=9999999999,
+        iat=0,
+        jti=str(uuid.uuid4()),
+        type="access",
+    )
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO public.tenants (id,name,slug,region,status) VALUES (:id,'Foreign',:slug,'Test','active')"
+                ),
+                {"id": foreign_id, "slug": foreign_slug},
+            )
+            await conn.execute(
+                text("""INSERT INTO public.notification_outbox_events
+                (id,tenant_id,request_key,actor_id,dossier_id,contact_id,event_type,expected_status,phone_number_id,recipient_fingerprint,template_name)
+                SELECT gen_random_uuid(),:foreign,gen_random_uuid(),actor_id,dossier_id,contact_id,event_type,expected_status,phone_number_id,recipient_fingerprint,template_name FROM public.notification_outbox_events WHERE id=:id"""),
+                {"id": event.id, "foreign": foreign_id},
+            )
+        result = await notification_availability(tenant, admin)
+        assert result["worker_seen"] is True and result["pending_requests"] == 1
+        assert result["processing_requests"] == 0 and result["review_requests"] == 0
+        redis.exists.return_value = 0
+        assert (await notification_availability(tenant, admin))["worker_seen"] is False
+        redis.exists.side_effect = ConnectionError("private redis detail")
+        assert (await notification_availability(tenant, admin))["worker_seen"] is None
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM public.notification_outbox_events WHERE tenant_id=:id"),
+                {"id": foreign_id},
+            )
+            await conn.execute(text("DELETE FROM public.tenants WHERE id=:id"), {"id": foreign_id})
+
+
+@pytest.mark.asyncio
+async def test_presence_requires_enabled_mode_and_database_schema(environment, monkeypatch):
+    sessions, _, _, _, _, _, _, _, _ = environment
+    redis = MagicMock(set=AsyncMock())
+    settings = get_settings().model_copy(update={"notification_outbox_enabled": True})
+    monkeypatch.setattr("app.services.notification.presence.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.notification.presence.get_session_factory", lambda: sessions)
+    monkeypatch.setattr("app.services.notification.presence.get_redis", lambda: redis)
+    await publish_presence()
+    redis.set.assert_awaited_once_with(HEARTBEAT_KEY, "1", ex=45)
+    settings.notification_outbox_enabled = False
+    await publish_presence()
+    redis.set.assert_awaited_once()
+    settings.notification_outbox_enabled = True
+    session = AsyncMock()
+    session.execute.side_effect = RuntimeError("schema missing")
+    session.__aenter__.return_value = session
+    monkeypatch.setattr(
+        "app.services.notification.presence.get_session_factory", lambda: lambda: session
+    )
+    with pytest.raises(RuntimeError, match="schema missing"):
+        await publish_presence()
+    redis.set.assert_awaited_once()
 
 
 async def _import_transition(environment, monkeypatch):

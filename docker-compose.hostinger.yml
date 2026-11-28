@@ -34,6 +34,19 @@ x-backend-environment: &backend-environment
 
 x-source-repository: &source-repository https://github.com/ecologiciel/CRI-chatbot.git#ed3192b5b1d5ff4e94522eb9de9a5ce1972c04af
 
+x-dossier-environment: &dossier-environment
+  ENVIRONMENT: ${ENVIRONMENT:-production}
+  DEBUG: ${DEBUG:-false}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  POSTGRES_DB: ${POSTGRES_DB:-cri_platform}
+  POSTGRES_USER: ${POSTGRES_USER:-cri_admin}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+  REDIS_PASSWORD: ${REDIS_PASSWORD}
+  KMS_MASTER_KEY: ${KMS_MASTER_KEY}
+  BACKOFFICE_URL: ${BACKOFFICE_URL}
+  NOTIFICATION_OUTBOX_ENABLED: ${NOTIFICATION_OUTBOX_ENABLED:-false}
+  WHATSAPP_CONFIG_REQUIRE_ENCRYPTION: ${WHATSAPP_CONFIG_REQUIRE_ENCRYPTION:-false}
+
 # Application images run as non-root and do not require Linux capabilities.
 # Restrict privilege escalation for the public API, UI and background workers.
 x-app-hardening: &app-hardening
@@ -301,10 +314,13 @@ services:
     stop_grace_period: 660s
     image: chatbot-dossier-import:hostinger-v1
     environment:
-      <<: *backend-environment
+      <<: *dossier-environment
+      RUNTIME_ROLE: dossier_import
       POSTGRES_HOST: postgres
       REDIS_HOST: redis
       MINIO_ENDPOINT: minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-cri_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
     command: arq app.workers.import_dossier.WorkerSettings
     depends_on:
       backend: { condition: service_healthy }
@@ -320,9 +336,11 @@ services:
     stop_grace_period: 180s
     image: chatbot-dossier-outbox:hostinger-v1
     environment:
-      <<: *backend-environment
+      <<: *dossier-environment
+      RUNTIME_ROLE: dossier_outbox
       POSTGRES_HOST: postgres
       REDIS_HOST: redis
+      MINIO_ROOT_PASSWORD: ""
     command: arq app.workers.notification_outbox.WorkerSettings
     dns: ["1.1.1.1", "8.8.8.8"]
     depends_on:

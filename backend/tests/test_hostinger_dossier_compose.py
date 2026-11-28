@@ -30,5 +30,16 @@ def test_dossier_workers_are_opt_in_and_use_separate_images():
             == "${NOTIFICATION_OUTBOX_ENABLED:-false}"
         )
         assert "ports" not in worker
+        for secret in (
+            "GEMINI_API_KEY",
+            "JWT_SECRET_KEY",
+            "WHATSAPP_APP_SECRET",
+            "WHATSAPP_VERIFY_TOKEN",
+            "WEBHOOK_PROXY_SHARED_SECRET",
+        ):
+            assert secret not in worker["environment"]
+    assert import_worker["environment"]["RUNTIME_ROLE"] == "dossier_import"
+    assert outbox_worker["environment"]["RUNTIME_ROLE"] == "dossier_outbox"
+    assert outbox_worker["environment"]["MINIO_ROOT_PASSWORD"] == ""
     for name in ("dossier-import-worker", "dossier-outbox-worker"):
         assert local["services"][name]["build"]["context"] == "."

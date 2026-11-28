@@ -30,6 +30,12 @@ export function NotificationRequests() {
   const [notice, setNotice] = useState<string | null>(null);
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
   const before = cursors[cursors.length - 1];
+  const availability = useQuery({
+    queryKey: ["notification-availability", tenantId],
+    queryFn: () => notificationsApi.availability(api),
+    enabled: !!tenantId,
+    refetchInterval: 15000,
+  });
   const requests = useQuery({
     queryKey: ["notification-requests", tenantId, before],
     queryFn: () => notificationsApi.listRequests(api, before),
@@ -52,6 +58,17 @@ export function NotificationRequests() {
         <h2 className="font-semibold">Demandes de notification</h2>
         <p className="text-sm text-muted-foreground">Une acceptation par WhatsApp ne confirme pas la livraison. Les décisions d’examen sont journalisées et ne déclenchent aucun renvoi.</p>
       </div>
+      {availability.isError && <p role="alert">Impossible de vérifier la disponibilité du traitement.</p>}
+      {availability.data && !availability.data.enabled && <p role="status">Les notifications durables sont désactivées.</p>}
+      {availability.data?.enabled && <div className="space-y-1 rounded-md border p-3 text-sm">
+        {availability.data.worker_seen === false && <p role="alert">Aucun worker détecté récemment : les demandes peuvent rester en attente.</p>}
+        {availability.data.worker_seen === null && <p role="alert">Présence du worker impossible à vérifier.</p>}
+        {availability.data.worker_seen === true && <p>Un worker a signalé sa présence récemment.</p>}
+        <p>Demandes en attente : {availability.data.pending_requests ?? "—"} · en cours : {availability.data.processing_requests ?? "—"} · à examiner : {availability.data.review_requests ?? "—"}</p>
+        <p>Changements en attente : {availability.data.pending_transitions ?? "—"} · à examiner : {availability.data.review_transitions ?? "—"}</p>
+        {availability.data.oldest_pending_seconds !== null && <p>Plus ancienne demande en attente : {Math.floor(availability.data.oldest_pending_seconds / 60)} min</p>}
+        <p className="text-muted-foreground">Ce signal ne confirme ni le traitement ni la livraison par WhatsApp.</p>
+      </div>}
       {notice && <p role="status">{notice}</p>}
       {!tenantId && <p role="alert">Sélectionnez une institution.</p>}
       {requests.isLoading && <p>Chargement…</p>}

@@ -4,6 +4,8 @@ All settings are loaded from environment variables or .env file.
 NEVER use os.getenv() directly anywhere in the codebase — always inject Settings via Depends.
 """
 
+from typing import Literal
+
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -24,6 +26,7 @@ class Settings(BaseSettings):
     )
     log_level: str = Field(default="INFO", description="DEBUG | INFO | WARNING | ERROR")
     debug: bool = Field(default=False)
+    runtime_role: Literal["api", "dossier_import", "dossier_outbox"] = "api"
 
     # --- PostgreSQL ---
     postgres_host: str = Field(default="postgres")
@@ -98,7 +101,8 @@ class Settings(BaseSettings):
         default="", description="Optional shared secret required from the Cloudflare webhook relay"
     )
     trusted_proxy_ip_secret: str = Field(
-        default="", description="Optional independent proof for authenticated reverse proxy client IP"
+        default="",
+        description="Optional independent proof for authenticated reverse proxy client IP",
     )
     whatsapp_webhook_max_body_bytes: int = Field(
         default=1_048_576,
@@ -195,13 +199,19 @@ class Settings(BaseSettings):
         required_secrets = {
             "postgres_password": self.postgres_password,
             "redis_password": self.redis_password,
-            "minio_root_password": self.minio_root_password,
-            "gemini_api_key": self.gemini_api_key,
-            "whatsapp_app_secret": self.whatsapp_app_secret,
-            "whatsapp_verify_token": self.whatsapp_verify_token,
-            "jwt_secret_key": self.jwt_secret_key,
             "kms_master_key": self.kms_master_key,
         }
+        if self.runtime_role in {"api", "dossier_import"}:
+            required_secrets["minio_root_password"] = self.minio_root_password
+        if self.runtime_role == "api":
+            required_secrets.update(
+                {
+                    "gemini_api_key": self.gemini_api_key,
+                    "whatsapp_app_secret": self.whatsapp_app_secret,
+                    "whatsapp_verify_token": self.whatsapp_verify_token,
+                    "jwt_secret_key": self.jwt_secret_key,
+                }
+            )
         invalid = [name for name, value in required_secrets.items() if _is_placeholder(value)]
         if invalid:
             msg = f"production requires configured secrets: {', '.join(invalid)}"

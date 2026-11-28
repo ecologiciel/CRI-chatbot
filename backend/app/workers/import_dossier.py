@@ -59,6 +59,9 @@ async def startup(ctx: dict) -> None:
     from app.core.redis import init_redis
     from app.services.crypto.startup_guard import verify_kms_on_startup
 
+    settings = get_settings()
+    if settings.is_production and settings.runtime_role != "dossier_import":
+        raise RuntimeError("Dossier import worker requires its dedicated runtime role")
     setup_logging()
     get_engine()
     await verify_kms_on_startup()

@@ -54,9 +54,9 @@ from app.core.exceptions import (
     ResourceNotFoundError,
     TenantInactiveError,
     TenantLifecycleBusyError,
-    TenantRetentionConflictError,
     TenantNotFoundError,
     TenantResolutionError,
+    TenantRetentionConflictError,
     ValidationError,
 )
 from app.core.logging import setup_logging
@@ -117,6 +117,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 def create_app() -> FastAPI:
     """Factory function to create the FastAPI application."""
     settings = get_settings()
+    if settings.runtime_role != "api":
+        raise RuntimeError("API requires the api runtime role")
 
     app = FastAPI(
         title="CRI Chatbot Platform API",

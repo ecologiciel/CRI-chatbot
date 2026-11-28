@@ -148,12 +148,23 @@ async def test_legacy_stage_is_idempotent_when_acknowledgement_fails(environment
     )
 
     class FailedAck:
-        lindex = redis.lindex
-        eval = AsyncMock(side_effect=ConnectionError("fixture"))
+        async def eval(self, script, *args):
+            from app.services.notification.legacy_migration import _ACK_HEAD
+
+            if script == _ACK_HEAD:
+                raise ConnectionError("fixture")
+            return await redis.eval(script, *args)
 
     try:
         await redis.rpush(queue, raw)
         assert await inspect_legacy_head(tenant, redis) == "ready"
+        redis_text = Redis(
+            host="127.0.0.1", port=16389, password="fixture-redis-2026", decode_responses=True
+        )
+        try:
+            assert await inspect_legacy_head(tenant, redis_text) == "ready"
+        finally:
+            await redis_text.aclose()
         assert await redis.llen(queue) == 1
         duplicate_history = uuid.uuid4()
         async with engine.begin() as conn:
@@ -205,11 +216,13 @@ async def test_legacy_stage_is_idempotent_when_acknowledgement_fails(environment
         assert await stage_legacy_head(tenant, redis) == "empty"
 
         class LostReply:
-            lindex = redis.lindex
+            async def eval(self, script, *args):
+                from app.services.notification.legacy_migration import _ACK_HEAD
 
-            async def eval(self, *args):
-                await redis.eval(*args)
-                raise ConnectionError("fixture response lost after acknowledgement")
+                result = await redis.eval(script, *args)
+                if script == _ACK_HEAD:
+                    raise ConnectionError("fixture response lost after acknowledgement")
+                return result
 
         await redis.rpush(queue, raw)
         with pytest.raises(ConnectionError):
@@ -287,6 +300,10 @@ async def test_legacy_stage_leaves_unmatched_event_in_queue(environment, monkeyp
         await redis.lpush(queue, "not-json")
         assert await inspect_legacy_head(tenant, redis) == "invalid"
         assert await redis.llen(queue) == 2
+        await redis.lpush(queue, b"x" * 65537)
+        assert await inspect_legacy_head(tenant, redis) == "invalid"
+        assert await stage_legacy_head(tenant, redis) == "unmatched"
+        assert await redis.llen(queue) == 3
     finally:
         await redis.delete(queue)
         await redis.aclose()

@@ -32,6 +32,24 @@ if head and head == ARGV[1] then
 end
 return 0
 """
+_READ_HEAD = """
+local head = redis.call('LINDEX', KEYS[1], 0)
+if not head then return {0} end
+if string.len(head) > 65536 then return {2} end
+return {1, head}
+"""
+
+
+async def _read_bounded_head(redis, queue: str) -> tuple[str, bytes | str | None]:
+    """Check the size inside Redis before transmitting event data to the API."""
+    result = await redis.eval(_READ_HEAD, 1, queue)
+    if result == [0]:
+        return "empty", None
+    if result == [2]:
+        return "oversized", None
+    if len(result) == 2 and result[0] == 1 and isinstance(result[1], bytes | str):
+        return "present", result[1]
+    raise RuntimeError("Legacy queue read returned an unexpected result")
 
 
 @dataclass(frozen=True)
@@ -99,9 +117,11 @@ def _matches_staged(existing: NotificationTransition | None, identity: _LegacyId
 
 async def inspect_legacy_head(tenant: TenantContext, redis) -> str:
     """Classify the current head without returning its contents or changing state."""
-    raw = await redis.lindex(f"{tenant.slug}:notification:dossier_changes", 0)
-    if raw is None:
+    state, raw = await _read_bounded_head(redis, f"{tenant.slug}:notification:dossier_changes")
+    if state == "empty":
         return "empty"
+    if raw is None:
+        return "invalid"
     identity = _parse_head(raw)
     if identity is None:
         return "invalid"
@@ -131,9 +151,11 @@ async def stage_legacy_head(tenant: TenantContext, redis) -> str:
     Unknown or ambiguous entries remain in Redis; callers must not skip them.
     """
     queue = f"{tenant.slug}:notification:dossier_changes"
-    raw = await redis.lindex(queue, 0)
-    if raw is None:
+    state, raw = await _read_bounded_head(redis, queue)
+    if state == "empty":
         return "empty"
+    if raw is None:
+        return "unmatched"
     identity = _parse_head(raw)
     if identity is None:
         return "unmatched"

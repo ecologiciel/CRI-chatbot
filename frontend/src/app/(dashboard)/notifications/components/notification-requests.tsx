@@ -78,6 +78,7 @@ export function NotificationRequests() {
       {availability.data && availability.data.legacy_pending !== null && availability.data.legacy_pending > 0 && <p role="alert">{availability.data.legacy_pending} notification(s) historique(s) en attente. Leur transfert vers le nouveau traitement n&apos;est pas encore effectué ; leur envoi n&apos;est pas confirmé.</p>}
       {availability.data && availability.data.legacy_pending !== null && availability.data.legacy_pending > 0 && (admin?.role === "super_admin" || admin?.role === "admin_tenant") && <div className="space-y-2 text-sm">
         <Button variant="outline" disabled={legacyHead.isFetching} onClick={() => legacyHead.refetch()}>Diagnostiquer le premier événement</Button>
+        <p className="text-muted-foreground">Résultat ponctuel : la file peut changer après le contrôle.</p>
         {legacyHead.isError && <p role="alert">Diagnostic indisponible ; aucun événement n&apos;a été déplacé.</p>}
         {legacyHead.data && !legacyHead.isError && <p role="status">{diagnostics[legacyHead.data.status] ?? "Diagnostic inconnu ; aucun événement n'a été déplacé."}</p>}
       </div>}

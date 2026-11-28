@@ -11,10 +11,12 @@ old_admin="agenttest-${suffix}-admin:test"
 api="proxytest-${suffix}-api:test"
 bad="proxytest-${suffix}-bad:test"
 other="proxytest-${suffix}-other:test"
+inbox="proxytest-${suffix}-inbox:test"
+bad_inbox="proxytest-${suffix}-bad-inbox:test"
 cleanup(){
   rc=$?
   if (( rc != 0 )); then
-    cat "$fixture/success.log" "$fixture/failure.log" "$fixture/race.log" 2>/dev/null || true
+    cat "$fixture/success.log" "$fixture/failure.log" "$fixture/race.log" "$fixture/inbox-success.log" "$fixture/inbox-failure.log" 2>/dev/null || true
     docker logs --tail 30 "${project}-whatsapp-inbox-worker-1" 2>&1 || true
   fi
   if [[ "$project" =~ ^modetestcodexapimode[a-z0-9]+$ && -f "$fixture/deploy/docker-compose.hostinger.yml" ]]; then
@@ -26,8 +28,15 @@ cleanup(){
         docker image rm "$rollback_tag" >/dev/null 2>&1 || true
       fi
     done
+    for file in "$fixture"/backups/inbox-release.*/worker.rollback-tag; do
+      if [[ -f "$file" ]]; then
+        read -r rollback_tag < "$file"
+        [[ "$rollback_tag" =~ ^chatbot-wa-inbox:rollback-[a-zA-Z0-9]{8}$ ]] || { rc=1; continue; }
+        docker image rm "$rollback_tag" >/dev/null 2>&1 || true
+      fi
+    done
   fi
-  docker image rm "$old" "$old_admin" "$api" "$bad" "$other" >/dev/null 2>&1 || true
+  docker image rm "$old" "$old_admin" "$api" "$bad" "$other" "$inbox" "$bad_inbox" >/dev/null 2>&1 || true
   case "$fixture" in /tmp/codex-api-mode.*) rm -rf -- "$fixture" ;; *) exit 1 ;; esac
 }
 trap cleanup EXIT
@@ -35,10 +44,13 @@ mkdir -p "$fixture/deploy/scripts/backup" "$fixture/backups" "$fixture/wrapper"
 docker tag "$TEST_OLD_BACKEND" "$old"
 docker tag "$TEST_OLD_ADMIN" "$old_admin"
 docker tag "$TEST_OLD_BACKEND" "$api"
+docker tag "$TEST_OLD_BACKEND" "$inbox"
 printf "ARG BASE\nFROM \$BASE\nUSER root\nRUN rm /app/app/main.py\nUSER cri\n" > "$fixture/Dockerfile"
 docker build -q --build-arg BASE="$TEST_NEW_BACKEND" -t "$bad" "$fixture" >/dev/null
 printf "ARG BASE\nFROM \$BASE\nLABEL fixture-version=older-worker\n" > "$fixture/Dockerfile"
 docker build -q --build-arg BASE="$TEST_OLD_BACKEND" -t "$other" "$fixture" >/dev/null
+printf "ARG BASE\nFROM \$BASE\nUSER root\nRUN rm /app/app/workers/whatsapp_inbox.py\nUSER cri\n" > "$fixture/Dockerfile"
+docker build -q --build-arg BASE="$TEST_NEW_BACKEND" -t "$bad_inbox" "$fixture" >/dev/null
 cat > "$fixture/deploy/docker-compose.hostinger.yml" <<EOF
 x-backend: &env
   ENVIRONMENT: development
@@ -91,7 +103,7 @@ services:
     command: ['exec arq app.workers.agent_reply_outbox.WorkerSettings']
     healthcheck: { disable: true }
   whatsapp-inbox-worker:
-    image: $old
+    image: $inbox
     profiles: ["whatsapp-durable"]
     environment: *env
     entrypoint: ["/bin/sh", "-c"]
@@ -138,6 +150,13 @@ CANDIDATE_API="$TEST_NEW_BACKEND" bash "$root/deploy-hostinger-api-only.sh" > "$
 for service in agent-reply-worker whatsapp-inbox-worker ingestion-worker learning-worker purge-worker whatsapp-relay; do "${c[@]}" ps -q "$service"; done > "$fixture/after"
 cmp "$fixture/before" "$fixture/after"
 echo API_ONLY_SUCCESS_OK
+CANDIDATE_INBOX="$TEST_NEW_BACKEND" bash "$root/deploy-hostinger-inbox-only.sh" > "$fixture/inbox-success.log" 2>&1
+[[ "$(docker inspect -f '{{.Image}}' "$("${c[@]}" ps -q whatsapp-inbox-worker)")" == "$(docker image inspect -f '{{.Id}}' "$TEST_NEW_BACKEND")" ]]
+echo INBOX_ONLY_SUCCESS_OK
+if CANDIDATE_INBOX="$bad_inbox" bash "$root/deploy-hostinger-inbox-only.sh" > "$fixture/inbox-failure.log" 2>&1; then echo 'Expected inbox candidate failure' >&2; exit 1; fi
+grep -q 'Previous worker restored' "$fixture/inbox-failure.log"
+[[ "$(docker inspect -f '{{.Image}}' "$("${c[@]}" ps -q whatsapp-inbox-worker)")" == "$(docker image inspect -f '{{.Id}}' "$TEST_NEW_BACKEND")" ]]
+echo INBOX_ONLY_ROLLBACK_OK
 "${c[@]}" down -v --remove-orphans >/dev/null
 docker tag "$TEST_OLD_BACKEND" "$api"
 initialise

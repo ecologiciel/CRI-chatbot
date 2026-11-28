@@ -1,0 +1,464 @@
+"""Registration invariants on a disposable migrated PostgreSQL database."""
+
+import asyncio
+import os
+import uuid
+from unittest.mock import AsyncMock
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.core.config import get_settings
+from app.core.exceptions import TenantRetentionConflictError
+from app.core.tenant import TenantContext
+from app.services.crypto.kms import KMSService
+from app.services.crypto.versioned_envelope import VersionedEnvelopeService
+from app.services.notification.leases import (
+    NotificationClaim,
+    NotificationLeaseLostError,
+    claim_next_notification,
+    quarantine_expired_notifications,
+    quarantine_notification,
+    record_provider_acceptance,
+)
+from app.services.notification.outbox import (
+    NotificationRequestConflictError,
+    register_manual_notification,
+)
+from app.services.notification.service import NotificationEventType
+from app.services.tenant.provisioning import TenantProvisioningService
+
+URL = os.getenv("TEST_NOTIFICATION_OUTBOX_DB_URL")
+pytestmark = pytest.mark.skipif(not URL, reason="requires disposable migrated PostgreSQL")
+
+
+@pytest.mark.asyncio
+async def test_provider_acceptance_requires_current_claim_and_atomic_audit(environment):
+    sessions, engine, tenant, cipher, actor, _, contact, _, dossier = environment
+    event = await register_manual_notification(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type=NotificationEventType.decision_finale,
+        cipher=cipher,
+    )
+    async with sessions.begin() as session:
+        claim = await claim_next_notification(session)
+    assert claim and claim.id == event.id
+    for invalid in ("", " " * 3, "x" * 256):
+        async with sessions.begin() as session:
+            with pytest.raises(ValueError):
+                await record_provider_acceptance(session, claim, provider_message_id=invalid)
+    async with sessions.begin() as session:
+        with pytest.raises(NotificationLeaseLostError):
+            await record_provider_acceptance(
+                session,
+                NotificationClaim(claim.id, claim.tenant_id, uuid.uuid4()),
+                provider_message_id="wamid.fixture",
+            )
+    constraint = "test_nf_reject_acceptance"
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    f"ALTER TABLE public.audit_logs ADD CONSTRAINT {constraint} CHECK (action <> 'notif_accepted')"
+                )
+            )
+        with pytest.raises(IntegrityError):
+            async with sessions.begin() as session:
+                await record_provider_acceptance(
+                    session, claim, provider_message_id="wamid.fixture"
+                )
+        async with engine.begin() as conn:
+            assert (
+                await conn.scalar(
+                    text("SELECT state FROM public.notification_outbox_events WHERE id=:id"),
+                    {"id": event.id},
+                )
+                == "processing"
+            )
+            await conn.execute(text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT {constraint}"))
+        async with sessions.begin() as session:
+            await record_provider_acceptance(session, claim, provider_message_id="wamid.fixture")
+        async with sessions.begin() as session:
+            with pytest.raises(NotificationLeaseLostError):
+                await record_provider_acceptance(
+                    session, claim, provider_message_id="wamid.fixture"
+                )
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT state,attempts,provider_message_id FROM public.notification_outbox_events WHERE id=:id"
+                    ),
+                    {"id": event.id},
+                )
+            ).one()
+            assert tuple(row) == ("accepted", 1, "wamid.fixture")
+            assert (
+                await conn.scalar(
+                    text(
+                        "SELECT count(*) FROM public.audit_logs WHERE resource_id=:id AND action='notif_accepted'"
+                    ),
+                    {"id": str(event.id)},
+                )
+                == 1
+            )
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT IF EXISTS {constraint}")
+            )
+
+
+@pytest_asyncio.fixture
+async def environment(monkeypatch):
+    url = make_url(URL)
+    if not url.database or not url.database.startswith("ragtest_"):
+        raise RuntimeError("Refusing non-fixture PostgreSQL")
+    engine = create_async_engine(URL, pool_size=5, max_overflow=3)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    ident, actor, other_actor, contact, other_contact, dossier = (uuid.uuid4() for _ in range(6))
+    slug = "nf" + ident.hex[:16]
+    schema = "tenant_" + slug
+    tenant = TenantContext(
+        id=ident, slug=slug, name="Fixture", status="active", whatsapp_config=None
+    )
+    master = "07" * 32
+    cipher = VersionedEnvelopeService(sessions, master)
+    settings = get_settings().model_copy(
+        update={"kms_master_key": master, "whatsapp_config_require_encryption": False}
+    )
+    monkeypatch.setattr("app.services.notification.outbox.get_session_factory", lambda: sessions)
+    monkeypatch.setattr("app.services.tenant.provisioning.get_session_factory", lambda: sessions)
+    monkeypatch.setattr("app.core.config.get_settings", lambda: settings)
+    try:
+        async with engine.begin() as conn:
+            assert await conn.scalar(text("SELECT current_database()")) == url.database
+            await conn.execute(
+                text(
+                    "INSERT INTO public.tenants (id,name,slug,region,status,whatsapp_config) VALUES (:id,'Fixture',:slug,'Test','active','{\"phone_number_id\":\"971\",\"access_token\":\"fixture\"}')"
+                ),
+                {"id": ident, "slug": slug},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO public.admins (id,email,password_hash,full_name,role,tenant_id,is_active) VALUES (:id,:email,'fixture','Fixture','admin_tenant',:tenant,true),(:other,:email2,'fixture','Other','supervisor',:tenant,true)"
+                ),
+                {
+                    "id": actor,
+                    "email": f"{actor.hex}@fixture.test",
+                    "other": other_actor,
+                    "email2": f"{other_actor.hex}@fixture.test",
+                    "tenant": ident,
+                },
+            )
+        await TenantProvisioningService()._create_schema(slug)
+        await KMSService(sessions, AsyncMock(), master).generate_tenant_key(ident)
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    f"INSERT INTO {schema}.contacts (id,phone,name,opt_in_status) VALUES (:id,'+212600000001','Fixture','opted_in'),(:other,'+212600000002','Other','opted_in')"
+                ),
+                {"id": contact, "other": other_contact},
+            )
+            await conn.execute(
+                text(
+                    f"INSERT INTO {schema}.dossiers (id,numero,contact_id,statut) VALUES (:id,'fixture',:contact,'rejete')"
+                ),
+                {"id": dossier, "contact": contact},
+            )
+        yield sessions, engine, tenant, cipher, actor, other_actor, contact, other_contact, dossier
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM public.audit_logs WHERE tenant_slug=:slug"), {"slug": slug}
+            )
+            await conn.execute(
+                text("DELETE FROM public.notification_outbox_events WHERE tenant_id=:id"),
+                {"id": ident},
+            )
+            await conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
+            await conn.execute(
+                text("DELETE FROM public.admins WHERE id IN (:one,:two)"),
+                {"one": actor, "two": other_actor},
+            )
+            await conn.execute(text("DELETE FROM public.tenants WHERE id=:id"), {"id": ident})
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_replays_create_one_audited_intention(environment):
+    _, engine, tenant, cipher, actor, other_actor, contact, other_contact, dossier = environment
+    key = uuid.uuid4()
+
+    async def register(**changes):
+        values = dict(
+            actor_id=actor,
+            request_key=key,
+            contact_id=contact,
+            dossier_id=dossier,
+            event_type=NotificationEventType.decision_finale,
+            cipher=cipher,
+        )
+        values.update(changes)
+        return await register_manual_notification(tenant, **values)
+
+    results = await asyncio.gather(*(register() for _ in range(12)))
+    assert len({result.id for result in results}) == 1
+    assert sum(result.created for result in results) == 1
+    with pytest.raises(NotificationRequestConflictError):
+        await register(contact_id=other_contact)
+    with pytest.raises(NotificationRequestConflictError):
+        await register(request_key=uuid.uuid4())
+    with pytest.raises(NotificationRequestConflictError):
+        await register(actor_id=other_actor, request_key=uuid.uuid4())
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT expected_status,state,recipient_fingerprint FROM public.notification_outbox_events WHERE tenant_id=:tenant"
+                ),
+                {"tenant": tenant.id},
+            )
+        ).one()
+        assert row.expected_status == "rejete" and row.state == "pending"
+        assert (
+            "+212600000001" not in row.recipient_fingerprint
+            and len(row.recipient_fingerprint) == 64
+        )
+        assert (
+            await conn.scalar(
+                text(
+                    "SELECT count(*) FROM public.audit_logs WHERE tenant_slug=:slug AND action='notif_queued'"
+                ),
+                {"slug": tenant.slug},
+            )
+            == 1
+        )
+
+
+@pytest.mark.asyncio
+async def test_audit_failure_rolls_back_queue_insertion(environment):
+    _, engine, tenant, cipher, actor, _, contact, _, dossier = environment
+    constraint = "reject_notif_" + tenant.id.hex
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    f"ALTER TABLE public.audit_logs ADD CONSTRAINT {constraint} CHECK (tenant_slug <> '{tenant.slug}' OR action <> 'notif_queued') NOT VALID"
+                )
+            )
+        with pytest.raises(IntegrityError):
+            await register_manual_notification(
+                tenant,
+                actor_id=actor,
+                request_key=uuid.uuid4(),
+                contact_id=contact,
+                dossier_id=dossier,
+                event_type=NotificationEventType.decision_finale,
+                cipher=cipher,
+            )
+        async with engine.connect() as conn:
+            assert (
+                await conn.scalar(
+                    text(
+                        "SELECT count(*) FROM public.notification_outbox_events WHERE tenant_id=:id"
+                    ),
+                    {"id": tenant.id},
+                )
+                == 0
+            )
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT IF EXISTS {constraint}")
+            )
+
+
+@pytest.mark.asyncio
+async def test_recipient_status_consent_and_database_constraints(environment):
+    _, engine, tenant, cipher, actor, _, contact, other_contact, dossier = environment
+
+    async def register(**changes):
+        values = dict(
+            actor_id=actor,
+            request_key=uuid.uuid4(),
+            contact_id=contact,
+            dossier_id=dossier,
+            event_type=NotificationEventType.decision_finale,
+            cipher=cipher,
+        )
+        values.update(changes)
+        return await register_manual_notification(tenant, **values)
+
+    with pytest.raises(NotificationRequestConflictError):
+        await register(contact_id=other_contact)
+    with pytest.raises(NotificationRequestConflictError):
+        await register(event_type=NotificationEventType.status_update)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(f"UPDATE {tenant.db_schema}.contacts SET opt_in_status='opted_out' WHERE id=:id"),
+            {"id": contact},
+        )
+    with pytest.raises(NotificationRequestConflictError):
+        await register()
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(f"UPDATE {tenant.db_schema}.contacts SET opt_in_status='opted_in' WHERE id=:id"),
+            {"id": contact},
+        )
+    await register()
+    for statement in (
+        "UPDATE public.notification_outbox_events SET expected_status='en_cours' WHERE tenant_id=:id",
+        "UPDATE public.notification_outbox_events SET state='resolved',attempts=1 WHERE tenant_id=:id",
+        "UPDATE public.notification_outbox_events SET state='accepted',attempts=0 WHERE tenant_id=:id",
+    ):
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as conn:
+                await conn.execute(text(statement), {"id": tenant.id})
+
+
+@pytest.mark.asyncio
+async def test_other_institution_admin_cannot_register(environment):
+    _, engine, tenant, cipher, _, foreign_actor, contact, _, dossier = environment
+    foreign_id = uuid.uuid4()
+    foreign_slug = "foreign" + foreign_id.hex[:12]
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO public.tenants (id,name,slug,region,status) VALUES (:id,'Foreign',:slug,'Test','active')"
+                ),
+                {"id": foreign_id, "slug": foreign_slug},
+            )
+            await conn.execute(
+                text("UPDATE public.admins SET tenant_id=:tenant,role='admin_tenant' WHERE id=:id"),
+                {"tenant": foreign_id, "id": foreign_actor},
+            )
+        with pytest.raises(NotificationRequestConflictError):
+            await register_manual_notification(
+                tenant,
+                actor_id=foreign_actor,
+                request_key=uuid.uuid4(),
+                contact_id=contact,
+                dossier_id=dossier,
+                event_type=NotificationEventType.decision_finale,
+                cipher=cipher,
+            )
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE public.admins SET tenant_id=:tenant WHERE id=:id"),
+                {"tenant": tenant.id, "id": foreign_actor},
+            )
+            await conn.execute(text("DELETE FROM public.tenants WHERE id=:id"), {"id": foreign_id})
+
+
+@pytest.mark.asyncio
+async def test_tenant_removal_stops_before_cleanup_when_notification_retained(
+    environment, monkeypatch
+):
+    sessions, _, tenant, cipher, actor, _, contact, _, dossier = environment
+    await register_manual_notification(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type=NotificationEventType.decision_finale,
+        cipher=cipher,
+    )
+    monkeypatch.setattr("app.core.tenant_lifecycle.get_session_factory", lambda: sessions)
+    service = TenantProvisioningService()
+    service._empty_and_remove_bucket = AsyncMock()
+    with pytest.raises(TenantRetentionConflictError):
+        await service.deprovision_tenant(tenant.slug, tenant_id=tenant.id, actor_id=actor)
+    service._empty_and_remove_bucket.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_claim_and_expiry_are_single_attempt_and_audited(environment):
+    sessions, engine, tenant, cipher, actor, _, contact, _, dossier = environment
+    event = await register_manual_notification(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type=NotificationEventType.decision_finale,
+        cipher=cipher,
+    )
+
+    async def claim():
+        async with sessions.begin() as session:
+            return await claim_next_notification(session)
+
+    outcomes = await asyncio.gather(*(claim() for _ in range(12)))
+    claims = [item for item in outcomes if item is not None]
+    assert len(claims) == 1 and claims[0].id == event.id
+    wrong = NotificationClaim(event.id, tenant.id, uuid.uuid4())
+    with pytest.raises(NotificationLeaseLostError):
+        async with sessions.begin() as session:
+            await quarantine_notification(session, wrong)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE public.notification_outbox_events SET lease_until=now()-interval '1 second' WHERE id=:id"
+            ),
+            {"id": event.id},
+        )
+    constraint = "reject_exp_" + tenant.id.hex
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    f"ALTER TABLE public.audit_logs ADD CONSTRAINT {constraint} CHECK (tenant_slug <> '{tenant.slug}' OR action <> 'notif_lease_expired') NOT VALID"
+                )
+            )
+        with pytest.raises(IntegrityError):
+            async with sessions.begin() as session:
+                await quarantine_expired_notifications(session)
+        async with engine.begin() as conn:
+            assert (
+                await conn.scalar(
+                    text("SELECT state FROM public.notification_outbox_events WHERE id=:id"),
+                    {"id": event.id},
+                )
+                == "processing"
+            )
+            await conn.execute(text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT {constraint}"))
+        async with sessions.begin() as session:
+            assert await quarantine_expired_notifications(session) == 1
+        async with sessions.begin() as session:
+            assert await claim_next_notification(session) is None
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT state,attempts,outcome_code FROM public.notification_outbox_events WHERE id=:id"
+                    ),
+                    {"id": event.id},
+                )
+            ).one()
+            assert row == ("uncertain", 1, "lease_expired")
+            assert (
+                await conn.scalar(
+                    text(
+                        "SELECT count(*) FROM public.audit_logs WHERE tenant_slug=:slug AND action='notif_lease_expired'"
+                    ),
+                    {"slug": tenant.slug},
+                )
+                == 1
+            )
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT IF EXISTS {constraint}")
+            )

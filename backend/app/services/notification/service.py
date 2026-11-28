@@ -56,6 +56,14 @@ class NotificationEventType(str, Enum):
     dossier_incomplet = "dossier_incomplet"
 
 
+MANUAL_ALLOWED_STATUSES = {
+    NotificationEventType.decision_finale: {"valide", "rejete"},
+    NotificationEventType.complement_request: {"complement", "incomplet"},
+    NotificationEventType.status_update: {"en_cours"},
+    NotificationEventType.dossier_incomplet: {"incomplet"},
+}
+
+
 class NotificationPriority(str, Enum):
     high = "high"
     medium = "medium"
@@ -358,12 +366,6 @@ class NotificationService:
         sender: WhatsAppSenderService,
     ) -> tuple[str | None, str | None]:
         """Lock the recipient and dossier until the provider request finishes."""
-        allowed = {
-            NotificationEventType.decision_finale: {"valide", "rejete"},
-            NotificationEventType.complement_request: {"complement", "incomplet"},
-            NotificationEventType.status_update: {"en_cours"},
-            NotificationEventType.dossier_incomplet: {"incomplet"},
-        }
         async with tenant.db_session() as session:
             contact = (
                 await session.execute(
@@ -388,7 +390,7 @@ class NotificationService:
                 if isinstance(dossier.statut, DossierStatut)
                 else dossier.statut
             )
-            if status not in allowed[event_type]:
+            if status not in MANUAL_ALLOWED_STATUSES[event_type]:
                 return "dossier_status_mismatch", None
             language = contact.language.value if contact.language else "fr"
             components = self.build_template_components(

@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -64,6 +65,7 @@ from app.services.notification.leases import (
     quarantine_notification,
     record_provider_acceptance,
 )
+from app.services.notification.legacy_migration import stage_legacy_head
 from app.services.notification.outbox import (
     NotificationRequestConflictError,
     register_manual_notification,
@@ -108,6 +110,163 @@ async def _queue_durable_import(
     monkeypatch.setattr("app.workers.import_dossier.get_settings", lambda: settings)
     monkeypatch.setattr("app.services.dossier.import_service.get_settings", lambda: settings)
     return intent
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.getenv("TEST_IMPORT_ARQ") != "1", reason="requires isolated Redis fixture")
+async def test_legacy_stage_is_idempotent_when_acknowledgement_fails(environment, monkeypatch):
+    from redis.asyncio import Redis
+
+    sessions, engine, tenant, _, _, _, _, _, dossier = environment
+    redis = Redis(host="127.0.0.1", port=16389, password="fixture-redis-2026")
+    queue = f"{tenant.slug}:notification:dossier_changes"
+    sync_id, history_id = uuid.uuid4(), uuid.uuid4()
+    monkeypatch.setattr(
+        "app.services.notification.legacy_migration.get_session_factory", lambda: sessions
+    )
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                f"INSERT INTO {tenant.db_schema}.sync_logs (id,source_type,status) VALUES (:id,'csv','completed')"
+            ),
+            {"id": sync_id},
+        )
+        await conn.execute(
+            text(
+                f"INSERT INTO {tenant.db_schema}.dossier_history (id,dossier_id,sync_log_id,field_changed,old_value,new_value) VALUES (:id,:dossier,:sync,'statut','rejete','valide')"
+            ),
+            {"id": history_id, "dossier": dossier, "sync": sync_id},
+        )
+    raw = json.dumps(
+        {
+            "dossier_id": str(dossier),
+            "numero": "fixture",
+            "old_statut": "rejete",
+            "new_statut": "valide",
+            "sync_log_id": str(sync_id),
+        }
+    )
+
+    class FailedAck:
+        lindex = redis.lindex
+        eval = AsyncMock(side_effect=ConnectionError("fixture"))
+
+    try:
+        await redis.rpush(queue, raw)
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        "ALTER TABLE public.audit_logs ADD CONSTRAINT fixture_legacy_audit CHECK (action <> 'legacy_notif_stage')"
+                    )
+                )
+            with pytest.raises(IntegrityError):
+                await stage_legacy_head(tenant, redis)
+        finally:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        "ALTER TABLE public.audit_logs DROP CONSTRAINT IF EXISTS fixture_legacy_audit"
+                    )
+                )
+        assert await redis.llen(queue) == 1
+        async with engine.connect() as conn:
+            assert (
+                await conn.scalar(
+                    text(
+                        "SELECT count(*) FROM public.notification_transitions WHERE tenant_id=:id"
+                    ),
+                    {"id": tenant.id},
+                )
+                == 0
+            )
+        with pytest.raises(ConnectionError):
+            await stage_legacy_head(tenant, FailedAck())
+        assert await redis.llen(queue) == 1
+        assert await stage_legacy_head(tenant, redis) == "staged"
+        assert await stage_legacy_head(tenant, redis) == "empty"
+
+        class LostReply:
+            lindex = redis.lindex
+
+            async def eval(self, *args):
+                await redis.eval(*args)
+                raise ConnectionError("fixture response lost after acknowledgement")
+
+        await redis.rpush(queue, raw)
+        with pytest.raises(ConnectionError):
+            await stage_legacy_head(tenant, LostReply())
+        assert await stage_legacy_head(tenant, redis) == "empty"
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT state,reason_code FROM public.notification_transitions WHERE tenant_id=:tenant AND history_id=:history"
+                    ),
+                    {"tenant": tenant.id, "history": history_id},
+                )
+            ).one()
+            assert tuple(row) == ("review", "legacy_delivery_unknown")
+            assert (
+                await conn.scalar(
+                    text(
+                        "SELECT count(*) FROM public.notification_outbox_events WHERE tenant_id=:tenant"
+                    ),
+                    {"tenant": tenant.id},
+                )
+                == 0
+            )
+            assert (
+                await conn.scalar(
+                    text(
+                        "SELECT count(*) FROM public.audit_logs WHERE tenant_slug=:slug AND action='legacy_notif_stage'"
+                    ),
+                    {"slug": tenant.slug},
+                )
+                == 1
+            )
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE public.notification_transitions SET state='pending', reason_code='review_retry' WHERE tenant_id=:tenant AND history_id=:history"
+                ),
+                {"tenant": tenant.id, "history": history_id},
+            )
+        await redis.rpush(queue, raw)
+        assert await stage_legacy_head(tenant, redis) == "conflict"
+        assert await redis.llen(queue) == 1
+    finally:
+        await redis.delete(queue)
+        await redis.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.getenv("TEST_IMPORT_ARQ") != "1", reason="requires isolated Redis fixture")
+async def test_legacy_stage_leaves_unmatched_event_in_queue(environment, monkeypatch):
+    from redis.asyncio import Redis
+
+    sessions, _, tenant, _, _, _, _, _, dossier = environment
+    redis = Redis(host="127.0.0.1", port=16389, password="fixture-redis-2026")
+    queue = f"{tenant.slug}:notification:dossier_changes"
+    monkeypatch.setattr(
+        "app.services.notification.legacy_migration.get_session_factory", lambda: sessions
+    )
+    raw = json.dumps(
+        {
+            "dossier_id": str(dossier),
+            "numero": "fixture",
+            "old_statut": "rejete",
+            "new_statut": "valide",
+            "sync_log_id": str(uuid.uuid4()),
+        }
+    )
+    try:
+        await redis.rpush(queue, raw)
+        assert await stage_legacy_head(tenant, redis) == "unmatched"
+        assert await redis.lindex(queue, 0) == raw.encode()
+    finally:
+        await redis.delete(queue)
+        await redis.aclose()
 
 
 @pytest.mark.asyncio

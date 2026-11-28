@@ -16,6 +16,7 @@ const reasons: Record<string, string> = {
   recipient_changed: "Destinataire modifié", status_history_ambiguous: "Historique du statut ambigu",
   consent_missing: "Consentement explicite manquant", existing_notification: "Notification existante à examiner",
   channel_unavailable: "Canal indisponible", processing_failed: "Traitement en échec",
+  legacy_delivery_unknown: "Événement historique : envoi antérieur inconnu",
 };
 
 export function TransitionReview() {
@@ -24,7 +25,7 @@ export function TransitionReview() {
   const queryClient = useQueryClient();
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
   const before = cursors[cursors.length - 1];
-  const [selected, setSelected] = useState<{ id: string; action: "retry" | "dismiss" } | null>(null);
+  const [selected, setSelected] = useState<{ id: string; action: "retry" | "dismiss"; reason?: string | null } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const query = useQuery({
     queryKey: ["notification-transitions", tenantId, before],
@@ -51,12 +52,12 @@ export function TransitionReview() {
     {query.data?.events.map((event) => <div key={event.id} className="space-y-2 rounded-md border p-3 text-sm">
       <p>{reasons[event.reason_code ?? ""] ?? "Vérification nécessaire"}</p>
       <p className="text-muted-foreground">Dossier : {event.dossier_id} · {new Date(event.created_at).toLocaleString("fr-FR")}</p>
-      <div className="flex gap-2"><Button variant="outline" disabled={review.isPending} onClick={() => setSelected({ id: event.id, action: "retry" })}>Relancer le traitement</Button><Button variant="outline" disabled={review.isPending} onClick={() => setSelected({ id: event.id, action: "dismiss" })}>Écarter</Button></div>
+      <div className="flex gap-2"><Button variant="outline" disabled={review.isPending} onClick={() => setSelected({ id: event.id, action: "retry", reason: event.reason_code })}>Relancer le traitement</Button><Button variant="outline" disabled={review.isPending} onClick={() => setSelected({ id: event.id, action: "dismiss", reason: event.reason_code })}>Écarter</Button></div>
     </div>)}
     <div className="flex gap-2"><Button variant="outline" disabled={cursors.length === 1} onClick={() => setCursors((current) => current.slice(0, -1))}>Précédent</Button><Button variant="outline" disabled={!query.data?.next_before} onClick={() => { if (query.data?.next_before) setCursors((current) => [...current, query.data!.next_before!]); }}>Suivant</Button></div>
     <AlertDialog open={selected !== null} onOpenChange={(open) => { if (!open) setSelected(null); }}><AlertDialogContent><AlertDialogHeader>
       <AlertDialogTitle>{selected?.action === "retry" ? "Relancer ce traitement ?" : "Écarter cet événement ?"}</AlertDialogTitle>
-      <AlertDialogDescription>{selected?.action === "retry" ? "La relance peut entraîner l’envoi d’une notification si le dossier, le consentement et le canal sont valides. La décision sera journalisée." : "Aucune notification ne sera créée pour cet événement. La décision sera journalisée."}</AlertDialogDescription>
+      <AlertDialogDescription>{selected?.action === "retry" ? (selected.reason === "legacy_delivery_unknown" ? "Cet événement a pu être envoyé par l'ancien système. Vérifiez son historique auprès du fournisseur avant de relancer : la relance peut envoyer un doublon. La décision sera journalisée." : "La relance peut entraîner l’envoi d’une notification si le dossier, le consentement et le canal sont valides. La décision sera journalisée.") : "Aucune notification ne sera créée pour cet événement. La décision sera journalisée."}</AlertDialogDescription>
     </AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Annuler</AlertDialogCancel><AlertDialogAction onClick={() => { if (selected) review.mutate(selected); setSelected(null); }}>Enregistrer</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
   </CardContent></Card>;
 }

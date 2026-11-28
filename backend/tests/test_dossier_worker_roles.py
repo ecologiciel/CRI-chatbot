@@ -91,3 +91,18 @@ async def test_import_worker_starts_with_only_its_required_secrets(monkeypatch):
     assert "dossier_import_heartbeat" in ctx
     await import_dossier.shutdown(ctx)
     assert "dossier_import_heartbeat" not in ctx
+
+
+@pytest.mark.asyncio
+async def test_durable_import_worker_requires_durable_notifications(monkeypatch):
+    settings = _settings(
+        runtime_role="dossier_import",
+        minio_root_password="fixture-storage",
+        dossier_durable_import_enabled=True,
+        notification_outbox_enabled=False,
+    )
+    monkeypatch.setattr(import_dossier, "get_settings", lambda: settings)
+    redis = MagicMock(set=AsyncMock())
+    with pytest.raises(RuntimeError, match="require durable notifications"):
+        await import_dossier.startup({"redis": redis})
+    redis.set.assert_not_awaited()

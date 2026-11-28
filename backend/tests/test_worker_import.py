@@ -33,6 +33,51 @@ from app.workers.import_dossier import (
 )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "function", ["task_import_dossier", "task_watch_import_folder", "unexpected"]
+)
+async def test_durable_cutover_refuses_legacy_or_unknown_queued_jobs(function):
+    from app.workers.import_dossier import assert_durable_queue_ready
+
+    redis = MagicMock(
+        zcard=AsyncMock(return_value=1),
+        queued_jobs=AsyncMock(return_value=[MagicMock(function=function)]),
+    )
+    with pytest.raises(RuntimeError, match="reconciliation"):
+        await assert_durable_queue_ready(redis)
+
+
+@pytest.mark.asyncio
+async def test_durable_cutover_accepts_only_known_cron_jobs_and_bounds_scan():
+    from app.workers.import_dossier import assert_durable_queue_ready
+
+    redis = MagicMock(
+        zcard=AsyncMock(return_value=1),
+        queued_jobs=AsyncMock(return_value=[MagicMock(function="cron:process_one_durable_import")]),
+    )
+    await assert_durable_queue_ready(redis)
+    redis.zcard.return_value = 1001
+    redis.queued_jobs.reset_mock()
+    with pytest.raises(RuntimeError, match="reconciliation"):
+        await assert_durable_queue_ready(redis)
+    redis.queued_jobs.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_durable_mode_pauses_legacy_scheduling_and_watched_folder(monkeypatch):
+    monkeypatch.setattr(
+        "app.workers.import_dossier.get_settings",
+        lambda: MagicMock(dossier_durable_import_enabled=True),
+    )
+    redis = MagicMock(enqueue_job=AsyncMock())
+    assert await task_watch_import_folder({"redis": redis}, "fixture") == {
+        "status": "paused_durable_mode"
+    }
+    assert await task_scheduled_import_all({"redis": redis}) == {"status": "paused_durable_mode"}
+    redis.enqueue_job.assert_not_awaited()
+
+
 def test_import_worker_has_its_own_queue():
     assert WorkerSettings.queue_name == "arq:queue:dossier-import"
 

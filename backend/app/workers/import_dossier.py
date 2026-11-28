@@ -46,6 +46,24 @@ async def _heartbeat_loop(redis) -> None:
         await asyncio.sleep(15)
 
 
+async def assert_durable_queue_ready(redis) -> None:
+    """Refuse cutover while legacy or unknown jobs remain in the queue.
+
+    Call only after stopping old producers and workers; a queue snapshot alone
+    cannot prevent a concurrently running legacy producer from adding work.
+    """
+    allowed = {
+        "cron:task_scheduled_import_all",
+        "cron:process_one_durable_import",
+        "cron:recover_expired_durable_imports",
+    }
+    if await redis.zcard(DOSSIER_IMPORT_QUEUE) > 1000:
+        raise RuntimeError("Dossier import queue requires reconciliation before cutover")
+    jobs = await redis.queued_jobs(queue_name=DOSSIER_IMPORT_QUEUE)
+    if len(jobs) > 1000 or any(job is None or job.function not in allowed for job in jobs):
+        raise RuntimeError("Dossier import queue requires reconciliation before cutover")
+
+
 # ---------------------------------------------------------------------------
 # Lifecycle hooks (called by ARQ)
 # ---------------------------------------------------------------------------
@@ -62,6 +80,10 @@ async def startup(ctx: dict) -> None:
     settings = get_settings()
     if settings.is_production and settings.runtime_role != "dossier_import":
         raise RuntimeError("Dossier import worker requires its dedicated runtime role")
+    if settings.dossier_durable_import_enabled:
+        if not settings.notification_outbox_enabled:
+            raise RuntimeError("Durable dossier imports require durable notifications")
+        await assert_durable_queue_ready(ctx["redis"])
     setup_logging()
     get_engine()
     await verify_kms_on_startup()
@@ -451,6 +473,11 @@ async def task_watch_import_folder(
     Returns:
         Dict with files_found, files_enqueued, files_skipped counts.
     """
+    if get_settings().dossier_durable_import_enabled:
+        # Legacy watched-folder jobs do not have a durable request or an actor.
+        # Leave their source objects untouched until a safe migration is available.
+        logger.warning("legacy_watched_import_paused", tenant=tenant_slug)
+        return {"status": "paused_durable_mode"}
     from app.core.minio import get_minio, get_object_bytes
     from app.core.tenant import TenantResolver
     from app.models.sync import SyncConfig, SyncLog
@@ -577,6 +604,9 @@ async def task_scheduled_import_all(ctx: dict) -> dict:
     Returns:
         Dict with tenants_checked and tenants_enqueued counts.
     """
+    if get_settings().dossier_durable_import_enabled:
+        logger.warning("legacy_scheduled_import_paused")
+        return {"status": "paused_durable_mode"}
     from app.core.database import get_session_factory
     from app.core.tenant import TenantResolver
     from app.models.sync import SyncConfig

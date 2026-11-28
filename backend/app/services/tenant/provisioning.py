@@ -34,6 +34,7 @@ from app.core.tenant_lifecycle import protect_removal
 from app.models.admin import Admin
 from app.models.agent_reply_outbox import AgentReplyOutboxEvent
 from app.models.audit import AuditLog
+from app.models.dossier_import_request import DossierImportRequest
 from app.models.enums import TenantStatus
 from app.models.notification_outbox import NotificationOutboxEvent
 from app.models.notification_transition import NotificationTransition
@@ -361,10 +362,11 @@ class TenantProvisioningService:
                     exists().where(AgentReplyOutboxEvent.tenant_id == tenant_id),
                     exists().where(NotificationOutboxEvent.tenant_id == tenant_id),
                     exists().where(NotificationTransition.tenant_id == tenant_id),
+                    exists().where(DossierImportRequest.tenant_id == tenant_id),
                 )))
                 if retained_events:
                     raise TenantRetentionConflictError(
-                        "Des événements WhatsApp doivent être conservés ; suppression suspendue pour revue."
+                        "Des traitements ou événements doivent être conservés ; suppression suspendue pour revue."
                     )
                 tenant.status = TenantStatus.inactive
                 await session.execute(

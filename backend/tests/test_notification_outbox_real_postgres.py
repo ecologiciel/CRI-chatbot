@@ -1,6 +1,7 @@
 """Registration invariants on a disposable migrated PostgreSQL database."""
 
 import asyncio
+import hashlib
 import os
 import uuid
 from unittest.mock import AsyncMock, MagicMock
@@ -30,6 +31,14 @@ from app.core.tenant import TenantContext
 from app.schemas.auth import AdminTokenPayload
 from app.services.crypto.kms import KMSService
 from app.services.crypto.versioned_envelope import VersionedEnvelopeService
+from app.services.dossier.import_intent import (
+    ImportIntentConflictError,
+    ImportStorageVerificationError,
+    confirm_import_uploaded,
+    register_import_intent,
+    upload_durable_import,
+)
+from app.services.dossier.import_leases import claim_next_import, quarantine_expired_imports
 from app.services.dossier.import_service import DossierImportRow, DossierImportService
 from app.services.notification.delivery import deliver_notification
 from app.services.notification.leases import (
@@ -58,6 +67,510 @@ from app.workers.notification_outbox import (
 
 URL = os.getenv("TEST_NOTIFICATION_OUTBOX_DB_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="requires disposable migrated PostgreSQL")
+
+
+@pytest.mark.asyncio
+async def test_import_claim_requires_current_actor(environment, monkeypatch):
+    sessions, engine, tenant, _, actor, _, _, _, _ = environment
+    payload = b"fixture"
+    intent = await register_import_intent(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        extension=".csv",
+        file_sha256=hashlib.sha256(payload).hexdigest(),
+        file_size=len(payload),
+        sync_config_id=None,
+    )
+    monkeypatch.setattr(
+        "app.services.dossier.import_intent._read_stored_import", AsyncMock(return_value=payload)
+    )
+    await confirm_import_uploaded(tenant, actor_id=actor, event_id=intent.id)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE public.admins SET is_active=false WHERE id=:id"), {"id": actor}
+        )
+    async with sessions.begin() as session:
+        assert await claim_next_import(session) is None
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT state,attempts,outcome_code FROM public.dossier_import_requests WHERE id=:id"
+                ),
+                {"id": intent.id},
+            )
+        ).one()
+        assert tuple(row) == ("review", 0, "actor_unavailable")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_action", ["import_claim", "import_expired"])
+async def test_import_claim_and_expiry_are_atomic_with_audit(
+    environment, monkeypatch, failure_action
+):
+    sessions, engine, tenant, _, actor, _, _, _, _ = environment
+    payload = b"fixture"
+    intent = await register_import_intent(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        extension=".csv",
+        file_sha256=hashlib.sha256(payload).hexdigest(),
+        file_size=len(payload),
+        sync_config_id=None,
+    )
+    monkeypatch.setattr(
+        "app.services.dossier.import_intent._read_stored_import", AsyncMock(return_value=payload)
+    )
+    await confirm_import_uploaded(tenant, actor_id=actor, event_id=intent.id)
+    if failure_action == "import_expired":
+        async with sessions.begin() as session:
+            assert await claim_next_import(session) is not None
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE public.dossier_import_requests SET lease_until=clock_timestamp()-interval '1 second' WHERE id=:id"
+                ),
+                {"id": intent.id},
+            )
+    constraint = "test_import_claim_audit"
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    f"ALTER TABLE public.audit_logs ADD CONSTRAINT {constraint} CHECK (action <> '{failure_action}')"
+                )
+            )
+        with pytest.raises(IntegrityError):
+            async with sessions.begin() as session:
+                if failure_action == "import_claim":
+                    await claim_next_import(session)
+                else:
+                    await quarantine_expired_imports(session)
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text("SELECT state,attempts FROM public.dossier_import_requests WHERE id=:id"),
+                    {"id": intent.id},
+                )
+            ).one()
+            assert tuple(row) == (
+                ("queued", 0) if failure_action == "import_claim" else ("processing", 1)
+            )
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT IF EXISTS {constraint}")
+            )
+
+
+@pytest.mark.asyncio
+async def test_import_claims_serialize_per_institution_and_expiry_requires_review(
+    environment, monkeypatch
+):
+    sessions, engine, tenant, _, actor, _, _, _, _ = environment
+    foreign_id, foreign_actor = uuid.uuid4(), uuid.uuid4()
+    foreign_slug = "nf" + foreign_id.hex[:16]
+    foreign = TenantContext(foreign_id, foreign_slug, "Foreign", "active", None)
+    payload = b"fixture"
+    monkeypatch.setattr(
+        "app.services.dossier.import_intent._read_stored_import", AsyncMock(return_value=payload)
+    )
+
+    async def queue(target, owner):
+        intent = await register_import_intent(
+            target,
+            actor_id=owner,
+            request_key=uuid.uuid4(),
+            extension=".csv",
+            file_sha256=hashlib.sha256(payload).hexdigest(),
+            file_size=len(payload),
+            sync_config_id=None,
+        )
+        await confirm_import_uploaded(target, actor_id=owner, event_id=intent.id)
+        return intent
+
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO public.tenants (id,name,slug,region,status) VALUES (:id,'Foreign',:slug,'Test','active')"
+                ),
+                {"id": foreign_id, "slug": foreign_slug},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO public.admins (id,email,password_hash,full_name,role,tenant_id,is_active) VALUES (:id,:email,'fixture','Foreign','admin_tenant',:tenant,true)"
+                ),
+                {
+                    "id": foreign_actor,
+                    "email": f"{foreign_actor.hex}@fixture.test",
+                    "tenant": foreign_id,
+                },
+            )
+        await queue(tenant, actor)
+        await queue(tenant, actor)
+        await queue(foreign, foreign_actor)
+
+        async def claim():
+            async with sessions.begin() as session:
+                return await claim_next_import(session)
+
+        results = await asyncio.gather(*(claim() for _ in range(12)))
+        claims = [result for result in results if result is not None]
+        assert len(claims) == 2 and {item.tenant_id for item in claims} == {tenant.id, foreign_id}
+        first = next(item for item in claims if item.tenant_id == tenant.id)
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE public.dossier_import_requests SET lease_until=clock_timestamp()-interval '1 second' WHERE id=:id"
+                ),
+                {"id": first.id},
+            )
+        async with sessions.begin() as session:
+            assert await quarantine_expired_imports(session) == 1
+        async with sessions.begin() as session:
+            assert await claim_next_import(session) is None
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT state,attempts,outcome_code FROM public.dossier_import_requests WHERE id=:id"
+                    ),
+                    {"id": first.id},
+                )
+            ).one()
+            assert tuple(row) == ("review", 1, "lease_expired")
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM public.audit_logs WHERE tenant_slug=:slug"),
+                {"slug": foreign_slug},
+            )
+            await conn.execute(
+                text("DELETE FROM public.dossier_import_requests WHERE tenant_id=:id"),
+                {"id": foreign_id},
+            )
+            await conn.execute(
+                text("DELETE FROM public.admins WHERE id=:id"), {"id": foreign_actor}
+            )
+            await conn.execute(text("DELETE FROM public.tenants WHERE id=:id"), {"id": foreign_id})
+
+
+@pytest.mark.asyncio
+async def test_upload_retry_after_ambiguous_storage_response_reuses_same_object(
+    environment, monkeypatch
+):
+    _, engine, tenant, _, actor, _, _, _, _ = environment
+    key = uuid.uuid4()
+    objects = {}
+    calls = 0
+
+    async def put_object(*, bucket_name, object_name, data, length, content_type):
+        nonlocal calls
+        calls += 1
+        objects[(bucket_name, object_name)] = data.read()
+        if calls == 1:
+            raise TimeoutError("response lost")
+
+    async def read_object(bucket, object_key, *, limit):
+        return objects[(bucket, object_key)]
+
+    monkeypatch.setattr(
+        "app.services.dossier.import_intent.get_minio", lambda: MagicMock(put_object=put_object)
+    )
+    monkeypatch.setattr("app.services.dossier.import_intent._read_stored_import", read_object)
+
+    async def upload(payload):
+        return await upload_durable_import(
+            tenant,
+            actor_id=actor,
+            request_key=key,
+            extension=".csv",
+            contents=payload,
+            sync_config_id=None,
+        )
+
+    with pytest.raises(ImportStorageVerificationError):
+        await upload(b"fixture")
+    with pytest.raises(ImportIntentConflictError):
+        await upload(b"changed")
+    outcome = await upload(b"fixture")
+    assert outcome.state == "queued" and calls == 2 and len(objects) == 1
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT count(*) FROM public.dossier_import_requests WHERE tenant_id=:id"),
+                {"id": tenant.id},
+            )
+            == 1
+        )
+        assert (
+            await conn.scalar(
+                text(
+                    "SELECT count(*) FROM public.audit_logs WHERE tenant_slug=:slug AND action='import_queued'"
+                ),
+                {"slug": tenant.slug},
+            )
+            == 1
+        )
+
+
+@pytest.mark.asyncio
+async def test_import_upload_verification_is_idempotent_and_audited(environment, monkeypatch):
+    _, engine, tenant, _, actor, _, _, _, _ = environment
+    payload = b"fixture,content\n1,2\n"
+    intent = await register_import_intent(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        extension=".csv",
+        file_sha256=hashlib.sha256(payload).hexdigest(),
+        file_size=len(payload),
+        sync_config_id=None,
+    )
+    reader = AsyncMock(return_value=payload)
+    monkeypatch.setattr("app.services.dossier.import_intent._read_stored_import", reader)
+    outcomes = await asyncio.gather(
+        *(confirm_import_uploaded(tenant, actor_id=actor, event_id=intent.id) for _ in range(5))
+    )
+    assert sum(item.created for item in outcomes) == 1 and all(
+        item.state == "queued" for item in outcomes
+    )
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text(
+                    "SELECT count(*) FROM public.audit_logs WHERE action='import_queued' AND tenant_slug=:slug"
+                ),
+                {"slug": tenant.slug},
+            )
+            == 1
+        )
+    prior_calls = reader.await_count
+    assert (
+        await confirm_import_uploaded(tenant, actor_id=actor, event_id=intent.id)
+    ).state == "queued"
+    assert reader.await_count == prior_calls
+
+
+@pytest.mark.asyncio
+async def test_import_upload_mismatch_and_audit_failure_do_not_queue(environment, monkeypatch):
+    _, engine, tenant, _, actor, _, _, _, _ = environment
+    payload = b"fixture"
+    intent = await register_import_intent(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        extension=".csv",
+        file_sha256=hashlib.sha256(payload).hexdigest(),
+        file_size=len(payload),
+        sync_config_id=None,
+    )
+    reader = AsyncMock(return_value=b"wrong!!")
+    monkeypatch.setattr("app.services.dossier.import_intent._read_stored_import", reader)
+    with pytest.raises(ImportStorageVerificationError):
+        await confirm_import_uploaded(tenant, actor_id=actor, event_id=intent.id)
+    reader.return_value = payload
+    constraint = "test_import_queued_audit"
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    f"ALTER TABLE public.audit_logs ADD CONSTRAINT {constraint} CHECK (action <> 'import_queued')"
+                )
+            )
+        with pytest.raises(IntegrityError):
+            await confirm_import_uploaded(tenant, actor_id=actor, event_id=intent.id)
+        async with engine.connect() as conn:
+            assert (
+                await conn.scalar(
+                    text("SELECT state FROM public.dossier_import_requests WHERE id=:id"),
+                    {"id": intent.id},
+                )
+                == "uploading"
+            )
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT IF EXISTS {constraint}")
+            )
+
+
+@pytest.mark.asyncio
+async def test_import_upload_rechecks_actor_after_storage_read(environment, monkeypatch):
+    _, engine, tenant, _, actor, _, _, _, _ = environment
+    payload = b"fixture"
+    intent = await register_import_intent(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        extension=".csv",
+        file_sha256=hashlib.sha256(payload).hexdigest(),
+        file_size=len(payload),
+        sync_config_id=None,
+    )
+    started, proceed = asyncio.Event(), asyncio.Event()
+
+    async def read(*args, **kwargs):
+        started.set()
+        await proceed.wait()
+        return payload
+
+    monkeypatch.setattr("app.services.dossier.import_intent._read_stored_import", read)
+    task = asyncio.create_task(confirm_import_uploaded(tenant, actor_id=actor, event_id=intent.id))
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE public.admins SET is_active=false WHERE id=:id"), {"id": actor}
+            )
+        proceed.set()
+        with pytest.raises(ImportIntentConflictError):
+            await task
+        async with engine.connect() as conn:
+            assert (
+                await conn.scalar(
+                    text("SELECT state FROM public.dossier_import_requests WHERE id=:id"),
+                    {"id": intent.id},
+                )
+                == "uploading"
+            )
+    finally:
+        proceed.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_import_intention_is_idempotent_scoped_and_audited(environment, monkeypatch):
+    sessions, engine, tenant, _, actor, supervisor, _, _, _ = environment
+    key = uuid.uuid4()
+
+    async def register(**changes):
+        values = dict(
+            actor_id=actor,
+            request_key=key,
+            extension=".csv",
+            file_sha256="ab" * 32,
+            file_size=17,
+            sync_config_id=None,
+        )
+        values.update(changes)
+        return await register_import_intent(tenant, **values)
+
+    results = await asyncio.gather(*(register() for _ in range(12)))
+    assert len({item.id for item in results}) == 1 and sum(item.created for item in results) == 1
+    assert results[0].object_key == f"imports/manual/{results[0].id.hex}.csv"
+    for changes in ({"file_size": 18}, {"file_sha256": "bc" * 32}, {"actor_id": supervisor}):
+        with pytest.raises(ImportIntentConflictError):
+            await register(**changes)
+    with pytest.raises(ImportIntentConflictError):
+        await register(request_key=uuid.uuid4(), actor_id=supervisor)
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT state, object_key FROM public.dossier_import_requests WHERE tenant_id=:id"
+                ),
+                {"id": tenant.id},
+            )
+        ).one()
+        assert row.state == "uploading" and row.object_key == results[0].object_key
+        assert (
+            await conn.scalar(
+                text(
+                    "SELECT count(*) FROM public.audit_logs WHERE action='import_intent' AND tenant_slug=:slug"
+                ),
+                {"slug": tenant.slug},
+            )
+            == 1
+        )
+    with pytest.raises(IntegrityError):
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE public.dossier_import_requests SET object_key='imports/pending/private.csv' WHERE tenant_id=:id"
+                ),
+                {"id": tenant.id},
+            )
+    monkeypatch.setattr("app.core.tenant_lifecycle.get_session_factory", lambda: sessions)
+    provisioning = TenantProvisioningService()
+    provisioning._empty_and_remove_bucket = AsyncMock()
+    with pytest.raises(TenantRetentionConflictError):
+        await provisioning.deprovision_tenant(tenant.slug, tenant_id=tenant.id, actor_id=actor)
+    provisioning._empty_and_remove_bucket.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_import_intention_audit_failure_rolls_back(environment):
+    _, engine, tenant, _, actor, _, _, _, _ = environment
+    constraint = "test_import_intent_audit"
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    f"ALTER TABLE public.audit_logs ADD CONSTRAINT {constraint} CHECK (action <> 'import_intent')"
+                )
+            )
+        with pytest.raises(IntegrityError):
+            await register_import_intent(
+                tenant,
+                actor_id=actor,
+                request_key=uuid.uuid4(),
+                extension=".csv",
+                file_sha256="ab" * 32,
+                file_size=17,
+                sync_config_id=None,
+            )
+        async with engine.connect() as conn:
+            assert (
+                await conn.scalar(
+                    text("SELECT count(*) FROM public.dossier_import_requests WHERE tenant_id=:id"),
+                    {"id": tenant.id},
+                )
+                == 0
+            )
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT IF EXISTS {constraint}")
+            )
+
+
+@pytest.mark.asyncio
+async def test_import_intention_rejects_unknown_or_disabled_configuration(environment):
+    _, engine, tenant, _, actor, _, _, _, _ = environment
+    config_id = uuid.uuid4()
+
+    async def register():
+        return await register_import_intent(
+            tenant,
+            actor_id=actor,
+            request_key=uuid.uuid4(),
+            extension=".csv",
+            file_sha256="ab" * 32,
+            file_size=17,
+            sync_config_id=config_id,
+        )
+
+    with pytest.raises(ImportIntentConflictError):
+        await register()
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                f"INSERT INTO {tenant.db_schema}.sync_configs (id,column_mapping,is_active) VALUES (:id,'{{}}'::jsonb,false)"
+            ),
+            {"id": config_id},
+        )
+    with pytest.raises(ImportIntentConflictError):
+        await register()
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(f"UPDATE {tenant.db_schema}.sync_configs SET is_active=true WHERE id=:id"),
+            {"id": config_id},
+        )
+    assert (await register()).created
 
 
 @pytest.mark.asyncio
@@ -1354,6 +1867,7 @@ async def environment(monkeypatch):
         "app.services.notification.transition_review.get_session_factory", lambda: sessions
     )
     monkeypatch.setattr("app.services.tenant.provisioning.get_session_factory", lambda: sessions)
+    monkeypatch.setattr("app.services.dossier.import_intent.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.core.database.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.core.tenant.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.core.config.get_settings", lambda: settings)
@@ -1401,6 +1915,10 @@ async def environment(monkeypatch):
             )
             await conn.execute(
                 text("DELETE FROM public.notification_outbox_events WHERE tenant_id=:id"),
+                {"id": ident},
+            )
+            await conn.execute(
+                text("DELETE FROM public.dossier_import_requests WHERE tenant_id=:id"),
                 {"id": ident},
             )
             await conn.execute(

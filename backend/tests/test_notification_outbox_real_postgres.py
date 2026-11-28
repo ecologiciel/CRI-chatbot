@@ -670,6 +670,41 @@ async def test_durable_import_worker_applies_once_with_stable_journal(environmen
 
 
 @pytest.mark.asyncio
+async def test_durable_import_rejects_invalid_phone_with_auditable_row_error(environment, monkeypatch):
+    _, engine, tenant, _, _, _, _, _, dossier = environment
+    async with engine.connect() as conn:
+        previous = await conn.scalar(
+            text(f"SELECT statut FROM {tenant.db_schema}.dossiers WHERE id=:id"), {"id": dossier}
+        )
+    payload = b"numero,statut,phone\nfixture,valide,+212612345\n"
+    intent = await _queue_durable_import(environment, monkeypatch, payload)
+
+    assert await process_one_durable_import({}) == "completed"
+    async with engine.connect() as conn:
+        actual = await conn.scalar(
+            text(f"SELECT statut FROM {tenant.db_schema}.dossiers WHERE id=:id"), {"id": dossier}
+        )
+        sync = (
+            await conn.execute(
+                text(
+                    f"SELECT s.rows_updated,s.rows_errored,s.error_details FROM {tenant.db_schema}.sync_logs s "
+                    "JOIN public.dossier_import_requests r ON r.sync_log_id=s.id WHERE r.id=:id"
+                ),
+                {"id": intent.id},
+            )
+        ).one()
+        transitions = await conn.scalar(
+            text("SELECT count(*) FROM public.notification_transitions WHERE tenant_id=:id"),
+            {"id": tenant.id},
+        )
+    assert actual == previous
+    assert (sync.rows_updated, sync.rows_errored) == (0, 1)
+    assert sync.error_details["errors"][0]["field"] == "phone"
+    assert "+212612345" not in str(sync.error_details)
+    assert transitions == 0
+
+
+@pytest.mark.asyncio
 async def test_review_verifies_committed_journal_without_replaying(environment, monkeypatch):
     sessions, engine, tenant, _, actor, _, _, _, dossier = environment
     intent = await _queue_durable_import(environment, monkeypatch)

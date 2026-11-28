@@ -193,6 +193,7 @@ class DossierImportRow:
     date_depot: str | None = None
     observations: str | None = None
     phone: str | None = None
+    phone_invalid: bool = False
     raw_data: dict = field(default_factory=dict)
 
 
@@ -583,7 +584,10 @@ class DossierImportService:
         row.secteur = self._sanitize_string(row.secteur)
         row.observations = self._sanitize_string(row.observations)
         row.date_depot = self._sanitize_string(row.date_depot)
+        supplied_phone = bool(row.phone and row.phone.strip())
         row.phone = self._normalize_moroccan_phone(row.phone)
+        # Preserve a validation failure if the same row is sanitised twice.
+        row.phone_invalid = row.phone_invalid or (supplied_phone and row.phone is None)
         return row
 
     # ── Change detection ──────────────────────────────────────────
@@ -868,6 +872,16 @@ class DossierImportService:
         # Process each row
         for row in batch:
             try:
+                if row.phone_invalid:
+                    report.rows_errored += 1
+                    report.errors.append(
+                        {
+                            "row": row.row_number,
+                            "field": "phone",
+                            "error": "Numéro de téléphone invalide",
+                        }
+                    )
+                    continue
                 if not row.numero:
                     report.rows_errored += 1
                     report.errors.append(

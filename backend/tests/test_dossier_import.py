@@ -7,7 +7,7 @@ Excel/CSV parsing, file validation, and statut mapping.
 from __future__ import annotations
 
 from decimal import Decimal
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -193,6 +193,47 @@ class TestPhoneNormalisation:
         import_service._create_dossier(row, sync_id, {invalid: uuid4()}, session, ImportReport(sync_id))
         dossier = session.add.call_args.args[0]
         assert dossier.contact_id is None
+
+    @pytest.mark.asyncio
+    async def test_invalid_phone_rejects_row_and_reports_without_number(self, import_service):
+        row = DossierImportRow(row_number=7, numero="DOSSIER-1", phone="+212612345")
+        import_service.sanitize_row(row)
+        import_service.sanitize_row(row)
+        existing = MagicMock()
+        existing.numero = "DOSSIER-1"
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = [existing]
+        session = AsyncMock()
+        session.execute.return_value = result
+        sync_id = uuid4()
+        report = ImportReport(sync_id)
+
+        await import_service._process_batch([row], sync_id, session, report)
+
+        assert row.phone_invalid
+        assert report.rows_errored == 1
+        assert report.rows_updated == report.rows_imported == 0
+        assert report.errors == [{"row": 7, "field": "phone", "error": "Numéro de téléphone invalide"}]
+        assert "+212612345" not in str(report.errors)
+        existing.assert_not_called()
+        session.add.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_blank_phone_does_not_reject_row(self, import_service):
+        row = import_service.sanitize_row(DossierImportRow(row_number=2, numero="NEW", phone="  "))
+        session = AsyncMock()
+        session.add = MagicMock()
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = []
+        session.execute.return_value = result
+        sync_id = uuid4()
+        report = ImportReport(sync_id)
+
+        await import_service._process_batch([row], sync_id, session, report)
+
+        assert not row.phone_invalid
+        assert report.rows_imported == 1
+        assert report.rows_errored == 0
 
     def test_non_moroccan_kept(
         self,

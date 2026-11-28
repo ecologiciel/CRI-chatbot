@@ -3,10 +3,12 @@ import type {
   NotificationHistoryList,
   NotificationHistoryParams,
   NotificationStats,
-  ManualNotificationRequest,
-  ManualNotificationResponse,
   NotificationTemplateRead,
   NotificationTemplateUpdate,
+  DurableNotificationRequest,
+  DurableNotificationEvent,
+  NotificationReviewDecision,
+  NotificationRequestState,
 } from "@/types/notification";
 
 export const notificationsApi = {
@@ -23,8 +25,14 @@ export const notificationsApi = {
   getStats: (api: ApiClient, days: number = 30) =>
     api.get<NotificationStats>("/notifications/stats", { days }),
 
-  send: (api: ApiClient, data: ManualNotificationRequest) =>
-    api.post<ManualNotificationResponse>("/notifications/send", data),
+  createRequest: (api: ApiClient, data: DurableNotificationRequest) =>
+    api.post<{ id: string; state: NotificationRequestState; created: boolean }>("/notifications/requests", data),
+
+  listRequests: (api: ApiClient, before?: string) =>
+    api.get<{ events: DurableNotificationEvent[]; has_more: boolean; next_before: string | null }>("/notifications/requests", { before }),
+
+  reviewRequest: (api: ApiClient, id: string, action: "follow_up" | "resolve", decision?: NotificationReviewDecision) =>
+    api.post<{ id: string; state: NotificationRequestState }>(`/notifications/requests/${id}/review`, { action, decision: decision ?? null }),
 
   getTemplates: (api: ApiClient) =>
     api.get<NotificationTemplateRead[]>("/notifications/templates"),

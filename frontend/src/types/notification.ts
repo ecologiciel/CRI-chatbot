@@ -74,6 +74,24 @@ export interface ManualNotificationResponse {
   reason: string | null;
 }
 
+export interface DurableNotificationRequest extends ManualNotificationRequest {
+  request_key: string;
+}
+
+export type NotificationRequestState = "pending" | "processing" | "accepted" | "uncertain" | "follow_up" | "resolved" | "canceled";
+export type NotificationReviewDecision = "confirmed_delivered" | "confirmed_not_sent" | "unknown_no_retry";
+
+export interface DurableNotificationEvent {
+  id: string;
+  dossier_id: string;
+  event_type: string;
+  state: NotificationRequestState;
+  outcome_code: string | null;
+  created_at: string;
+  mine: boolean;
+  request_key: string | null;
+}
+
 // ---------------------------------------------------------------------------
 // Templates (GET/PUT /notifications/templates)
 // ---------------------------------------------------------------------------

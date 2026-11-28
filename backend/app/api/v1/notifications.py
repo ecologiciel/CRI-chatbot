@@ -121,18 +121,21 @@ async def create_notification_request(
 async def list_notification_requests(
     tenant: TenantContext = Depends(get_current_tenant),
     admin: AdminTokenPayload = Depends(require_role(*_READ_ROLES)),
+    before: int | None = Query(default=None, gt=0, le=9223372036854775807),
 ) -> dict:
     """Show bounded, institution-scoped metadata without phone or credentials."""
     _require_durable_notifications()
     actor_id = uuid.UUID(admin.sub)
     async with get_session_factory()() as session:
+        query = select(NotificationOutboxEvent).where(
+            NotificationOutboxEvent.tenant_id == tenant.id
+        )
+        if before is not None:
+            query = query.where(NotificationOutboxEvent.sequence < before)
         events = (
             (
                 await session.execute(
-                    select(NotificationOutboxEvent)
-                    .where(NotificationOutboxEvent.tenant_id == tenant.id)
-                    .order_by(NotificationOutboxEvent.sequence.desc())
-                    .limit(51)
+                    query.order_by(NotificationOutboxEvent.sequence.desc()).limit(51)
                 )
             )
             .scalars()
@@ -140,6 +143,7 @@ async def list_notification_requests(
         )
         return {
             "has_more": len(events) > 50,
+            "next_before": str(events[49].sequence) if len(events) > 50 else None,
             "events": [
                 {
                     "id": str(e.id),
@@ -364,6 +368,11 @@ async def send_manual_notification(
     admin: AdminTokenPayload = Depends(require_role(*_WRITE_ROLES)),
 ) -> ManualNotificationResponse:
     """Manually send a notification to a contact."""
+    if get_settings().notification_outbox_enabled:
+        raise HTTPException(
+            status_code=410,
+            detail="Utilisez les demandes de notification durables",
+        )
     log = logger.bind(
         tenant=tenant.slug,
         admin_id=admin.sub,

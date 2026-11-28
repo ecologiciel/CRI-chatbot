@@ -3,8 +3,8 @@ import { useApiClient } from "@/hooks/use-auth";
 import { notificationsApi } from "@/lib/api/notifications";
 import type {
   NotificationHistoryParams,
-  ManualNotificationRequest,
   NotificationTemplateUpdate,
+  DurableNotificationRequest,
 } from "@/types/notification";
 
 // ---------------------------------------------------------------------------
@@ -16,6 +16,15 @@ export function useNotificationHistory(params?: NotificationHistoryParams) {
   return useQuery({
     queryKey: ["notifications", params] as const,
     queryFn: () => notificationsApi.getHistory(api, params),
+  });
+}
+
+export function useCreateNotificationRequest() {
+  const api = useApiClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (data: DurableNotificationRequest) => notificationsApi.createRequest(api, data),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["notification-requests"] }),
   });
 }
 
@@ -38,19 +47,6 @@ export function useNotificationTemplates() {
 // ---------------------------------------------------------------------------
 // Mutations
 // ---------------------------------------------------------------------------
-
-export function useSendNotification() {
-  const api = useApiClient();
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: (data: ManualNotificationRequest) =>
-      notificationsApi.send(api, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["notifications"] });
-    },
-  });
-}
 
 export function useUpdateTemplate() {
   const api = useApiClient();

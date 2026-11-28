@@ -49,6 +49,44 @@ pytestmark = pytest.mark.skipif(not URL, reason="requires disposable migrated Po
 
 
 @pytest.mark.asyncio
+async def test_notification_list_paginates_without_skips(environment, monkeypatch):
+    sessions, engine, tenant, cipher, actor, _, contact, _, dossier = environment
+    settings = get_settings().model_copy(update={"notification_outbox_enabled": True})
+    monkeypatch.setattr("app.api.v1.notifications.get_settings", lambda: settings)
+    monkeypatch.setattr("app.api.v1.notifications.get_session_factory", lambda: sessions)
+    request = await register_manual_notification(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type=NotificationEventType.decision_finale,
+        cipher=cipher,
+    )
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("""INSERT INTO public.notification_outbox_events
+          (id,tenant_id,request_key,actor_id,dossier_id,contact_id,event_type,expected_status,phone_number_id,recipient_fingerprint,template_name,state,attempts,provider_message_id)
+          SELECT gen_random_uuid(),tenant_id,gen_random_uuid(),actor_id,dossier_id,contact_id,event_type,expected_status,phone_number_id,recipient_fingerprint,template_name,'accepted',1,'fixture' FROM public.notification_outbox_events CROSS JOIN generate_series(1,52) WHERE id=:id"""),
+            {"id": request.id},
+        )
+    owner = AdminTokenPayload(
+        sub=str(actor),
+        role="admin_tenant",
+        tenant_id=str(tenant.id),
+        exp=9999999999,
+        iat=0,
+        jti=str(uuid.uuid4()),
+        type="access",
+    )
+    first = await list_notification_requests(tenant, owner, before=None)
+    second = await list_notification_requests(tenant, owner, before=int(first["next_before"]))
+    assert len(first["events"]) == 50 and len(second["events"]) == 3
+    assert first["has_more"] and not second["has_more"] and second["next_before"] is None
+    assert len({event["id"] for event in first["events"] + second["events"]}) == 53
+
+
+@pytest.mark.asyncio
 async def test_durable_api_registration_listing_and_review(environment, monkeypatch):
     sessions, _, tenant, _, actor, supervisor, contact, _, dossier = environment
     settings = get_settings().model_copy(
@@ -78,7 +116,7 @@ async def test_durable_api_registration_listing_and_review(environment, monkeypa
     created = await create_notification_request(request, tenant, owner)
     repeated = await create_notification_request(request, tenant, owner)
     assert created["id"] == repeated["id"] and created["created"] and not repeated["created"]
-    listing = await list_notification_requests(tenant, reviewer)
+    listing = await list_notification_requests(tenant, reviewer, before=None)
     assert listing["events"][0]["request_key"] is None
     assert listing["events"][0]["state"] == "pending"
     assert "phone" not in str(listing).lower()

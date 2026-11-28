@@ -116,6 +116,11 @@ async def _process_tenant_notifications(tenant_slug: str) -> dict[str, int]:
     Returns:
         Stats dict with processed/sent/skipped/failed counts.
     """
+    if get_settings().notification_outbox_enabled:
+        # Keep legacy items intact until a reviewed migration can transfer
+        # them; never drain or deliver them alongside the durable worker.
+        raise RuntimeError("Legacy notification queue disabled during durable cutover")
+
     from app.core.redis import get_redis
     from app.core.tenant import TenantResolver
     from app.services.notification.service import (

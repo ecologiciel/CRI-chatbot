@@ -26,8 +26,9 @@ import {
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { useContacts } from "@/hooks/use-contacts";
-import { useSendNotification } from "@/hooks/use-notifications";
-import { useApiClient } from "@/hooks/use-auth";
+import { useCreateNotificationRequest } from "@/hooks/use-notifications";
+import { useApiClient, useAuth } from "@/hooks/use-auth";
+import { ApiError } from "@/lib/api-client";
 import type { NotificationEventType } from "@/types/notification";
 
 // ---------------------------------------------------------------------------
@@ -195,7 +196,9 @@ export function SendNotificationDialog({
   open,
   onOpenChange,
 }: SendNotificationDialogProps) {
-  const sendMutation = useSendNotification();
+  const sendMutation = useCreateNotificationRequest();
+  const api = useApiClient();
+  const { admin } = useAuth();
 
   const {
     setValue,
@@ -256,22 +259,33 @@ export function SendNotificationDialog({
   }
 
   async function onSubmit(data: FormValues) {
+    const tenantId = api.getTenantId();
+    if (!tenantId || !admin?.id) {
+      toast.error("Sélectionnez une institution et reconnectez-vous avant de continuer.");
+      return;
+    }
+    // Keep the reference across reloads when the response is lost. No phone
+    // number or message content is stored in the browser.
+    const storageKey = `notification-request:${tenantId}:${admin.id}:${data.contact_id}:${data.dossier_id}:${data.event_type}`;
     try {
-      const result = await sendMutation.mutateAsync(data);
-
-      if (result.status === "sent") {
-        toast.success("Notification acceptée par WhatsApp ; livraison non confirmée.");
-        resetForm();
-        onOpenChange(false);
-      } else if (result.status === "skipped") {
-        toast.warning(`Notification ignorée : ${result.reason ?? "raison inconnue"}`);
-      } else if (result.status === "unconfirmed") {
-        toast.warning("Résultat inconnu : vérifiez avant de tenter un nouvel envoi.");
-      } else {
-        toast.error(`Échec de l'envoi : ${result.reason ?? "erreur inconnue"}`);
+      let requestKey = sessionStorage.getItem(storageKey);
+      if (!requestKey) {
+        requestKey = crypto.randomUUID();
+        sessionStorage.setItem(storageKey, requestKey);
       }
-    } catch {
-      toast.warning("Résultat inconnu : vérifiez l’historique avant de tenter un nouvel envoi.");
+      const result = await sendMutation.mutateAsync({ ...data, request_key: requestKey });
+      sessionStorage.removeItem(storageKey);
+      toast.success(result.created ? "Demande enregistrée. Suivez son traitement dans l’onglet Demandes." : "Demande déjà enregistrée. Consultez son état dans l’onglet Demandes.");
+      resetForm();
+      onOpenChange(false);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 503) {
+        toast.error("Les notifications durables sont indisponibles pour le moment.");
+      } else if (error instanceof ApiError && error.status === 409) {
+        toast.warning("Demande non créée : vérifiez le dossier, le consentement et les demandes existantes.");
+      } else {
+        toast.warning("Résultat inconnu : consultez les demandes avant de réessayer. La même référence sera conservée.");
+      }
     }
   }
 
@@ -286,10 +300,10 @@ export function SendNotificationDialog({
       <DialogContent className="sm:max-w-[480px]">
         <DialogHeader>
           <DialogTitle className="font-heading">
-            Envoyer une notification
+            Demander une notification
           </DialogTitle>
           <DialogDescription>
-            Envoyez une notification WhatsApp manuelle à un investisseur.
+            Enregistrez une demande WhatsApp. Son acceptation ne confirme pas la livraison.
           </DialogDescription>
         </DialogHeader>
 

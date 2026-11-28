@@ -9,6 +9,7 @@ import { NotificationTable } from "./components/notification-table";
 import { SendNotificationDialog } from "./components/send-notification-dialog";
 import { TemplateConfig } from "./components/template-config";
 import { WhatsAppReview } from "./components/whatsapp-review";
+import { NotificationRequests } from "./components/notification-requests";
 import { useAuth } from "@/hooks/use-auth";
 
 export default function NotificationsPage() {
@@ -16,6 +17,7 @@ export default function NotificationsPage() {
   const [periodDays, setPeriodDays] = useState(30);
   const { admin } = useAuth();
   const canReview = admin?.role === "super_admin" || admin?.role === "admin_tenant";
+  const canReviewRequests = canReview || admin?.role === "supervisor";
 
   return (
     <div className="space-y-6">
@@ -27,10 +29,10 @@ export default function NotificationsPage() {
             Historique et gestion des notifications WhatsApp
           </p>
         </div>
-        <Button onClick={() => setSendDialogOpen(true)}>
+        {canReview && <Button onClick={() => setSendDialogOpen(true)}>
           <Send className="h-4 w-4 me-2" strokeWidth={1.75} />
-          Envoyer une notification
-        </Button>
+          Demander une notification
+        </Button>}
       </div>
 
       {/* KPI Stats */}
@@ -44,6 +46,7 @@ export default function NotificationsPage() {
             Historique
           </TabsTrigger>
           <TabsTrigger value="templates">Templates</TabsTrigger>
+          {canReviewRequests && <TabsTrigger value="requests">Demandes</TabsTrigger>}
           {canReview && <TabsTrigger value="whatsapp-review">Suivi WhatsApp</TabsTrigger>}
         </TabsList>
 
@@ -54,6 +57,7 @@ export default function NotificationsPage() {
         <TabsContent value="templates" className="mt-4">
           <TemplateConfig />
         </TabsContent>
+        {canReviewRequests && <TabsContent value="requests" className="mt-4"><NotificationRequests /></TabsContent>}
         {canReview && <TabsContent value="whatsapp-review" className="mt-4"><WhatsAppReview /></TabsContent>}
       </Tabs>
 

@@ -1,0 +1,87 @@
+"use client";
+
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useApiClient } from "@/hooks/use-auth";
+import { notificationsApi } from "@/lib/api/notifications";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import type { NotificationReviewDecision, NotificationRequestState } from "@/types/notification";
+
+const labels: Record<NotificationRequestState, string> = {
+  pending: "En attente", processing: "En cours", accepted: "Acceptée par WhatsApp",
+  uncertain: "À examiner", follow_up: "À suivre", resolved: "Examen clôturé", canceled: "Annulée",
+};
+const decisions: Record<NotificationReviewDecision, string> = {
+  confirmed_delivered: "Livraison confirmée après vérification",
+  confirmed_not_sent: "Envoi non effectué après vérification",
+  unknown_no_retry: "Résultat inconnu, ne pas renvoyer",
+};
+
+export function NotificationRequests() {
+  const api = useApiClient();
+  const tenantId = api.getTenantId();
+  const queryClient = useQueryClient();
+  const [selected, setSelected] = useState<{ id: string; action: "follow_up" | "resolve"; decision?: NotificationReviewDecision } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
+  const before = cursors[cursors.length - 1];
+  const requests = useQuery({
+    queryKey: ["notification-requests", tenantId, before],
+    queryFn: () => notificationsApi.listRequests(api, before),
+    enabled: !!tenantId,
+    refetchInterval: 15000,
+  });
+  const review = useMutation({
+    mutationFn: (choice: NonNullable<typeof selected>) =>
+      notificationsApi.reviewRequest(api, choice.id, choice.action, choice.decision),
+    onSuccess: () => {
+      setNotice("Décision enregistrée. Aucun message n’a été renvoyé.");
+      queryClient.invalidateQueries({ queryKey: ["notification-requests", tenantId] });
+    },
+    onError: () => setNotice("Décision non enregistrée. Actualisez la liste avant de réessayer."),
+  });
+
+  return (
+    <Card><CardContent className="space-y-4 p-5">
+      <div>
+        <h2 className="font-semibold">Demandes de notification</h2>
+        <p className="text-sm text-muted-foreground">Une acceptation par WhatsApp ne confirme pas la livraison. Les décisions d’examen sont journalisées et ne déclenchent aucun renvoi.</p>
+      </div>
+      {notice && <p role="status">{notice}</p>}
+      {!tenantId && <p role="alert">Sélectionnez une institution.</p>}
+      {requests.isLoading && <p>Chargement…</p>}
+      {requests.isError && <p role="alert">Les demandes sont indisponibles. <Button variant="outline" onClick={() => requests.refetch()}>Réessayer</Button></p>}
+      {requests.data?.events.length === 0 && <p>Aucune demande.</p>}
+      {requests.data?.events.map((event) => (
+        <div key={event.id} className="space-y-2 rounded-md border p-3 text-sm">
+          <p className="font-medium">{labels[event.state] ?? "État inconnu"} · {event.event_type}</p>
+          <p className="text-muted-foreground">Dossier : {event.dossier_id} · {new Date(event.created_at).toLocaleString("fr-FR")}</p>
+          {(event.state === "uncertain" || event.state === "follow_up") && <div className="flex flex-wrap gap-2">
+            {event.state === "uncertain" && <Button variant="outline" disabled={review.isPending} onClick={() => setSelected({ id: event.id, action: "follow_up" })}>À suivre</Button>}
+            {(Object.keys(decisions) as NotificationReviewDecision[]).map((decision) => (
+              <Button key={decision} variant="outline" disabled={review.isPending} onClick={() => setSelected({ id: event.id, action: "resolve", decision })}>{decisions[decision]}</Button>
+            ))}
+          </div>}
+        </div>
+      ))}
+      <div className="flex gap-2">
+        <Button variant="outline" disabled={cursors.length === 1} onClick={() => setCursors((current) => current.slice(0, -1))}>Précédent</Button>
+        <Button variant="outline" disabled={!requests.data?.next_before} onClick={() => { if (requests.data?.next_before) setCursors((current) => [...current, requests.data!.next_before!]); }}>Suivant</Button>
+      </div>
+      <AlertDialog open={selected !== null} onOpenChange={(open) => { if (!open) setSelected(null); }}>
+        <AlertDialogContent><AlertDialogHeader>
+          <AlertDialogTitle>{selected?.decision ? decisions[selected.decision] : "Placer en suivi ?"}</AlertDialogTitle>
+          <AlertDialogDescription>Vérifiez les éléments disponibles avant de déclarer une livraison ou une absence d’envoi. Votre déclaration sera auditée ; elle ne provoque aucun renvoi.</AlertDialogDescription>
+        </AlertDialogHeader><AlertDialogFooter>
+          <AlertDialogCancel>Annuler</AlertDialogCancel>
+          <AlertDialogAction onClick={() => { if (selected) review.mutate(selected); setSelected(null); }}>Enregistrer</AlertDialogAction>
+        </AlertDialogFooter></AlertDialogContent>
+      </AlertDialog>
+    </CardContent></Card>
+  );
+}

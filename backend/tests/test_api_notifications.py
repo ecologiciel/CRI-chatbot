@@ -168,6 +168,30 @@ def _headers() -> dict:
 
 class TestDurableNotificationRequestAccess:
     @pytest.mark.asyncio
+    async def test_legacy_direct_send_is_disabled_after_durable_cutover(self):
+        _setup_overrides()
+        try:
+            with patch("app.core.middleware.TenantResolver") as resolver:
+                resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+                with patch("app.api.v1.notifications.get_settings") as settings:
+                    settings.return_value.notification_outbox_enabled = True
+                    async with AsyncClient(
+                        transport=ASGITransport(app=app), base_url="http://test"
+                    ) as client:
+                        response = await client.post(
+                            "/api/v1/notifications/send",
+                            headers=_headers(),
+                            json={
+                                "contact_id": str(uuid.uuid4()),
+                                "dossier_id": str(uuid.uuid4()),
+                                "event_type": "decision_finale",
+                            },
+                        )
+            assert response.status_code == 410
+        finally:
+            _clear_overrides()
+
+    @pytest.mark.asyncio
     async def test_viewer_cannot_list_requests(self):
         _setup_overrides(role=AdminRole.viewer.value)
         try:

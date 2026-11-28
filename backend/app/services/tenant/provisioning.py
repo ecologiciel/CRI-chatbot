@@ -36,6 +36,7 @@ from app.models.agent_reply_outbox import AgentReplyOutboxEvent
 from app.models.audit import AuditLog
 from app.models.enums import TenantStatus
 from app.models.notification_outbox import NotificationOutboxEvent
+from app.models.notification_transition import NotificationTransition
 from app.models.tenant import Tenant
 from app.models.whatsapp_inbox import WhatsAppInboxEvent
 from app.models.whatsapp_status_inbox import WhatsAppStatusEvent
@@ -359,6 +360,7 @@ class TenantProvisioningService:
                     exists().where(WhatsAppStatusEvent.tenant_id == tenant_id),
                     exists().where(AgentReplyOutboxEvent.tenant_id == tenant_id),
                     exists().where(NotificationOutboxEvent.tenant_id == tenant_id),
+                    exists().where(NotificationTransition.tenant_id == tenant_id),
                 )))
                 if retained_events:
                     raise TenantRetentionConflictError(

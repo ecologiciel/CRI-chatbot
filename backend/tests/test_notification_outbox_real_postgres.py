@@ -25,6 +25,7 @@ from app.core.tenant import TenantContext
 from app.schemas.auth import AdminTokenPayload
 from app.services.crypto.kms import KMSService
 from app.services.crypto.versioned_envelope import VersionedEnvelopeService
+from app.services.dossier.import_service import DossierImportRow, DossierImportService
 from app.services.notification.delivery import deliver_notification
 from app.services.notification.leases import (
     NotificationClaim,
@@ -46,6 +47,146 @@ from app.workers.notification_outbox import process_one_notification
 
 URL = os.getenv("TEST_NOTIFICATION_OUTBOX_DB_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="requires disposable migrated PostgreSQL")
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_legacy_imports_do_not_mix_institution_events(environment, monkeypatch):
+    _, engine, tenant, _, _, _, _, _, _ = environment
+    other_id = uuid.uuid4()
+    other_slug = "nf" + other_id.hex[:16]
+    other_schema = "tenant_" + other_slug
+    other = TenantContext(
+        id=other_id, slug=other_slug, name="Other", status="active", whatsapp_config=None
+    )
+    sync_one, sync_two, other_dossier = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    settings = get_settings().model_copy(update={"notification_outbox_enabled": False})
+    monkeypatch.setattr("app.services.dossier.import_service.get_settings", lambda: settings)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO public.tenants (id,name,slug,region,status) VALUES (:id,'Other',:slug,'Test','active')"
+                ),
+                {"id": other_id, "slug": other_slug},
+            )
+        await TenantProvisioningService()._create_schema(other_slug)
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    f"INSERT INTO {tenant.db_schema}.sync_logs (id,source_type) VALUES (:id,'csv')"
+                ),
+                {"id": sync_one},
+            )
+            await conn.execute(
+                text(f"INSERT INTO {other_schema}.sync_logs (id,source_type) VALUES (:id,'csv')"),
+                {"id": sync_two},
+            )
+            await conn.execute(
+                text(
+                    f"INSERT INTO {other_schema}.dossiers (id,numero,statut) VALUES (:id,'other-fixture','rejete')"
+                ),
+                {"id": other_dossier},
+            )
+        service = DossierImportService()
+        service._publish_notifications = AsyncMock()
+        await asyncio.gather(
+            service.import_dossiers(
+                [DossierImportRow(row_number=1, numero="fixture", statut="valide")],
+                sync_one,
+                tenant,
+            ),
+            service.import_dossiers(
+                [DossierImportRow(row_number=1, numero="other-fixture", statut="valide")],
+                sync_two,
+                other,
+            ),
+        )
+        by_tenant = {
+            call.args[0].id: call.args[1] for call in service._publish_notifications.await_args_list
+        }
+        assert len(by_tenant) == 2
+        assert [item["numero"] for item in by_tenant[tenant.id]] == ["fixture"]
+        assert [item["numero"] for item in by_tenant[other.id]] == ["other-fixture"]
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(text(f"DROP SCHEMA IF EXISTS {other_schema} CASCADE"))
+            await conn.execute(text("DELETE FROM public.tenants WHERE id=:id"), {"id": other_id})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("audit_fails", [False, True])
+async def test_import_and_transition_commit_or_rollback_together(
+    environment, monkeypatch, audit_fails
+):
+    sessions, engine, tenant, _, actor, _, _, _, dossier = environment
+    sync_id = uuid.uuid4()
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(f"INSERT INTO {tenant.db_schema}.sync_logs (id,source_type) VALUES (:id,'csv')"),
+            {"id": sync_id},
+        )
+    settings = get_settings().model_copy(update={"notification_outbox_enabled": True})
+    monkeypatch.setattr("app.services.dossier.import_service.get_settings", lambda: settings)
+    constraint = "test_nf_transition_audit"
+    try:
+        if audit_fails:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        f"ALTER TABLE public.audit_logs ADD CONSTRAINT {constraint} CHECK (action <> 'notif_transition')"
+                    )
+                )
+        service = DossierImportService()
+        if audit_fails:
+            with pytest.raises(IntegrityError):
+                await service.import_dossiers(
+                    [DossierImportRow(row_number=1, numero="fixture", statut="valide")],
+                    sync_id,
+                    tenant,
+                )
+        else:
+            report = await service.import_dossiers(
+                [DossierImportRow(row_number=1, numero="fixture", statut="valide")], sync_id, tenant
+            )
+            assert report.rows_updated == 1
+        async with engine.connect() as conn:
+            current = await conn.scalar(
+                text(f"SELECT statut FROM {tenant.db_schema}.dossiers WHERE id=:id"),
+                {"id": dossier},
+            )
+            count = await conn.scalar(
+                text("SELECT count(*) FROM public.notification_transitions WHERE tenant_id=:id"),
+                {"id": tenant.id},
+            )
+            history = await conn.scalar(
+                text(
+                    f"SELECT count(*) FROM {tenant.db_schema}.dossier_history WHERE dossier_id=:id"
+                ),
+                {"id": dossier},
+            )
+            audits = await conn.scalar(
+                text(
+                    "SELECT count(*) FROM public.audit_logs WHERE tenant_slug=:slug AND action='notif_transition'"
+                ),
+                {"slug": tenant.slug},
+            )
+            assert (current, count, history, audits) == (
+                ("rejete", 0, 0, 0) if audit_fails else ("valide", 1, 1, 1)
+            )
+        if not audit_fails:
+            monkeypatch.setattr("app.core.tenant_lifecycle.get_session_factory", lambda: sessions)
+            provisioning = TenantProvisioningService()
+            provisioning._empty_and_remove_bucket = AsyncMock()
+            with pytest.raises(TenantRetentionConflictError):
+                await provisioning.deprovision_tenant(
+                    tenant.slug, tenant_id=tenant.id, actor_id=actor
+                )
+            provisioning._empty_and_remove_bucket.assert_not_awaited()
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT IF EXISTS {constraint}")
+            )
 
 
 @pytest.mark.asyncio
@@ -721,6 +862,8 @@ async def environment(monkeypatch):
     monkeypatch.setattr("app.services.notification.delivery.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.services.notification.review.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.services.tenant.provisioning.get_session_factory", lambda: sessions)
+    monkeypatch.setattr("app.core.database.get_session_factory", lambda: sessions)
+    monkeypatch.setattr("app.core.tenant.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.core.config.get_settings", lambda: settings)
     try:
         async with engine.begin() as conn:
@@ -766,6 +909,10 @@ async def environment(monkeypatch):
             )
             await conn.execute(
                 text("DELETE FROM public.notification_outbox_events WHERE tenant_id=:id"),
+                {"id": ident},
+            )
+            await conn.execute(
+                text("DELETE FROM public.notification_transitions WHERE tenant_id=:id"),
                 {"id": ident},
             )
             await conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))

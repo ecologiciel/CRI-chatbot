@@ -213,14 +213,16 @@ async def task_import_dossier(
 
         # 9. Publish status change notifications to Redis
         notifications_published = 0
-        async with tenant.db_session() as session:
-            result = await session.execute(
-                select(DossierHistory).where(
-                    DossierHistory.sync_log_id == sync_log_id,
-                    DossierHistory.field_changed == "statut",
-                ),
-            )
-            status_changes = result.scalars().all()
+        status_changes = []
+        if not get_settings().notification_outbox_enabled:
+            async with tenant.db_session() as session:
+                result = await session.execute(
+                    select(DossierHistory).where(
+                        DossierHistory.sync_log_id == sync_log_id,
+                        DossierHistory.field_changed == "statut",
+                    ),
+                )
+                status_changes = result.scalars().all()
 
         if status_changes:
             redis = get_redis()

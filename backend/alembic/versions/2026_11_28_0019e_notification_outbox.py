@@ -108,6 +108,44 @@ def upgrade() -> None:
     ):
         op.create_index(name, "notification_outbox_events", columns, unique=unique, schema="public")
 
+    op.create_table(
+        "notification_transitions",
+        sa.Column("id", sa.UUID(), primary_key=True, server_default=sa.text("gen_random_uuid()")),
+        sa.Column(
+            "tenant_id",
+            sa.UUID(),
+            sa.ForeignKey("public.tenants.id", ondelete="RESTRICT"),
+            nullable=False,
+        ),
+        sa.Column("history_id", sa.UUID(), nullable=False),
+        sa.Column("dossier_id", sa.UUID(), nullable=False),
+        sa.Column("sync_log_id", sa.UUID(), nullable=False),
+        sa.Column("old_status", sa.String(32), nullable=False),
+        sa.Column("new_status", sa.String(32), nullable=False),
+        sa.Column("state", sa.String(16), nullable=False, server_default="pending"),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
+        sa.CheckConstraint(
+            "state IN ('pending','review','completed','skipped')", name="ck_notif_transition_state"
+        ),
+        sa.CheckConstraint("old_status <> new_status", name="ck_notif_transition_changed"),
+        schema="public",
+    )
+    op.create_index(
+        "uq_notif_transition_history",
+        "notification_transitions",
+        ["tenant_id", "history_id"],
+        unique=True,
+        schema="public",
+    )
+    op.create_index(
+        "ix_notif_transition_queue",
+        "notification_transitions",
+        ["state", "created_at"],
+        schema="public",
+    )
+
 
 def downgrade() -> None:
     raise RuntimeError("Restore a verified backup before removing the notification outbox")

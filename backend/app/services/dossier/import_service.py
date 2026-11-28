@@ -33,11 +33,15 @@ import structlog
 from openpyxl import load_workbook
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.core.metrics import IMPORT_DURATION, IMPORT_ROWS
 from app.core.tenant import TenantContext
+from app.core.tenant_lifecycle import lock_active_tenant
+from app.models.audit import AuditLog
 from app.models.contact import Contact
 from app.models.dossier import Dossier, DossierHistory
 from app.models.enums import DossierStatut, SyncStatus
+from app.models.notification_transition import NotificationTransition
 from app.models.sync import SyncLog
 from app.services.contact.phone_identity import phone_variants
 
@@ -675,10 +679,13 @@ class DossierImportService:
             ImportReport with detailed statistics.
         """
         start = time.monotonic()
-        self._pending_notifications: list[dict[str, Any]] = []
+        durable_notifications = get_settings().notification_outbox_enabled
+        pending_notifications: list[dict[str, Any]] = []
         report = ImportReport(sync_log_id=sync_log_id, rows_total=len(rows))
 
         async with tenant.db_session() as session:
+            if durable_notifications:
+                await lock_active_tenant(session, tenant)
             # Mark SyncLog as running
             sync_log_result = await session.execute(
                 select(SyncLog).where(SyncLog.id == sync_log_id),
@@ -693,7 +700,14 @@ class DossierImportService:
             # Process in batches
             for batch_start in range(0, len(rows), BATCH_SIZE):
                 batch = rows[batch_start : batch_start + BATCH_SIZE]
-                await self._process_batch(batch, sync_log_id, session, report)
+                await self._process_batch(
+                    batch,
+                    sync_log_id,
+                    session,
+                    report,
+                    durable_tenant=tenant if durable_notifications else None,
+                    pending_notifications=pending_notifications,
+                )
 
             # Finalise SyncLog
             if sync_log:
@@ -706,8 +720,8 @@ class DossierImportService:
                     sync_log.error_details = {"errors": report.errors}
 
         # Publish status-change events to Redis for notification worker
-        if self._pending_notifications:
-            await self._publish_notifications(tenant)
+        if pending_notifications and not durable_notifications:
+            await self._publish_notifications(tenant, pending_notifications)
 
         report.duration_seconds = round(time.monotonic() - start, 3)
 
@@ -731,7 +745,9 @@ class DossierImportService:
 
     # ── Notification publishing ─────────────────────────────────
 
-    async def _publish_notifications(self, tenant: TenantContext) -> None:
+    async def _publish_notifications(
+        self, tenant: TenantContext, pending_notifications: list[dict[str, Any]]
+    ) -> None:
         """Publish collected status changes to Redis for the notification worker.
 
         Fire-and-forget: errors are logged but never block the import.
@@ -743,23 +759,20 @@ class DossierImportService:
             redis = get_redis()
             queue_key = f"{tenant.slug}:notification:dossier_changes"
             pipe = redis.pipeline()
-            for event in self._pending_notifications:
+            for event in pending_notifications:
                 pipe.rpush(queue_key, json.dumps(event))
             await pipe.execute()
             self._logger.info(
                 "notifications_published",
                 tenant=tenant.slug,
-                count=len(self._pending_notifications),
+                count=len(pending_notifications),
             )
         except Exception as exc:
             self._logger.error(
                 "notification_publish_failed",
                 tenant=tenant.slug,
-                error=str(exc),
-                exc_info=True,
+                error_type=type(exc).__name__,
             )
-        finally:
-            self._pending_notifications.clear()
 
     # ── Internal helpers ──────────────────────────────────────────
 
@@ -769,6 +782,8 @@ class DossierImportService:
         sync_log_id: uuid.UUID,
         session: Any,
         report: ImportReport,
+        durable_tenant: TenantContext | None = None,
+        pending_notifications: list[dict[str, Any]] | None = None,
     ) -> None:
         """Process a batch of import rows within an open session."""
         # Batch-lookup existing dossiers by numero
@@ -787,7 +802,9 @@ class DossierImportService:
         if phones:
             result = await session.execute(
                 select(Contact.id, Contact.phone).where(
-                    Contact.phone.in_([variant for phone in phones for variant in phone_variants(phone)]),
+                    Contact.phone.in_(
+                        [variant for phone in phones for variant in phone_variants(phone)]
+                    ),
                 ),
             )
             for contact_id, phone in result.all():
@@ -819,6 +836,8 @@ class DossierImportService:
                         phone_to_contact,
                         session,
                         report,
+                        durable_tenant=durable_tenant,
+                        pending_notifications=pending_notifications,
                     )
                 else:
                     self._create_dossier(
@@ -829,6 +848,10 @@ class DossierImportService:
                         report,
                     )
             except Exception as exc:
+                if durable_tenant is not None:
+                    # A row may already have staged history and outbox entries;
+                    # abort the whole transaction instead of committing half.
+                    raise
                 self._logger.error(
                     "row_import_error",
                     row=row.row_number,
@@ -892,6 +915,8 @@ class DossierImportService:
         phone_to_contact: dict[str, uuid.UUID],
         session: Any,
         report: ImportReport,
+        durable_tenant: TenantContext | None = None,
+        pending_notifications: list[dict[str, Any]] | None = None,
     ) -> None:
         """Update an existing Dossier and create history entries."""
         changes = self.detect_changes(existing, row)
@@ -900,7 +925,9 @@ class DossierImportService:
             return
 
         for change in changes:
+            history_id = uuid.uuid4()
             history = DossierHistory(
+                id=history_id,
                 dossier_id=existing.id,
                 field_changed=change.field_name,
                 old_value=change.old_value,
@@ -908,6 +935,30 @@ class DossierImportService:
                 sync_log_id=sync_log_id,
             )
             session.add(history)
+            if durable_tenant is not None and change.field_name == "statut":
+                if change.old_value is None or change.new_value is None:
+                    raise ValueError("Transition de statut incomplète")
+                event_id = uuid.uuid4()
+                session.add(
+                    NotificationTransition(
+                        id=event_id,
+                        tenant_id=durable_tenant.id,
+                        history_id=history_id,
+                        dossier_id=existing.id,
+                        sync_log_id=sync_log_id,
+                        old_status=change.old_value,
+                        new_status=change.new_value,
+                    )
+                )
+                session.add(
+                    AuditLog(
+                        tenant_slug=durable_tenant.slug,
+                        user_type="system",
+                        action="notif_transition",
+                        resource_type="notification_transition",
+                        resource_id=str(event_id),
+                    )
+                )
 
         # Apply changes to dossier
         for change in changes:
@@ -917,17 +968,18 @@ class DossierImportService:
                     existing.statut,
                 )
                 # Collect status change for notification worker
-                self._pending_notifications.append(
-                    {
-                        "dossier_id": str(existing.id),
-                        "numero": existing.numero,
-                        "contact_id": str(existing.contact_id) if existing.contact_id else None,
-                        "old_statut": change.old_value,
-                        "new_statut": change.new_value,
-                        "sync_log_id": str(sync_log_id),
-                        "timestamp": datetime.now().isoformat(),
-                    }
-                )
+                if durable_tenant is None and pending_notifications is not None:
+                    pending_notifications.append(
+                        {
+                            "dossier_id": str(existing.id),
+                            "numero": existing.numero,
+                            "contact_id": str(existing.contact_id) if existing.contact_id else None,
+                            "old_statut": change.old_value,
+                            "new_statut": change.new_value,
+                            "sync_log_id": str(sync_log_id),
+                            "timestamp": datetime.now().isoformat(),
+                        }
+                    )
             elif change.field_name == "montant_investissement":
                 existing.montant_investissement = _parse_montant(
                     row.montant_investissement,

@@ -95,6 +95,7 @@ class NotificationOutboxEvent(UUIDMixin, Base):
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     lease_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dispatch_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     provider_message_id: Mapped[str | None] = mapped_column(String(255))
     outcome_code: Mapped[str | None] = mapped_column(String(64))
     review_decision: Mapped[str | None] = mapped_column(String(32))

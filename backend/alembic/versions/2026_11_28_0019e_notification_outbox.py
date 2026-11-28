@@ -40,6 +40,7 @@ def upgrade() -> None:
         sa.Column("attempts", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("lease_token", sa.UUID()),
         sa.Column("lease_until", sa.DateTime(timezone=True)),
+        sa.Column("dispatch_started_at", sa.DateTime(timezone=True)),
         sa.Column("provider_message_id", sa.String(255)),
         sa.Column("outcome_code", sa.String(64)),
         sa.Column("review_decision", sa.String(32)),

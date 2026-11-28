@@ -17,6 +17,7 @@ from app.core.exceptions import TenantRetentionConflictError
 from app.core.tenant import TenantContext
 from app.services.crypto.kms import KMSService
 from app.services.crypto.versioned_envelope import VersionedEnvelopeService
+from app.services.notification.delivery import deliver_notification
 from app.services.notification.leases import (
     NotificationClaim,
     NotificationLeaseLostError,
@@ -31,9 +32,270 @@ from app.services.notification.outbox import (
 )
 from app.services.notification.service import NotificationEventType
 from app.services.tenant.provisioning import TenantProvisioningService
+from app.services.whatsapp.conversation_lock import lock_for_acceptance
 
 URL = os.getenv("TEST_NOTIFICATION_OUTBOX_DB_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="requires disposable migrated PostgreSQL")
+
+
+@pytest.mark.asyncio
+async def test_registration_requires_explicit_opt_in(environment):
+    _, engine, tenant, cipher, actor, _, contact, _, dossier = environment
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(f"UPDATE {tenant.db_schema}.contacts SET opt_in_status='pending' WHERE id=:id"),
+            {"id": contact},
+        )
+    with pytest.raises(NotificationRequestConflictError):
+        await register_manual_notification(
+            tenant,
+            actor_id=actor,
+            request_key=uuid.uuid4(),
+            contact_id=contact,
+            dossier_id=dossier,
+            event_type=NotificationEventType.decision_finale,
+            cipher=cipher,
+        )
+
+
+@pytest.mark.asyncio
+async def test_delivery_does_not_race_with_stop_acceptance(environment):
+    sessions, engine, tenant, cipher, actor, _, contact, _, dossier = environment
+    event = await register_manual_notification(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type=NotificationEventType.decision_finale,
+        cipher=cipher,
+    )
+    async with sessions.begin() as session:
+        claim = await claim_next_notification(session)
+    async with engine.connect() as conn:
+        fingerprint = await conn.scalar(
+            text(
+                "SELECT recipient_fingerprint FROM public.notification_outbox_events WHERE id=:id"
+            ),
+            {"id": event.id},
+        )
+    sender = AsyncMock()
+    async with sessions.begin() as stop_session:
+        await lock_for_acceptance(stop_session, tenant.id, fingerprint)
+        with pytest.raises(NotificationLeaseLostError):
+            await deliver_notification(claim, cipher=cipher, sender=sender)
+        await stop_session.execute(
+            text(f"UPDATE {tenant.db_schema}.contacts SET opt_in_status='opted_out' WHERE id=:id"),
+            {"id": contact},
+        )
+    with pytest.raises(NotificationLeaseLostError):
+        await deliver_notification(claim, cipher=cipher, sender=sender)
+    sender.send_template.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_delivery_concurrency_acceptance_and_correct_status(environment):
+    sessions, engine, tenant, cipher, actor, _, contact, _, dossier = environment
+    event = await register_manual_notification(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type=NotificationEventType.decision_finale,
+        cipher=cipher,
+    )
+    async with sessions.begin() as session:
+        claim = await claim_next_notification(session)
+    sender = AsyncMock()
+    sender.send_template.return_value = "wamid.fixture"
+    result = await asyncio.gather(
+        *(deliver_notification(claim, cipher=cipher, sender=sender) for _ in range(2)),
+        return_exceptions=True,
+    )
+    assert result.count("accepted") == 1
+    assert sender.send_template.await_count == 1
+    assert (
+        sender.send_template.await_args.kwargs["components"][0]["parameters"][2]["text"] == "Rejeté"
+    )
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT state FROM public.notification_outbox_events WHERE id=:id"),
+                {"id": event.id},
+            )
+            == "accepted"
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change", ["consent", "pending_consent", "status", "owner", "phone", "channel", "admin"]
+)
+async def test_delivery_rechecks_current_authoritative_data(environment, change):
+    sessions, engine, tenant, cipher, actor, _, contact, other_contact, dossier = environment
+    event = await register_manual_notification(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type=NotificationEventType.decision_finale,
+        cipher=cipher,
+    )
+    async with sessions.begin() as session:
+        claim = await claim_next_notification(session)
+    changes = {
+        "consent": (
+            f"UPDATE {tenant.db_schema}.contacts SET opt_in_status='opted_out' WHERE id=:id",
+            contact,
+        ),
+        "pending_consent": (
+            f"UPDATE {tenant.db_schema}.contacts SET opt_in_status='pending' WHERE id=:id",
+            contact,
+        ),
+        "status": (f"UPDATE {tenant.db_schema}.dossiers SET statut='valide' WHERE id=:id", dossier),
+        "owner": (
+            f"UPDATE {tenant.db_schema}.dossiers SET contact_id=:other WHERE id=:id",
+            dossier,
+        ),
+        "phone": (
+            f"UPDATE {tenant.db_schema}.contacts SET phone='+212600000009' WHERE id=:id",
+            contact,
+        ),
+        "channel": (
+            "UPDATE public.tenants SET whatsapp_config=jsonb_set(whatsapp_config::jsonb,'{phone_number_id}',to_jsonb('972'::text)) WHERE id=:id",
+            tenant.id,
+        ),
+        "admin": ("UPDATE public.admins SET is_active=false WHERE id=:id", actor),
+    }
+    query, ident = changes[change]
+    async with engine.begin() as conn:
+        await conn.execute(text(query), {"id": ident, "other": other_contact})
+    sender = AsyncMock()
+    assert await deliver_notification(claim, cipher=cipher, sender=sender) == "uncertain"
+    sender.send_template.assert_not_awaited()
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT outcome_code FROM public.notification_outbox_events WHERE id=:id"),
+                {"id": event.id},
+            )
+            == "precondition_changed"
+        )
+
+
+@pytest.mark.asyncio
+async def test_delivery_provider_timeout_is_not_retried(environment):
+    sessions, engine, tenant, cipher, actor, _, contact, _, dossier = environment
+    event = await register_manual_notification(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type=NotificationEventType.decision_finale,
+        cipher=cipher,
+    )
+    async with sessions.begin() as session:
+        claim = await claim_next_notification(session)
+
+    async def stalled(**kwargs):
+        await asyncio.sleep(2)
+
+    sender = AsyncMock()
+    sender.send_template.side_effect = stalled
+    assert (
+        await deliver_notification(claim, cipher=cipher, sender=sender, timeout_seconds=1)
+        == "uncertain"
+    )
+    async with sessions.begin() as session:
+        assert await claim_next_notification(session) is None
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text("SELECT state,attempts FROM public.notification_outbox_events WHERE id=:id"),
+                {"id": event.id},
+            )
+        ).one()
+        assert tuple(row) == ("uncertain", 1)
+
+
+@pytest.mark.asyncio
+async def test_delivery_does_not_send_when_lease_is_too_short(environment):
+    sessions, _, tenant, cipher, actor, _, contact, _, dossier = environment
+    await register_manual_notification(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type=NotificationEventType.decision_finale,
+        cipher=cipher,
+    )
+    async with sessions.begin() as session:
+        claim = await claim_next_notification(session, lease_seconds=10)
+    sender = AsyncMock()
+    assert await deliver_notification(claim, cipher=cipher, sender=sender) == "uncertain"
+    sender.send_template.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_delivery_audit_failure_after_send_never_retries(environment):
+    sessions, engine, tenant, cipher, actor, _, contact, _, dossier = environment
+    event = await register_manual_notification(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type=NotificationEventType.decision_finale,
+        cipher=cipher,
+    )
+    async with sessions.begin() as session:
+        claim = await claim_next_notification(session)
+    sender = AsyncMock()
+    sender.send_template.return_value = "wamid.fixture"
+    constraint = "test_nf_delivery_audit_failure"
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    f"ALTER TABLE public.audit_logs ADD CONSTRAINT {constraint} CHECK (action <> 'notif_accepted')"
+                )
+            )
+        with pytest.raises(IntegrityError):
+            await deliver_notification(claim, cipher=cipher, sender=sender)
+        with pytest.raises(NotificationLeaseLostError):
+            await deliver_notification(claim, cipher=cipher, sender=sender)
+        async with engine.begin() as conn:
+            await conn.execute(text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT {constraint}"))
+            await conn.execute(
+                text(
+                    "UPDATE public.notification_outbox_events SET lease_until=clock_timestamp()-interval '1 second' WHERE id=:id"
+                ),
+                {"id": event.id},
+            )
+        async with sessions.begin() as session:
+            assert await quarantine_expired_notifications(session) == 1
+        async with sessions.begin() as session:
+            assert await claim_next_notification(session) is None
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT state,attempts FROM public.notification_outbox_events WHERE id=:id"
+                    ),
+                    {"id": event.id},
+                )
+            ).one()
+            assert tuple(row) == ("uncertain", 1)
+        sender.send_template.assert_awaited_once()
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT IF EXISTS {constraint}")
+            )
 
 
 @pytest.mark.asyncio
@@ -136,6 +398,7 @@ async def environment(monkeypatch):
         update={"kms_master_key": master, "whatsapp_config_require_encryption": False}
     )
     monkeypatch.setattr("app.services.notification.outbox.get_session_factory", lambda: sessions)
+    monkeypatch.setattr("app.services.notification.delivery.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.services.tenant.provisioning.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.core.config.get_settings", lambda: settings)
     try:

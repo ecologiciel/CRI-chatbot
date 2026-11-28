@@ -121,7 +121,9 @@ async def register_manual_notification(
         )
         if status not in MANUAL_ALLOWED_STATUSES[event_type]:
             raise NotificationRequestConflictError("Statut du dossier incompatible")
-        if contact.opt_in_status == OptInStatus.opted_out:
+        # A pending or unknown status is not evidence of consent for proactive
+        # institutional messages.
+        if contact.opt_in_status != OptInStatus.opted_in:
             raise NotificationRequestConflictError("Consentement indisponible")
         variants = phone_variants(contact.phone)
         if len(variants) != 2:

@@ -327,6 +327,31 @@ class TestDossierStats:
 
 class TestImportDossiers:
     @pytest.mark.asyncio
+    async def test_import_capabilities_describe_configuration_not_worker_health(self):
+        _setup_overrides()
+        try:
+            with (
+                patch("app.core.middleware.TenantResolver") as resolver,
+                patch(
+                    "app.api.v1.dossiers.get_settings",
+                    return_value=MagicMock(
+                        dossier_durable_import_enabled=True, notification_outbox_enabled=False
+                    ),
+                ),
+            ):
+                resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.get(
+                        "/api/v1/dossiers/import-capabilities", headers=_headers()
+                    )
+                    assert response.status_code == 200
+                    assert response.json() == {"durable_mode": True, "intake_configured": False}
+        finally:
+            _clear_overrides()
+
+    @pytest.mark.asyncio
     async def test_durable_import_disabled_fails_before_storage(self):
         _setup_overrides()
         try:

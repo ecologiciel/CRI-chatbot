@@ -147,6 +147,11 @@ async def test_durable_import_api_replay_and_tenant_isolation(environment, monke
     state = await get_import_request(uuid.UUID(first["id"]), tenant, admin)
     assert state["state"] == "queued"
     assert "object_key" not in state and "file_sha256" not in state
+    monkeypatch.setattr(
+        "app.api.v1.dossiers.get_settings",
+        lambda: settings.model_copy(update={"dossier_durable_import_enabled": False}),
+    )
+    assert (await get_import_request(uuid.UUID(first["id"]), tenant, admin))["state"] == "queued"
     other = TenantContext(
         id=uuid.uuid4(), slug="otherfixture", name="Other", status="active", whatsapp_config=None
     )

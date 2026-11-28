@@ -204,6 +204,21 @@ def _require_durable_import() -> None:
         raise HTTPException(status_code=503, detail="Service d'import sécurisé indisponible")
 
 
+@router.get("/import-capabilities")
+async def import_capabilities(
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
+) -> dict:
+    """Expose configuration, not worker health or delivery guarantees."""
+    settings = get_settings()
+    return {
+        "durable_mode": settings.dossier_durable_import_enabled,
+        "intake_configured": (
+            settings.dossier_durable_import_enabled and settings.notification_outbox_enabled
+        ),
+    }
+
+
 @router.post("/import-requests", status_code=202)
 async def create_import_request(
     file: UploadFile,
@@ -247,7 +262,6 @@ async def get_import_request(
     admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
 ) -> dict:
     """Return operational state without exposing storage keys or file contents."""
-    _require_durable_import()
     async with get_session_factory()() as session:
         request = await session.scalar(
             select(DossierImportRequest).where(

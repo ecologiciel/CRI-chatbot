@@ -32,6 +32,50 @@ interface SyncLogsParams {
   status?: SyncStatus;
 }
 
+export interface DurableImportRequest {
+  id: string;
+  state: "uploading" | "queued" | "processing" | "completed" | "failed" | "review" | "canceled";
+  outcome_code?: string | null;
+  sync_log_id?: string | null;
+}
+
+export function useImportCapabilities() {
+  const api = useApiClient();
+  const tenantId = api.getTenantId();
+  return useQuery({
+    queryKey: ["dossier-import-capabilities", tenantId],
+    queryFn: () => api.get<{ durable_mode: boolean; intake_configured: boolean }>("/dossiers/import-capabilities"),
+    enabled: !!tenantId,
+    staleTime: 0,
+  });
+}
+
+export function useDurableImportRequest(requestId: string | null) {
+  const api = useApiClient();
+  const tenantId = api.getTenantId();
+  return useQuery({
+    queryKey: ["dossier-import-request", tenantId, requestId],
+    queryFn: () => api.get<DurableImportRequest>(`/dossiers/import-requests/${requestId}`),
+    enabled: !!tenantId && !!requestId,
+    refetchInterval: (query) =>
+      ["completed", "failed", "review", "canceled"].includes(query.state.data?.state ?? "") ? false : 3000,
+  });
+}
+
+export function useCreateDurableImport() {
+  const api = useApiClient();
+  return useMutation({
+    mutationFn: ({ file, requestKey, syncConfigId }: { file: File; requestKey: string; syncConfigId?: string }) => {
+      const formData = new FormData();
+      formData.append("file", file);
+      const params = syncConfigId ? `?sync_config_id=${encodeURIComponent(syncConfigId)}` : "";
+      return api.upload<DurableImportRequest>(`/dossiers/import-requests${params}`, formData, {
+        "Idempotency-Key": requestKey,
+      });
+    },
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Queries
 // ---------------------------------------------------------------------------

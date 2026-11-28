@@ -288,10 +288,11 @@ export class ApiClient {
     return this.request<Blob>(`${path}${queryString}`, { method: "GET" }, false, true);
   }
 
-  async upload<T>(path: string, formData: FormData): Promise<T> {
+  async upload<T>(path: string, formData: FormData, headers?: HeadersInit): Promise<T> {
     return this.request<T>(path, {
       method: "POST",
       body: formData,
+      headers,
       // No Content-Type header — browser sets multipart boundary
     });
   }

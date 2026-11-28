@@ -23,7 +23,9 @@ import json,sys
 s=json.load(sys.stdin)["services"]["backend"]["environment"]
 for key in ("NOTIFICATION_OUTBOX_ENABLED","DOSSIER_DURABLE_IMPORT_ENABLED"):
  if str(s.get(key,"false")).lower() not in ("false","0","no","off"): raise SystemExit("Durable features must remain disabled")'
+services=$("${c[@]}" config --services)
 for service in dossier-import-worker dossier-outbox-worker; do
+  grep -Fxq "$service" <<< "$services" || continue
   id=$("${c[@]}" ps -q "$service")
   [[ -z "$id" || "$(docker inspect -f '{{.State.Running}}' "$id")" != true ]] || { echo "Worker active: $service" >&2; exit 1; }
 done

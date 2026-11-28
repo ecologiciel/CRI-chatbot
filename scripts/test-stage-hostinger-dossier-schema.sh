@@ -50,6 +50,9 @@ services:
 networks:
   fixture: { internal: true }
 YAML
+if [[ "${TEST_FIXTURE_WITHOUT_PROFILES:-0}" == 1 ]]; then
+  sed -i '/^  dossier-import-worker:/d; /^  dossier-outbox-worker:/d' "$root/docker-compose.hostinger.yml"
+fi
 printf 'services: {}\n' > "$root/docker-compose.hostinger.local.yml"
 printf 'FIXTURE=true\n' > "$root/.env.demo"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$root/scripts/backup/check-hostinger-backup.sh"

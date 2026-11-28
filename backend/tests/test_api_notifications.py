@@ -21,6 +21,35 @@ from app.schemas.auth import AdminTokenPayload
 
 
 @pytest.mark.asyncio
+async def test_legacy_head_diagnostic_restricts_roles_and_hides_errors():
+    _setup_overrides(role=AdminRole.supervisor.value)
+    try:
+        with (
+            patch("app.core.middleware.TenantResolver") as resolver,
+            patch("app.api.v1.notifications.get_redis", return_value=MagicMock()),
+            patch(
+                "app.api.v1.notifications.inspect_legacy_head", new_callable=AsyncMock
+            ) as inspect,
+        ):
+            resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                response = await client.get("/api/v1/notifications/legacy-head", headers=_headers())
+                assert response.status_code == 403
+                inspect.assert_not_awaited()
+                _setup_overrides()
+                inspect.return_value = "ready"
+                response = await client.get("/api/v1/notifications/legacy-head", headers=_headers())
+                assert response.status_code == 200 and response.json() == {"status": "ready"}
+                inspect.side_effect = RuntimeError("sensitive fixture")
+                response = await client.get("/api/v1/notifications/legacy-head", headers=_headers())
+                assert response.status_code == 503 and "sensitive fixture" not in response.text
+    finally:
+        _clear_overrides()
+
+
+@pytest.mark.asyncio
 async def test_availability_reports_only_current_tenant_legacy_queue(monkeypatch):
     from app.api.v1.notifications import notification_availability
 

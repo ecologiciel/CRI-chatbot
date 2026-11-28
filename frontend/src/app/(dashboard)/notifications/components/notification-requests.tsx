@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useApiClient } from "@/hooks/use-auth";
+import { useApiClient, useAuth } from "@/hooks/use-auth";
 import { notificationsApi } from "@/lib/api/notifications";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -24,6 +24,7 @@ const decisions: Record<NotificationReviewDecision, string> = {
 
 export function NotificationRequests() {
   const api = useApiClient();
+  const { admin } = useAuth();
   const tenantId = api.getTenantId();
   const queryClient = useQueryClient();
   const [selected, setSelected] = useState<{ id: string; action: "follow_up" | "resolve"; decision?: NotificationReviewDecision } | null>(null);
@@ -36,6 +37,19 @@ export function NotificationRequests() {
     enabled: !!tenantId,
     refetchInterval: 15000,
   });
+  const legacyHead = useQuery({
+    queryKey: ["notification-legacy-head", tenantId, admin?.id],
+    queryFn: () => api.get<{ status: string }>("/notifications/legacy-head"),
+    enabled: false,
+  });
+  const diagnostics: Record<string, string> = {
+    empty: "La file est vide au moment du contrôle.",
+    invalid: "Le premier événement est invalide ou incomplet ; il reste dans la file.",
+    missing_history: "Aucun historique d'import terminé ne correspond ; l'événement reste dans la file.",
+    ambiguous_history: "Plusieurs historiques correspondent ; l'événement reste dans la file.",
+    conflict: "Un traitement existe déjà pour cet événement ; une vérification est nécessaire.",
+    ready: "Le premier événement correspond à un historique. Un contrôle humain reste nécessaire avant tout envoi.",
+  };
   const requests = useQuery({
     queryKey: ["notification-requests", tenantId, before],
     queryFn: () => notificationsApi.listRequests(api, before),
@@ -62,6 +76,11 @@ export function NotificationRequests() {
       {availability.data && !availability.data.enabled && <p role="status">Les notifications durables sont désactivées.</p>}
       {availability.data && availability.data.legacy_pending === null && <p role="alert">Impossible de vérifier la file historique des notifications.</p>}
       {availability.data && availability.data.legacy_pending !== null && availability.data.legacy_pending > 0 && <p role="alert">{availability.data.legacy_pending} notification(s) historique(s) en attente. Leur transfert vers le nouveau traitement n&apos;est pas encore effectué ; leur envoi n&apos;est pas confirmé.</p>}
+      {availability.data && availability.data.legacy_pending !== null && availability.data.legacy_pending > 0 && (admin?.role === "super_admin" || admin?.role === "admin_tenant") && <div className="space-y-2 text-sm">
+        <Button variant="outline" disabled={legacyHead.isFetching} onClick={() => legacyHead.refetch()}>Diagnostiquer le premier événement</Button>
+        {legacyHead.isError && <p role="alert">Diagnostic indisponible ; aucun événement n&apos;a été déplacé.</p>}
+        {legacyHead.data && !legacyHead.isError && <p role="status">{diagnostics[legacyHead.data.status] ?? "Diagnostic inconnu ; aucun événement n'a été déplacé."}</p>}
+      </div>}
       {availability.data?.enabled && <div className="space-y-1 rounded-md border p-3 text-sm">
         {availability.data.worker_seen === false && <p role="alert">Aucun worker détecté récemment : les demandes peuvent rester en attente.</p>}
         {availability.data.worker_seen === null && <p role="alert">Présence du worker impossible à vérifier.</p>}

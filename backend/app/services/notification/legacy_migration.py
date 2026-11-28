@@ -8,6 +8,7 @@ response can be retried without creating a second transition.
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -33,17 +34,16 @@ return 0
 """
 
 
-async def stage_legacy_head(tenant: TenantContext, redis) -> str:
-    """Stage one exact legacy event as review, then acknowledge its exact head.
+@dataclass(frozen=True)
+class _LegacyIdentity:
+    event: DossierChangeEvent
+    dossier_id: uuid.UUID
+    sync_id: uuid.UUID
 
-    Unknown or ambiguous entries remain in Redis; callers must not skip them.
-    """
-    queue = f"{tenant.slug}:notification:dossier_changes"
-    raw = await redis.lindex(queue, 0)
-    if raw is None:
-        return "empty"
+
+def _parse_head(raw: bytes | str) -> _LegacyIdentity | None:
     if len(raw) > 65536:
-        return "unmatched"
+        return None
     try:
         event = DossierChangeEvent.model_validate_json(raw)
         dossier_id = uuid.UUID(event.dossier_id)
@@ -54,35 +54,96 @@ async def stage_legacy_head(tenant: TenantContext, redis) -> str:
             or event.new_statut not in statuses
             or event.old_statut == event.new_statut
         ):
-            return "unmatched"
+            return None
+        return _LegacyIdentity(event, dossier_id, sync_id)
     except (ValidationError, ValueError, TypeError):
+        return None
+
+
+async def _matching_histories(session, identity: _LegacyIdentity):
+    event = identity.event
+    return (
+        (
+            await session.execute(
+                select(DossierHistory.id)
+                .join(Dossier, Dossier.id == DossierHistory.dossier_id)
+                .join(SyncLog, SyncLog.id == DossierHistory.sync_log_id)
+                .where(
+                    DossierHistory.dossier_id == identity.dossier_id,
+                    DossierHistory.sync_log_id == identity.sync_id,
+                    DossierHistory.field_changed == "statut",
+                    DossierHistory.old_value == event.old_statut,
+                    DossierHistory.new_value == event.new_statut,
+                    Dossier.numero == event.numero,
+                    SyncLog.status == SyncStatus.completed,
+                )
+                .limit(2)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+def _matches_staged(existing: NotificationTransition | None, identity: _LegacyIdentity) -> bool:
+    return bool(
+        existing is not None
+        and existing.state == "review"
+        and existing.reason_code == "legacy_delivery_unknown"
+        and existing.dossier_id == identity.dossier_id
+        and existing.sync_log_id == identity.sync_id
+        and existing.old_status == identity.event.old_statut
+        and existing.new_status == identity.event.new_statut
+    )
+
+
+async def inspect_legacy_head(tenant: TenantContext, redis) -> str:
+    """Classify the current head without returning its contents or changing state."""
+    raw = await redis.lindex(f"{tenant.slug}:notification:dossier_changes", 0)
+    if raw is None:
+        return "empty"
+    identity = _parse_head(raw)
+    if identity is None:
+        return "invalid"
+    async with get_session_factory()() as session:
+        await lock_active_tenant(session, tenant)
+        session.sync_session.info["tenant_schema"] = tenant.db_schema
+        await set_tenant_search_path(session, tenant.db_schema)
+        matches = await _matching_histories(session, identity)
+        if not matches:
+            return "missing_history"
+        if len(matches) != 1:
+            return "ambiguous_history"
+        existing = await session.scalar(
+            select(NotificationTransition).where(
+                NotificationTransition.tenant_id == tenant.id,
+                NotificationTransition.history_id == matches[0],
+            )
+        )
+        if existing is not None and not _matches_staged(existing, identity):
+            return "conflict"
+        return "ready"
+
+
+async def stage_legacy_head(tenant: TenantContext, redis) -> str:
+    """Stage one exact legacy event as review, then acknowledge its exact head.
+
+    Unknown or ambiguous entries remain in Redis; callers must not skip them.
+    """
+    queue = f"{tenant.slug}:notification:dossier_changes"
+    raw = await redis.lindex(queue, 0)
+    if raw is None:
+        return "empty"
+    identity = _parse_head(raw)
+    if identity is None:
         return "unmatched"
+    event, dossier_id, sync_id = identity.event, identity.dossier_id, identity.sync_id
 
     async with get_session_factory()() as session:
         await lock_active_tenant(session, tenant)
         session.sync_session.info["tenant_schema"] = tenant.db_schema
         await set_tenant_search_path(session, tenant.db_schema)
-        matches = (
-            (
-                await session.execute(
-                    select(DossierHistory.id)
-                    .join(Dossier, Dossier.id == DossierHistory.dossier_id)
-                    .join(SyncLog, SyncLog.id == DossierHistory.sync_log_id)
-                    .where(
-                        DossierHistory.dossier_id == dossier_id,
-                        DossierHistory.sync_log_id == sync_id,
-                        DossierHistory.field_changed == "statut",
-                        DossierHistory.old_value == event.old_statut,
-                        DossierHistory.new_value == event.new_statut,
-                        Dossier.numero == event.numero,
-                        SyncLog.status == SyncStatus.completed,
-                    )
-                    .limit(2)
-                )
-            )
-            .scalars()
-            .all()
-        )
+        matches = await _matching_histories(session, identity)
         if len(matches) != 1:
             return "unmatched"
         history_id = matches[0]
@@ -112,15 +173,7 @@ async def stage_legacy_head(tenant: TenantContext, redis) -> str:
                 )
                 .with_for_update()
             )
-            if (
-                existing is None
-                or existing.state != "review"
-                or existing.reason_code != "legacy_delivery_unknown"
-                or existing.dossier_id != dossier_id
-                or existing.sync_log_id != sync_id
-                or existing.old_status != event.old_statut
-                or existing.new_status != event.new_statut
-            ):
+            if not _matches_staged(existing, identity):
                 return "conflict"
         else:
             session.add(

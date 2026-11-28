@@ -44,6 +44,7 @@ from app.schemas.notification import (
 )
 from app.services.audit.service import get_audit_service
 from app.services.crypto.versioned_envelope import VersionedEnvelopeService
+from app.services.notification.legacy_migration import inspect_legacy_head
 from app.services.notification.outbox import (
     NotificationRequestConflictError,
     register_manual_notification,
@@ -164,6 +165,19 @@ async def notification_availability(
         review_transitions=transitions[1],
     )
     return result
+
+
+@router.get("/legacy-head")
+async def inspect_legacy_notification_head(
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
+) -> dict:
+    """Return a read-only diagnostic, never the event's content or identity."""
+    try:
+        status = await inspect_legacy_head(tenant, get_redis())
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Diagnostic indisponible") from exc
+    return {"status": status}
 
 
 @router.get("/transitions")

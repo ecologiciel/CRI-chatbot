@@ -65,7 +65,7 @@ from app.services.notification.leases import (
     quarantine_notification,
     record_provider_acceptance,
 )
-from app.services.notification.legacy_migration import stage_legacy_head
+from app.services.notification.legacy_migration import inspect_legacy_head, stage_legacy_head
 from app.services.notification.outbox import (
     NotificationRequestConflictError,
     register_manual_notification,
@@ -153,6 +153,24 @@ async def test_legacy_stage_is_idempotent_when_acknowledgement_fails(environment
 
     try:
         await redis.rpush(queue, raw)
+        assert await inspect_legacy_head(tenant, redis) == "ready"
+        assert await redis.llen(queue) == 1
+        duplicate_history = uuid.uuid4()
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    f"INSERT INTO {tenant.db_schema}.dossier_history (id,dossier_id,sync_log_id,field_changed,old_value,new_value) VALUES (:id,:dossier,:sync,'statut','rejete','valide')"
+                ),
+                {"id": duplicate_history, "dossier": dossier, "sync": sync_id},
+            )
+        assert await inspect_legacy_head(tenant, redis) == "ambiguous_history"
+        assert await stage_legacy_head(tenant, redis) == "unmatched"
+        assert await redis.llen(queue) == 1
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(f"DELETE FROM {tenant.db_schema}.dossier_history WHERE id=:id"),
+                {"id": duplicate_history},
+            )
         try:
             async with engine.begin() as conn:
                 await conn.execute(
@@ -233,6 +251,7 @@ async def test_legacy_stage_is_idempotent_when_acknowledgement_fails(environment
                 {"tenant": tenant.id, "history": history_id},
             )
         await redis.rpush(queue, raw)
+        assert await inspect_legacy_head(tenant, redis) == "conflict"
         assert await stage_legacy_head(tenant, redis) == "conflict"
         assert await redis.llen(queue) == 1
     finally:
@@ -262,8 +281,12 @@ async def test_legacy_stage_leaves_unmatched_event_in_queue(environment, monkeyp
     )
     try:
         await redis.rpush(queue, raw)
+        assert await inspect_legacy_head(tenant, redis) == "missing_history"
         assert await stage_legacy_head(tenant, redis) == "unmatched"
         assert await redis.lindex(queue, 0) == raw.encode()
+        await redis.lpush(queue, "not-json")
+        assert await inspect_legacy_head(tenant, redis) == "invalid"
+        assert await redis.llen(queue) == 2
     finally:
         await redis.delete(queue)
         await redis.aclose()

@@ -459,6 +459,15 @@ def main() -> None:
     with lock_path.open("a") as lock:
         os.chmod(lock_path, 0o600)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        cutover = operator.root / ".dossier-cutover"
+        if cutover.is_symlink():
+            raise ValueError("Unsafe dossier cutover journal")
+        if cutover.exists():
+            state = cutover / "state"
+            if not cutover.is_dir() or state.is_symlink() or not state.is_file():
+                raise ValueError("Unsafe dossier cutover journal")
+            if state.read_text(encoding="utf-8").strip() not in {"completed", "rolled_back"}:
+                raise ValueError("Dossier cutover recovery required")
         if args.action == "rotate":
             if args.backup is None:
                 parser.error("--backup is required for rotation")

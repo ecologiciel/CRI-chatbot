@@ -12,6 +12,13 @@ command -v flock >/dev/null
 exec 8> .kms-rotation.lock
 chmod 600 .kms-rotation.lock
 flock -x -n 8 || { echo "Backup or KMS maintenance in progress." >&2; exit 1; }
+# Refuse maintenance while a dossier cutover needs recovery. The shared
+# maintenance lock is already held, so the journal cannot change concurrently.
+if [[ -e "$DEPLOY_DIR/.dossier-cutover" || -L "$DEPLOY_DIR/.dossier-cutover" ]]; then
+  [[ -d "$DEPLOY_DIR/.dossier-cutover" && ! -L "$DEPLOY_DIR/.dossier-cutover" && -f "$DEPLOY_DIR/.dossier-cutover/state" && ! -L "$DEPLOY_DIR/.dossier-cutover/state" ]] || { echo 'Unsafe dossier cutover journal' >&2; exit 1; }
+  cutover_state=$(<"$DEPLOY_DIR/.dossier-cutover/state")
+  [[ "$cutover_state" == completed || "$cutover_state" == rolled_back ]] || { echo 'Dossier cutover recovery required' >&2; exit 1; }
+fi
 [[ ! -L .kms-maintenance && ! -e .kms-maintenance/journal && ! -L .kms-maintenance/journal ]] || { echo "Unfinished or unsafe KMS maintenance." >&2; exit 1; }
 ensure_no_durable_workers() {
   local profile_running

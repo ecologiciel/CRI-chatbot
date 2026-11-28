@@ -25,6 +25,7 @@ cleanup(){
     for tagfile in "$fixture"/deploy/.dossier-cutover/rollback-tag; do
       if [[ -f "$tagfile" ]]; then read -r tag < "$tagfile"; [[ "$tag" =~ ^chatbot-demo-api:dossier-cutover-[0-9]+-[0-9]+$ ]] && docker image rm "$tag" >/dev/null 2>&1 || true; fi
     done
+    docker rm -f "${project}-unexpected" >/dev/null 2>&1 || true
     docker image rm "$api" "$importer" "$outbox" >/dev/null 2>&1 || true
     rm -rf -- "$fixture"
   else echo 'Unsafe fixture identity; cleanup refused' >&2; rc=1; fi
@@ -158,6 +159,11 @@ echo DOSSIER_POSTCOMMIT_FORWARD_RECOVERY_OK
 # A crash after services started must not restart them or interrupt in-flight work.
 for service in backend dossier-import-worker dossier-outbox-worker; do "${c[@]}" ps -q "$service"; done > "$fixture/before"
 printf '%s\n' committing > .dossier-cutover/state
+rogue="${project}-unexpected"
+docker run -d --name "$rogue" --network "${project}_data" redis:7-alpine sleep 180 >/dev/null
+if bash "$root/enable-hostinger-dossier-durable.sh" --recover > "$fixture/recover-rogue.log" 2>&1; then echo 'Expected unexpected-container refusal' >&2; exit 1; fi
+[[ "$(cat .dossier-cutover/state)" == committing ]]
+docker rm -f "$rogue" >/dev/null
 bash "$root/enable-hostinger-dossier-durable.sh" --recover > "$fixture/recover-running.log" 2>&1
 for service in backend dossier-import-worker dossier-outbox-worker; do "${c[@]}" ps -q "$service"; done > "$fixture/after"
 cmp "$fixture/before" "$fixture/after"

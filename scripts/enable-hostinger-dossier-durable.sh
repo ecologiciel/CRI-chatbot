@@ -33,12 +33,15 @@ check_fence() {
   (( ${#ids[@]} > 0 ))
   if [[ "$mode" == stopped ]]; then
     docker inspect "${ids[@]}" | python3 backend/app/scripts/validate_cutover_containers.py --project "$PROJECT" --network "$data_network" --api-stopped
+  elif [[ "$mode" == durable ]]; then
+    docker inspect "${ids[@]}" | python3 backend/app/scripts/validate_cutover_containers.py --project "$PROJECT" --network "$data_network" --durable --api-either
   else
     docker inspect "${ids[@]}" | python3 backend/app/scripts/validate_cutover_containers.py --project "$PROJECT" --network "$data_network"
   fi
 }
 forward() {
   # This phase is irreversible without reconciliation: new requests may exist.
+  check_fence durable
   [[ -f "$journal/env.before" && ! -L "$journal/env.before" ]] || return 1
   # A legacy API restarted after the marker could have produced old work.
   # Stop it and require reconciliation before starting any durable worker.
@@ -114,9 +117,10 @@ assert asyncio.run(check())'
 if [[ "$MODE" == --recover ]]; then
   [[ -d "$journal" && ! -L "$journal/state" && ! -L "$journal/metadata" && -f "$journal/state" && -f "$journal/metadata" ]] || exit 1
   mapfile -t metadata < "$journal/metadata"
-  [[ ${#metadata[@]} == 6 ]] || exit 1
+  [[ ${#metadata[@]} == 7 ]] || exit 1
   expected=${metadata[0]}; candidate=${metadata[1]}; old=${metadata[2]}
-  api_tag=${metadata[3]}; import_tag=${metadata[4]}; outbox_tag=${metadata[5]}
+  api_tag=${metadata[3]}; import_tag=${metadata[4]}; outbox_tag=${metadata[5]}; data_network=${metadata[6]}
+  [[ "$data_network" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || exit 1
   [[ "$(git rev-parse HEAD)" == "$expected" && -z "$(git status --porcelain --untracked-files=no)" && "$candidate" =~ ^sha256:[a-f0-9]{64}$ && "$old" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
   for tag in "$api_tag" "$import_tag" "$outbox_tag"; do [[ "$tag" =~ ^[a-z0-9][a-z0-9._/:\-]*$ ]] || exit 1; done
   state=$(cat "$journal/state")
@@ -149,6 +153,7 @@ print(x["networks"][common.pop()]["name"])
 for n in ("backend","dossier-import-worker","dossier-outbox-worker"): print(s[n]["image"])')
 [[ ${#conf[@]} == 4 ]] || exit 1
 data_network=${conf[0]}; api_tag=${conf[1]}; import_tag=${conf[2]}; outbox_tag=${conf[3]}
+[[ "$data_network" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || exit 1
 for tag in "$api_tag" "$import_tag" "$outbox_tag"; do [[ "$tag" =~ ^[a-z0-9][a-z0-9._/:\-]*$ ]] || exit 1; done
 [[ "$api_tag" != "$import_tag" && "$api_tag" != "$outbox_tag" && "$import_tag" != "$outbox_tag" ]] || exit 1
 for tag in "$import_tag" "$outbox_tag"; do if docker image inspect "$tag" >/dev/null 2>&1; then echo 'Worker image tag already exists' >&2; exit 1; fi; done
@@ -159,12 +164,13 @@ old=$(docker inspect -f '{{.Image}}' "$api")
 "${c[@]}" exec -T backend python -c 'from app.core.config import get_settings; s=get_settings(); assert not s.dossier_durable_import_enabled and not s.notification_outbox_enabled and s.whatsapp_config_require_encryption and s.agent_reply_outbox_enabled and s.whatsapp_durable_inbox_enabled and s.whatsapp_tenant_webhook_enabled'
 check_fence running
 mkdir -m 700 "$journal"
+sync -f "$DEPLOY_DIR"
 cp -p -- .env.demo "$journal/env.before"; chmod 600 "$journal/env.before"; sync -f "$journal/env.before"
 rollback_tag="chatbot-demo-api:dossier-cutover-$(date -u +%Y%m%d%H%M%S)-$$"
 if docker image inspect "$rollback_tag" >/dev/null 2>&1; then echo 'Rollback tag already exists' >&2; exit 1; fi
 docker tag "$old" "$rollback_tag"
 printf '%s\n' "$rollback_tag" > "$journal/rollback-tag"; sync -f "$journal/rollback-tag"
-printf '%s\n' "$EXPECTED_HEAD" "$candidate" "$old" "$api_tag" "$import_tag" "$outbox_tag" > "$journal/metadata"; chmod 600 "$journal/metadata"; sync -f "$journal/metadata"; sync -f "$journal"
+printf '%s\n' "$EXPECTED_HEAD" "$candidate" "$old" "$api_tag" "$import_tag" "$outbox_tag" "$data_network" > "$journal/metadata"; chmod 600 "$journal/metadata"; sync -f "$journal/metadata"; sync -f "$journal"
 write_state prepared
 trap 'echo "Cutover interrupted; run --recover using the persisted journal: $journal" >&2' ERR
 trap 'exit 130' INT

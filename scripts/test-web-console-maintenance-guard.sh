@@ -48,6 +48,22 @@ if (( real_flock )); then
   wait "$holder" 2>/dev/null || true
   holder=''
 fi
+mkdir "$DEPLOY_DIR/.dossier-cutover"
+for state in prepared stopping fenced committing forward_recovery_required; do
+  printf '%s\n' "$state" > "$DEPLOY_DIR/.dossier-cutover/state"
+  for script in deploy-hostinger-web-console.sh update-hostinger-web-console.sh; do
+    : > "$FIXTURE_LOG"
+    if bash "$root/$script" >/dev/null 2>&1; then echo "Unfinished cutover ignored ($script)" >&2; exit 1; fi
+    [[ ! -s "$FIXTURE_LOG" ]] || { echo "Docker invoked during unfinished cutover ($script)" >&2; exit 1; }
+  done
+done
+for state in completed rolled_back; do
+  printf '%s\n' "$state" > "$DEPLOY_DIR/.dossier-cutover/state"
+  : > "$FIXTURE_LOG"
+  FIXTURE_WORKER=agent-reply-worker bash "$root/deploy-hostinger-web-console.sh" >/dev/null 2>&1 || true
+  grep -q ' ps --status running --services' "$FIXTURE_LOG" || { echo 'Terminal journal blocked maintenance' >&2; exit 1; }
+done
+rm -rf -- "$DEPLOY_DIR/.dossier-cutover"
 for script in deploy-hostinger-web-console.sh update-hostinger-web-console.sh; do
   for worker in whatsapp-inbox-worker dossier-import-worker dossier-outbox-worker agent-reply-worker; do
     : > "$FIXTURE_LOG"

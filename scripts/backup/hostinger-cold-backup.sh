@@ -31,6 +31,13 @@ if ! flock -s -n 8; then
     echo "KMS maintenance is in progress; backup postponed." >&2
     exit 1
 fi
+# Refuse maintenance while a dossier cutover needs recovery. The shared
+# maintenance lock is already held, so the journal cannot change concurrently.
+if [[ -e "$DEPLOY_DIR/.dossier-cutover" || -L "$DEPLOY_DIR/.dossier-cutover" ]]; then
+  [[ -d "$DEPLOY_DIR/.dossier-cutover" && ! -L "$DEPLOY_DIR/.dossier-cutover" && -f "$DEPLOY_DIR/.dossier-cutover/state" && ! -L "$DEPLOY_DIR/.dossier-cutover/state" ]] || { echo 'Unsafe dossier cutover journal' >&2; exit 1; }
+  cutover_state=$(<"$DEPLOY_DIR/.dossier-cutover/state")
+  [[ "$cutover_state" == completed || "$cutover_state" == rolled_back ]] || { echo 'Dossier cutover recovery required' >&2; exit 1; }
+fi
 if [[ -e "$DEPLOY_DIR/.kms-maintenance/journal" ]]; then
     echo "Unfinished KMS maintenance: recover it before running a backup or restarting services." >&2
     exit 1

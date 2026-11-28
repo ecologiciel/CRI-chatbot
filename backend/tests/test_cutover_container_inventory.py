@@ -48,3 +48,14 @@ def test_rejects_missing_data_service_and_malformed_command(inventory):
     bad[0]["Config"]["Cmd"] = "postgres"
     with pytest.raises(ValueError, match="command"):
         validate(bad, "demo", "data", api_stopped=False)
+
+
+def test_durable_recovery_allows_only_expected_worker_commands(inventory):
+    importer = container("dossier-import-worker", command=["arq", "app.workers.import_dossier.WorkerSettings"])
+    outbox = container("dossier-outbox-worker", command=["arq", "app.workers.notification_outbox.WorkerSettings"])
+    validate(inventory + [importer, outbox], "demo", "data", api_stopped=False, durable=True, api_either=True)
+    importer["Config"]["Cmd"] = ["arq", "app.workers.notification.WorkerSettings"]
+    with pytest.raises(ValueError, match="worker command"):
+        validate(inventory + [importer, outbox], "demo", "data", api_stopped=False, durable=True, api_either=True)
+    with pytest.raises(ValueError):
+        validate(inventory + [container("unknown", project="other")], "demo", "data", api_stopped=False, durable=True, api_either=True)

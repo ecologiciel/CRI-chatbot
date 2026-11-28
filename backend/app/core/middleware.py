@@ -53,6 +53,15 @@ class TenantMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         path = request.url.path
 
+        # Browsers do not send actual tenant/auth headers on a CORS preflight.
+        # Delegate only preflights to CORS; real requests still resolve a tenant.
+        if (
+            request.method == "OPTIONS"
+            and request.headers.get("origin")
+            and request.headers.get("access-control-request-method")
+        ):
+            return await call_next(request)
+
         # Skip excluded paths
         if path in TENANT_EXCLUDED_PATHS or any(
             path.startswith(prefix) for prefix in TENANT_EXCLUDED_PREFIXES

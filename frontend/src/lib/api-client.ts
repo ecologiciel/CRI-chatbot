@@ -106,12 +106,14 @@ export class ApiClient {
     const url = `${this.config.baseUrl}${API_PREFIX}${path}`;
 
     const headers = new Headers(options.headers);
+    let initialTenantId: string | null = null;
 
     if (!skipAuth) {
       const token = this.config.getAccessToken();
       if (token) {
         headers.set("Authorization", `Bearer ${token}`);
         const tenantId = requestTenantId(token);
+        initialTenantId = tenantId;
         if (tenantId) {
           headers.set("X-Tenant-ID", tenantId);
         }
@@ -133,9 +135,8 @@ export class ApiClient {
         const newToken = this.config.getAccessToken();
         if (newToken) {
           retryHeaders.set("Authorization", `Bearer ${newToken}`);
-          const tenantId = requestTenantId(newToken);
-          if (tenantId) {
-            retryHeaders.set("X-Tenant-ID", tenantId);
+          if (initialTenantId) {
+            retryHeaders.set("X-Tenant-ID", initialTenantId);
           }
         }
         if (

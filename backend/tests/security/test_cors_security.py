@@ -15,6 +15,27 @@ class TestCORSSecurity:
     """CORS must be restricted to the back-office origin."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("allowed", [True, False])
+    async def test_dossier_import_preflight_never_requires_tenant_and_checks_origin(self, allowed):
+        origin = get_settings().backoffice_url if allowed else "https://evil.example"
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.options(
+                "/api/v1/dossiers/import-requests",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "authorization,x-tenant-id,idempotency-key",
+                },
+            )
+        if allowed:
+            assert response.status_code == 200
+            assert response.headers["access-control-allow-origin"] == origin
+            assert "idempotency-key" in response.headers["access-control-allow-headers"].lower()
+        else:
+            assert response.status_code == 400
+            assert "access-control-allow-origin" not in response.headers
+
+    @pytest.mark.asyncio
     async def test_cors_allows_configured_origin(self):
         """Preflight from backoffice_url gets Access-Control-Allow-Origin."""
         settings = get_settings()

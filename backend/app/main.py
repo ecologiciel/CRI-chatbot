@@ -137,7 +137,7 @@ def create_app() -> FastAPI:
         allow_origins=[settings.backoffice_url],
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Authorization", "X-Tenant-ID"],
+        allow_headers=["Content-Type", "Authorization", "X-Tenant-ID", "Idempotency-Key"],
     )
 
     # --- Tenant resolution middleware ---

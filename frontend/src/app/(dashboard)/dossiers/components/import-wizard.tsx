@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { useAuth, useApiClient } from "@/hooks/use-auth";
+import { importStorageKey, loadPendingImport, savePendingImport } from "@/lib/durable-import";
 import {
   Dialog,
   DialogContent,
@@ -28,6 +30,9 @@ import {
   useCreateSyncConfig,
   useSyncConfigs,
   useSyncLogs,
+  useImportCapabilities,
+  useCreateDurableImport,
+  useDurableImportRequest,
 } from "@/hooks/use-dossiers";
 import type { SyncLog } from "@/types/dossier";
 import { SYNC_STATUS_CONFIG } from "@/types/dossier";
@@ -79,7 +84,17 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
   // Progress state
   const [importFilePath, setImportFilePath] = useState<string | null>(null);
   const [matchedLog, setMatchedLog] = useState<SyncLog | null>(null);
-  const isPolling = step === "progress" && !matchedLog?.status?.match(/completed|failed/);
+  const [durableRequestId, setDurableRequestId] = useState<string | null>(null);
+  const [pendingStorageKey, setPendingStorageKey] = useState<string | null>(null);
+  const submissionInFlight = useRef(false);
+  const { admin } = useAuth();
+  const api = useApiClient();
+  const identityRef = useRef(admin?.id);
+  identityRef.current = admin?.id;
+  const capabilities = useImportCapabilities();
+  const durableMutation = useCreateDurableImport();
+  const durableStatus = useDurableImportRequest(durableRequestId);
+  const isPolling = step === "progress" && !durableRequestId && !matchedLog?.status?.match(/completed|failed/);
 
   // Hooks
   const { data: syncConfigs } = useSyncConfigs();
@@ -115,6 +130,8 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
     setSelectedConfigId(null);
     setImportFilePath(null);
     setMatchedLog(null);
+    setDurableRequestId(null);
+    setPendingStorageKey(null);
   }
 
   // --- Drag & Drop ---
@@ -176,9 +193,45 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
 
   // --- Import ---
   async function handleImport() {
-    if (!file) return;
+    if (!file || submissionInFlight.current || !capabilities.data) return;
+    submissionInFlight.current = true;
 
     try {
+      if (capabilities.data.durable_mode) {
+        if (!capabilities.data.intake_configured || !admin) {
+          throw new Error("Le service d'import sécurisé est indisponible.");
+        }
+        const tenantId = api.getTenantId();
+        if (!tenantId) throw new Error("Sélectionnez une institution.");
+        const key = await importStorageKey(tenantId, admin.id, file, mapping, selectedConfigId);
+        const ensureIdentity = () => {
+          if (api.getTenantId() !== tenantId || identityRef.current !== admin.id) {
+            throw new Error("La session ou l'institution a changé ; recommencez.");
+          }
+        };
+        ensureIdentity();
+        const pending = loadPendingImport(key) ?? {
+          requestKey: crypto.randomUUID(),
+          syncConfigId: selectedConfigId,
+        };
+        savePendingImport(key, pending);
+        if (!pending.syncConfigId && Object.keys(mapping).length > 0) {
+          const config = await createConfigMutation.mutateAsync({ column_mapping: mapping });
+          ensureIdentity();
+          pending.syncConfigId = config.id;
+          savePendingImport(key, pending);
+        }
+        ensureIdentity();
+        const result = await durableMutation.mutateAsync({
+          file, requestKey: pending.requestKey, syncConfigId: pending.syncConfigId ?? undefined,
+        });
+        ensureIdentity();
+        setPendingStorageKey(key);
+        setDurableRequestId(result.id);
+        setStep("progress");
+        toast.success("Demande d'import enregistrée");
+        return;
+      }
       // Save mapping config if new
       let configId = selectedConfigId;
       if (!configId && Object.keys(mapping).length > 0) {
@@ -198,18 +251,26 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
       setImportFilePath(result.file_path);
       setStep("progress");
       toast.success("Import lancé");
-    } catch {
-      toast.error("Erreur lors du lancement de l'import");
+    } catch (error) {
+      if (capabilities.data.durable_mode) {
+        toast.error("Import non confirmé. Réessayez avec le même fichier et les mêmes paramètres, ou contactez un administrateur.");
+      } else {
+        toast.error(error instanceof Error ? error.message : "Erreur lors du lancement de l'import");
+      }
+    } finally {
+      submissionInFlight.current = false;
     }
   }
 
   const hasRequiredMapping = !!mapping.numero;
-  const isImporting = importMutation.isPending || createConfigMutation.isPending;
+  const isImporting = importMutation.isPending || createConfigMutation.isPending || durableMutation.isPending;
 
   return (
     <Dialog
       open={open}
       onOpenChange={(value) => {
+        if (!value && submissionInFlight.current) return;
+        if (!value && pendingStorageKey && durableStatus.data?.state === "completed") sessionStorage.removeItem(pendingStorageKey);
         if (!value) resetWizard();
         onOpenChange(value);
       }}
@@ -325,13 +386,28 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
               selectedConfigId={selectedConfigId}
               onConfigSelect={setSelectedConfigId}
             />
+            {capabilities.isError && <p className="text-sm text-destructive">Impossible de vérifier la disponibilité de l&apos;import. Actualisez la page.</p>}
+            {capabilities.data?.durable_mode && !capabilities.data.intake_configured && <p className="text-sm text-destructive">Le service d&apos;import sécurisé est indisponible.</p>}
           </div>
         )}
 
         {/* Step 3 — Progress */}
         {step === "progress" && (
           <div className="space-y-4 py-4">
-            {!matchedLog || matchedLog.status === "pending" || matchedLog.status === "running" ? (
+            {durableRequestId ? (
+              <div className="flex flex-col items-center gap-3 py-4 text-center">
+                {durableStatus.isError ? (
+                  <p className="text-sm">État temporairement indisponible. La demande reste enregistrée ; réessayez plus tard avec le même fichier et les mêmes paramètres.</p>
+                ) : durableStatus.data?.state === "completed" ? (
+                  <><CheckCircle2 className="h-8 w-8 text-[#5F8B5F]" /><p className="text-sm font-semibold">{durableStatus.data.outcome_code === "duplicate" ? "Ce fichier avait déjà été importé" : "Import terminé"}</p></>
+                ) : ["review", "failed", "canceled"].includes(durableStatus.data?.state ?? "") ? (
+                  <><XOctagon className="h-8 w-8 text-[#B5544B]" /><p className="text-sm font-semibold">{durableStatus.data?.state === "review" ? "Vérification nécessaire" : "Import non terminé"}</p><p className="text-xs text-muted-foreground">Contactez un administrateur avant toute nouvelle tentative.</p></>
+                ) : (
+                  <><Loader2 className="h-8 w-8 animate-spin text-primary" /><p className="text-sm">{durableStatus.data?.state === "processing" ? "Traitement en cours" : "Demande en attente de traitement"}</p></>
+                )}
+                <p className="text-xs text-muted-foreground">Référence : {durableRequestId}</p>
+              </div>
+            ) : !matchedLog || matchedLog.status === "pending" || matchedLog.status === "running" ? (
               <div className="flex flex-col items-center gap-4 py-4">
                 <Loader2 className="h-8 w-8 animate-spin text-primary" />
                 <div className="text-center">
@@ -425,7 +501,7 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
               </Button>
               <Button
                 onClick={handleImport}
-                disabled={!hasRequiredMapping || isImporting}
+                disabled={!hasRequiredMapping || isImporting || !capabilities.data || (capabilities.data.durable_mode && !capabilities.data.intake_configured)}
               >
                 {isImporting && <Loader2 className="h-4 w-4 me-2 animate-spin" />}
                 Lancer l&apos;import
@@ -433,10 +509,11 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
             </>
           )}
           {step === "progress" && (
-            matchedLog?.status === "completed" || matchedLog?.status === "failed"
+            durableRequestId || matchedLog?.status === "completed" || matchedLog?.status === "failed"
           ) && (
             <Button
               onClick={() => {
+                if (pendingStorageKey && durableStatus.data?.state === "completed") sessionStorage.removeItem(pendingStorageKey);
                 resetWizard();
                 onOpenChange(false);
               }}

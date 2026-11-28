@@ -114,9 +114,15 @@ async def claim_next_notification(
 
 
 async def quarantine_notification(
-    session: AsyncSession, claim: NotificationClaim, *, precondition_failed: bool = False
+    session: AsyncSession,
+    claim: NotificationClaim,
+    *,
+    precondition_failed: bool = False,
+    precondition_code: str | None = None,
 ) -> None:
     """Record an uncertain result and audit together; never schedule a retry."""
+    if precondition_code not in {None, "legacy_backlog", "legacy_queue_unavailable"}:
+        raise ValueError("Invalid notification precondition")
     result = (
         await session.execute(
             update(NotificationOutboxEvent)
@@ -129,9 +135,8 @@ async def quarantine_notification(
             )
             .values(
                 state="uncertain",
-                outcome_code="precondition_changed"
-                if precondition_failed
-                else "provider_unconfirmed",
+                outcome_code=precondition_code
+                or ("precondition_changed" if precondition_failed else "provider_unconfirmed"),
                 provider_message_id=None,
                 lease_token=None,
                 lease_until=None,
@@ -152,6 +157,7 @@ async def quarantine_notification(
             action="notif_uncertain",
             resource_type="notification_request",
             resource_id=str(claim.id),
+            details={"reason": precondition_code} if precondition_code else None,
         )
     )
     await session.flush()

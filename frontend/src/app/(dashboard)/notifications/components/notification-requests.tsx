@@ -79,6 +79,8 @@ export function NotificationRequests() {
       {requests.data?.events.map((event) => (
         <div key={event.id} className="space-y-2 rounded-md border p-3 text-sm">
           <p className="font-medium">{labels[event.state] ?? "État inconnu"} · {event.event_type}</p>
+          {event.outcome_code === "legacy_backlog" && <p role="alert">Envoi suspendu avant transmission : des notifications historiques attendent un examen pour cette institution.</p>}
+          {event.outcome_code === "legacy_queue_unavailable" && <p role="alert">Envoi suspendu avant transmission : la file historique ne pouvait pas être vérifiée.</p>}
           <p className="text-muted-foreground">Dossier : {event.dossier_id} · {new Date(event.created_at).toLocaleString("fr-FR")}</p>
           {(event.state === "uncertain" || event.state === "follow_up") && <div className="flex flex-wrap gap-2">
             {event.state === "uncertain" && <Button variant="outline" disabled={review.isPending} onClick={() => setSelected({ id: event.id, action: "follow_up" })}>À suivre</Button>}

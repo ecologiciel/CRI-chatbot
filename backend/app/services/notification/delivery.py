@@ -12,6 +12,7 @@ from datetime import timedelta
 from sqlalchemy import func, select, update
 
 from app.core.database import get_session_factory, set_tenant_search_path
+from app.core.redis import get_redis
 from app.core.tenant import TenantContext, TenantResolver
 from app.core.tenant_lifecycle import lock_active_tenant
 from app.models.admin import Admin
@@ -154,6 +155,19 @@ async def deliver_notification(
 
         async def reject() -> str:
             await quarantine_notification(session, claim, precondition_failed=True)
+            await session.commit()
+            return "uncertain"
+
+        # Old Redis events have no reliable association with the new outbox.
+        # Stop before provider dispatch until this tenant's backlog is reconciled.
+        # An empty snapshot is not a cutover lock: old producers must be stopped.
+        try:
+            legacy_count = await get_redis().llen(f"{identity.slug}:notification:dossier_changes")
+            legacy_reason = "legacy_backlog" if legacy_count else None
+        except Exception:
+            legacy_reason = "legacy_queue_unavailable"
+        if legacy_reason:
+            await quarantine_notification(session, claim, precondition_code=legacy_reason)
             await session.commit()
             return "uncertain"
 

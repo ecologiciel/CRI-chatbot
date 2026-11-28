@@ -2309,6 +2309,90 @@ async def test_delivery_rechecks_current_authoritative_data(environment, change)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("unavailable", [False, True])
+async def test_legacy_notification_backlog_blocks_provider_send(
+    environment, monkeypatch, unavailable
+):
+    sessions, engine, tenant, cipher, actor, _, contact, _, dossier = environment
+    event = await register_manual_notification(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type=NotificationEventType.decision_finale,
+        cipher=cipher,
+    )
+    redis = MagicMock(
+        llen=AsyncMock(side_effect=ConnectionError("private detail"))
+        if unavailable
+        else AsyncMock(return_value=1)
+    )
+    monkeypatch.setattr("app.services.notification.delivery.get_redis", lambda: redis)
+    async with sessions.begin() as session:
+        claim = await claim_next_notification(session)
+    sender = AsyncMock()
+    assert await deliver_notification(claim, cipher=cipher, sender=sender) == "uncertain"
+    sender.send_template.assert_not_awaited()
+    redis.llen.assert_awaited_once_with(f"{tenant.slug}:notification:dossier_changes")
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT state,outcome_code FROM public.notification_outbox_events WHERE id=:id"
+                ),
+                {"id": event.id},
+            )
+        ).one()
+        assert tuple(row) == (
+            "uncertain",
+            "legacy_queue_unavailable" if unavailable else "legacy_backlog",
+        )
+    async with sessions.begin() as session:
+        assert await claim_next_notification(session) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.getenv("TEST_IMPORT_ARQ") != "1", reason="requires isolated Redis fixture")
+@pytest.mark.parametrize("own_backlog", [True, False])
+async def test_notification_legacy_guard_is_tenant_scoped_with_real_redis(
+    environment, monkeypatch, own_backlog
+):
+    from redis.asyncio import Redis
+
+    sessions, _, tenant, cipher, actor, _, contact, _, dossier = environment
+    redis = Redis(host="127.0.0.1", port=16389, password="fixture-redis-2026")
+    own_key = f"{tenant.slug}:notification:dossier_changes"
+    other_key = f"fixtureother{uuid.uuid4().hex[:12]}:notification:dossier_changes"
+    monkeypatch.setattr("app.services.notification.delivery.get_redis", lambda: redis)
+    try:
+        await redis.rpush(own_key if own_backlog else other_key, "fixture-event")
+        await register_manual_notification(
+            tenant,
+            actor_id=actor,
+            request_key=uuid.uuid4(),
+            contact_id=contact,
+            dossier_id=dossier,
+            event_type=NotificationEventType.decision_finale,
+            cipher=cipher,
+        )
+        async with sessions.begin() as session:
+            claim = await claim_next_notification(session)
+        sender = AsyncMock()
+        sender.send_template.return_value = "wamid.fixture"
+        outcome = await deliver_notification(claim, cipher=cipher, sender=sender)
+        assert outcome == ("uncertain" if own_backlog else "accepted")
+        if own_backlog:
+            sender.send_template.assert_not_awaited()
+        else:
+            sender.send_template.assert_awaited_once()
+        assert await redis.llen(own_key if own_backlog else other_key) == 1
+    finally:
+        await redis.delete(own_key, other_key)
+        await redis.aclose()
+
+
+@pytest.mark.asyncio
 async def test_delivery_provider_timeout_is_not_retried(environment):
     sessions, engine, tenant, cipher, actor, _, contact, _, dossier = environment
     event = await register_manual_notification(
@@ -2522,6 +2606,10 @@ async def environment(monkeypatch):
     )
     monkeypatch.setattr("app.services.notification.outbox.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.services.notification.delivery.get_session_factory", lambda: sessions)
+    monkeypatch.setattr(
+        "app.services.notification.delivery.get_redis",
+        lambda: MagicMock(llen=AsyncMock(return_value=0)),
+    )
     monkeypatch.setattr("app.services.notification.review.get_session_factory", lambda: sessions)
     monkeypatch.setattr(
         "app.services.notification.transition_review.get_session_factory", lambda: sessions

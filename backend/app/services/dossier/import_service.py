@@ -224,6 +224,7 @@ class ImportReport:
     rows_errored: int = 0
     errors: list[dict] = field(default_factory=list)
     duration_seconds: float = 0.0
+    notifications_published: int | None = 0
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -721,7 +722,9 @@ class DossierImportService:
 
         # Publish status-change events to Redis for notification worker
         if pending_notifications and not durable_notifications:
-            await self._publish_notifications(tenant, pending_notifications)
+            report.notifications_published = await self._publish_notifications(
+                tenant, pending_notifications
+            )
 
         report.duration_seconds = round(time.monotonic() - start, 3)
 
@@ -747,7 +750,7 @@ class DossierImportService:
 
     async def _publish_notifications(
         self, tenant: TenantContext, pending_notifications: list[dict[str, Any]]
-    ) -> None:
+    ) -> int | None:
         """Publish collected status changes to Redis for the notification worker.
 
         Fire-and-forget: errors are logged but never block the import.
@@ -767,12 +770,15 @@ class DossierImportService:
                 tenant=tenant.slug,
                 count=len(pending_notifications),
             )
+            return len(pending_notifications)
         except Exception as exc:
             self._logger.error(
                 "notification_publish_failed",
                 tenant=tenant.slug,
                 error_type=type(exc).__name__,
             )
+            # A connection failure may occur after Redis accepted the batch.
+            return None
 
     # ── Internal helpers ──────────────────────────────────────────
 

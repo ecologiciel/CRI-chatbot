@@ -37,6 +37,13 @@ for service in agent-reply-worker whatsapp-inbox-worker ingestion-worker learnin
   ids[$service]=$id
   images[$service]=$(docker inspect -f '{{.Image}}' "$id")
 done
+for service in dossier-import-worker dossier-outbox-worker; do
+  id=$("${c[@]}" ps -q "$service")
+  if [[ -n "$id" && "$(docker inspect -f '{{.State.Running}}' "$id")" == true ]]; then
+    ids[$service]=$id
+    images[$service]=$(docker inspect -f '{{.Image}}' "$id")
+  fi
+done
 check_config(){ "${c[@]}" exec -T backend python -c 'from app.core.config import get_settings; s=get_settings(); assert len(s.trusted_proxy_ip_secret)==64 and s.whatsapp_config_require_encryption and s.agent_reply_outbox_enabled and s.whatsapp_durable_inbox_enabled and s.whatsapp_tenant_webhook_enabled'; }
 check_config
 bundle=$(mktemp -d "$BACKUP_DIR/api-release.XXXXXXXX")

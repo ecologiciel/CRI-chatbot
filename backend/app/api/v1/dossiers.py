@@ -15,14 +15,15 @@ from datetime import UTC, date, datetime
 from pathlib import PurePosixPath
 
 import structlog
-from fastapi import APIRouter, Depends, Query, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
-from app.core.arq import get_arq_pool
+from app.core.arq import DOSSIER_IMPORT_HEARTBEAT, DOSSIER_IMPORT_QUEUE, get_arq_pool
 from app.core.exceptions import ResourceNotFoundError, ValidationError
 from app.core.minio import get_minio
 from app.core.rbac import require_role
+from app.core.redis import get_redis
 from app.core.tenant import TenantContext, get_current_tenant
 from app.core.uploads import validate_upload_filename
 from app.models.dossier import Dossier
@@ -142,10 +143,19 @@ async def import_dossiers(
             details={"file_size_at_least": len(file_bytes), "max_size": MAX_IMPORT_SIZE},
         )
 
+    try:
+        worker_present = await get_redis().exists(DOSSIER_IMPORT_HEARTBEAT)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Service d'import indisponible") from exc
+    if not worker_present:
+        raise HTTPException(status_code=503, detail="Service d'import indisponible")
+
     # 3. Upload to MinIO
     timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     safe_name = filename
-    object_path = f"imports/pending/{timestamp}_{safe_name}"
+    # Two administrators can upload the same filename in the same second.
+    # A unique object key prevents one request from replacing the other's file.
+    object_path = f"imports/pending/{timestamp}_{uuid.uuid4().hex}_{safe_name}"
     content_type = CONTENT_TYPE_MAP.get(ext, "application/octet-stream")
 
     minio = get_minio()
@@ -165,6 +175,7 @@ async def import_dossiers(
         str(sync_config_id) if sync_config_id else None,
         tenant.slug,
         admin.sub,
+        _queue_name=DOSSIER_IMPORT_QUEUE,
     )
 
     log.info(

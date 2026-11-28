@@ -30,3 +30,15 @@ services:
     build:
       context: .
       dockerfile: backend/docker/local-relay.Dockerfile
+
+  dossier-import-worker:
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+
+  dossier-outbox-worker:
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: backend/Dockerfile

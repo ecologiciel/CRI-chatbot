@@ -17,6 +17,8 @@ from app.core.config import get_settings
 
 _arq_pool: ArqRedis | None = None
 LEARNING_QUEUE = "arq:queue:learning"
+DOSSIER_IMPORT_QUEUE = "arq:queue:dossier-import"
+DOSSIER_IMPORT_HEARTBEAT = "platform:dossier-import:worker-present"
 
 
 def _get_redis_settings() -> RedisSettings:

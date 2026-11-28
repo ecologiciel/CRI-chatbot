@@ -170,7 +170,7 @@ TRACKED_FIELDS: list[str] = [
     "observations",
 ]
 
-PHONE_PATTERN = re.compile(r"^\+[1-9]\d{6,14}$")
+PHONE_PATTERN = re.compile(r"^\+[1-9][0-9]{6,14}$")
 
 # Date formats commonly used in Moroccan CRI exports
 _DATE_FORMATS: list[str] = ["%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%d.%m.%Y"]
@@ -536,26 +536,6 @@ class DossierImportService:
         phone = raw.strip().replace(" ", "").replace("-", "").replace(".", "")
         phone = phone.replace("(", "").replace(")", "")
 
-        # TODO ─────────────────────────────────────────────────────
-        # This is your part to implement! The method should:
-        #
-        # 1. Handle local format: 06XXXXXXXX or 07XXXXXXXX (10 digits)
-        #    → prepend +212 and drop the leading 0
-        # 2. Handle 00212XXXXXXXXX → replace 00 with +
-        # 3. Handle 212XXXXXXXXX (12 digits, no prefix) → prepend +
-        # 4. Keep numbers already starting with +212 as-is
-        # 5. Keep other international numbers (+33..., +1...) as-is
-        # 6. Validate final result matches E.164: ^\+[1-9]\d{6,14}$
-        # 7. Return None if the number can't be normalised
-        #
-        # Consider:
-        # - Moroccan mobile starts with 06 or 07 (9 digits after +212)
-        # - Moroccan landline starts with 05 (also valid)
-        # - What about numbers with fewer digits? (invalid → None)
-        #
-        # Implement below, replacing the placeholder:
-        # ──────────────────────────────────────────────────────────
-
         # Local format: 0XXXXXXXXX (10 digits)
         if phone.startswith("0") and len(phone) == 10:
             phone = "+212" + phone[1:]
@@ -572,7 +552,11 @@ class DossierImportService:
             return None
 
         # Final E.164 validation
-        if not PHONE_PATTERN.match(phone):
+        if not PHONE_PATTERN.fullmatch(phone):
+            return None
+        # Morocco uses nine national digits after the country calling code.
+        # Generic E.164 length alone accepts truncated or overlong +212 numbers.
+        if phone.startswith("+212") and len(phone) != 13:
             return None
         return phone
 

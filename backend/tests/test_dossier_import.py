@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 from openpyxl import Workbook
@@ -17,6 +18,7 @@ from app.services.dossier.import_service import (
     STATUT_MAPPING,
     DossierImportRow,
     DossierImportService,
+    ImportReport,
 )
 
 
@@ -177,6 +179,20 @@ class TestPhoneNormalisation:
         row = DossierImportRow(row_number=1, phone="212612345678")
         sanitized = import_service.sanitize_row(row)
         assert sanitized.phone == "+212612345678"
+
+    @pytest.mark.parametrize("phone", ["+212612345", "+2126123456789", "+212٦١٢٣٤٥٦٧٨", "061234567٨"])
+    def test_rejects_malformed_moroccan_numbers(self, import_service, phone):
+        row = DossierImportRow(row_number=1, phone=phone)
+        assert import_service.sanitize_row(row).phone is None
+
+    def test_invalid_phone_cannot_link_imported_dossier(self, import_service):
+        invalid = "+212612345"
+        row = import_service.sanitize_row(DossierImportRow(row_number=1, numero="TEST", phone=invalid))
+        session = MagicMock()
+        sync_id = uuid4()
+        import_service._create_dossier(row, sync_id, {invalid: uuid4()}, session, ImportReport(sync_id))
+        dossier = session.add.call_args.args[0]
+        assert dossier.contact_id is None
 
     def test_non_moroccan_kept(
         self,

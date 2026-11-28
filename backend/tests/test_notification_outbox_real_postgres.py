@@ -1404,6 +1404,10 @@ async def test_durable_cutover_rejects_active_schedules(environment, monkeypatch
             SyncConfigCreate(column_mapping={}, schedule_cron="0 6 * * *"), tenant, admin
         )
     assert exc.value.status_code == 409
+    unscheduled = await create_sync_config(SyncConfigCreate(column_mapping={}), tenant, admin)
+    with pytest.raises(HTTPException) as exc:
+        await update_sync_config(unscheduled.id, SyncConfigUpdate(schedule_cron=""), tenant, admin)
+    assert exc.value.status_code == 409
     config_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
@@ -1421,6 +1425,12 @@ async def test_durable_cutover_rejects_active_schedules(environment, monkeypatch
     assert exc.value.status_code == 409
     await update_sync_config(config_id, SyncConfigUpdate(is_active=False), tenant, admin)
     await assert_no_active_legacy_schedules()
+    # An empty string is still non-NULL to the worker's startup guard.
+    await update_sync_config(config_id, SyncConfigUpdate(schedule_cron=""), tenant, admin)
+    with pytest.raises(HTTPException) as exc:
+        await update_sync_config(config_id, SyncConfigUpdate(is_active=True), tenant, admin)
+    assert exc.value.status_code == 409
+    await update_sync_config(config_id, SyncConfigUpdate(schedule_cron="0 6 * * *"), tenant, admin)
     with pytest.raises(HTTPException) as exc:
         await update_sync_config(config_id, SyncConfigUpdate(is_active=True), tenant, admin)
     assert exc.value.status_code == 409

@@ -476,7 +476,7 @@ async def create_sync_config(
     admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
 ) -> SyncConfigRead:
     """Create a new sync configuration."""
-    if get_settings().dossier_durable_import_enabled and data.is_active and data.schedule_cron:
+    if get_settings().dossier_durable_import_enabled and data.is_active and data.schedule_cron is not None:
         raise HTTPException(
             status_code=409, detail="Les imports programmés ne sont pas disponibles dans ce mode"
         )
@@ -524,7 +524,7 @@ async def update_sync_config(
         updates = data.model_dump(exclude_unset=True)
         active = updates.get("is_active", config.is_active)
         schedule = updates.get("schedule_cron", config.schedule_cron)
-        if get_settings().dossier_durable_import_enabled and active and schedule:
+        if get_settings().dossier_durable_import_enabled and active and schedule is not None:
             raise HTTPException(
                 status_code=409,
                 detail="Les imports programmés ne sont pas disponibles dans ce mode",

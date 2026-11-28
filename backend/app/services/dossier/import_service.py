@@ -914,25 +914,15 @@ class DossierImportService:
                         report,
                     )
             except Exception as exc:
-                if durable_tenant is not None:
-                    # A row may already have staged history and outbox entries;
-                    # abort the whole transaction instead of committing half.
-                    raise
+                # A row may have already mutated a dossier, staged history, or
+                # appended a legacy notification. Aborting the transaction is
+                # the only safe response to an unexpected processing error.
                 self._logger.error(
-                    "row_import_error",
+                    "row_import_aborted",
                     row=row.row_number,
-                    numero=row.numero,
-                    error=str(exc),
-                    exc_info=True,
+                    error_type=type(exc).__name__,
                 )
-                report.rows_errored += 1
-                report.errors.append(
-                    {
-                        "row": row.row_number,
-                        "field": "general",
-                        "error": str(exc),
-                    }
-                )
+                raise
 
         await session.flush()
 

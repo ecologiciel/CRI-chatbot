@@ -626,6 +626,50 @@ async def test_durable_import_api_replay_and_tenant_isolation(environment, monke
 
 
 @pytest.mark.asyncio
+async def test_legacy_import_exception_rolls_back_every_row_and_does_not_publish(environment, monkeypatch):
+    _, engine, tenant, _, _, _, _, _, dossier = environment
+    sync_id = uuid.uuid4()
+    settings = get_settings().model_copy(update={"notification_outbox_enabled": False})
+    monkeypatch.setattr("app.services.dossier.import_service.get_settings", lambda: settings)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(f"INSERT INTO {tenant.db_schema}.sync_logs (id,source_type,status) VALUES (:id,'csv','pending')"),
+            {"id": sync_id},
+        )
+    service = DossierImportService()
+    publish = AsyncMock()
+    monkeypatch.setattr(service, "_publish_notifications", publish)
+    original_update = service._update_dossier
+
+    def fail_after_mutation(*args, **kwargs):
+        original_update(*args, **kwargs)
+        raise RuntimeError("synthetic failure after staging history and notification")
+
+    monkeypatch.setattr(service, "_update_dossier", fail_after_mutation)
+    rows = [
+        DossierImportRow(row_number=2, numero="new-fixture", statut="valide"),
+        DossierImportRow(row_number=3, numero="fixture", statut="valide"),
+    ]
+    with pytest.raises(RuntimeError, match="synthetic failure"):
+        await service.import_dossiers(rows, sync_id, tenant)
+    publish.assert_not_awaited()
+    async with engine.connect() as conn:
+        assert await conn.scalar(
+            text(f"SELECT statut FROM {tenant.db_schema}.dossiers WHERE id=:id"), {"id": dossier}
+        ) == "rejete"
+        assert await conn.scalar(
+            text(f"SELECT count(*) FROM {tenant.db_schema}.dossiers WHERE numero='new-fixture'")
+        ) == 0
+        assert await conn.scalar(
+            text(f"SELECT count(*) FROM {tenant.db_schema}.dossier_history WHERE sync_log_id=:id"),
+            {"id": sync_id},
+        ) == 0
+        assert await conn.scalar(
+            text(f"SELECT status FROM {tenant.db_schema}.sync_logs WHERE id=:id"), {"id": sync_id}
+        ) == "pending"
+
+
+@pytest.mark.asyncio
 async def test_durable_import_worker_applies_once_with_stable_journal(environment, monkeypatch):
     _, engine, tenant, _, _, _, _, _, dossier = environment
     intent = await _queue_durable_import(environment, monkeypatch)

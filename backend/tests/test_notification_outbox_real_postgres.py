@@ -38,6 +38,7 @@ from app.services.dossier.import_intent import (
     ImportStorageVerificationError,
     confirm_import_uploaded,
     register_import_intent,
+    resume_durable_upload,
     upload_durable_import,
 )
 from app.services.dossier.import_leases import (
@@ -105,6 +106,48 @@ async def _queue_durable_import(
 
 
 @pytest.mark.asyncio
+async def test_resume_interrupted_upload_requires_original_actor_and_exact_bytes(
+    environment, monkeypatch
+):
+    _, _, tenant, _, actor, other_actor, _, _, _ = environment
+    payload = b"numero,statut\nfixture,valide\n"
+    intent = await register_import_intent(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        extension=".csv",
+        file_sha256=hashlib.sha256(payload).hexdigest(),
+        file_size=len(payload),
+        sync_config_id=None,
+    )
+    upload = AsyncMock()
+    monkeypatch.setattr(
+        "app.services.dossier.import_intent.get_minio", lambda: MagicMock(put_object=upload)
+    )
+    monkeypatch.setattr(
+        "app.services.dossier.import_intent._read_stored_import", AsyncMock(return_value=payload)
+    )
+    with pytest.raises(ImportIntentConflictError):
+        await resume_durable_upload(
+            tenant, actor_id=other_actor, event_id=intent.id, extension=".csv", contents=payload
+        )
+    with pytest.raises(ImportIntentConflictError):
+        await resume_durable_upload(
+            tenant, actor_id=actor, event_id=intent.id, extension=".csv", contents=b"other"
+        )
+    upload.assert_not_awaited()
+    resumed = await resume_durable_upload(
+        tenant, actor_id=actor, event_id=intent.id, extension=".csv", contents=payload
+    )
+    assert resumed.id == intent.id and resumed.state == "queued"
+    repeated = await resume_durable_upload(
+        tenant, actor_id=actor, event_id=intent.id, extension=".csv", contents=payload
+    )
+    assert repeated.id == intent.id and repeated.state == "queued"
+    upload.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_durable_import_api_replay_and_tenant_isolation(environment, monkeypatch):
     sessions, _, tenant, _, actor, _, _, _, _ = environment
     settings = get_settings().model_copy(
@@ -156,6 +199,18 @@ async def test_durable_import_api_replay_and_tenant_isolation(environment, monke
     other = TenantContext(
         id=uuid.uuid4(), slug="otherfixture", name="Other", status="active", whatsapp_config=None
     )
+    history = await list_import_reviews(
+        page=1, page_size=10, scope="all", tenant=tenant, admin=admin
+    )
+    other_history = await list_import_reviews(
+        page=1, page_size=10, scope="all", tenant=other, admin=admin
+    )
+    review_only = await list_import_reviews(
+        page=1, page_size=10, scope="review", tenant=tenant, admin=admin
+    )
+    assert history["total"] == 1 and history["items"][0]["state"] == "queued"
+    assert other_history["total"] == 0 and review_only["total"] == 0
+    assert "object_key" not in history["items"][0] and "file_sha256" not in history["items"][0]
     with pytest.raises(HTTPException) as exc:
         await get_import_request(uuid.UUID(first["id"]), other, admin)
     assert exc.value.status_code == 404

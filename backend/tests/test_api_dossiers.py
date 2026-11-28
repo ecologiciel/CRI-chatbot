@@ -327,6 +327,45 @@ class TestDossierStats:
 
 class TestImportDossiers:
     @pytest.mark.asyncio
+    async def test_resume_upload_requires_admin(self):
+        _setup_overrides(role=AdminRole.supervisor.value)
+        try:
+            with patch("app.core.middleware.TenantResolver") as resolver:
+                resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.post(
+                        f"/api/v1/dossiers/import-requests/{uuid.uuid4()}/resume",
+                        files={"file": ("test.csv", b"a,b\n1,2")},
+                        headers=_headers(),
+                    )
+                    assert response.status_code == 403
+        finally:
+            _clear_overrides()
+
+    @pytest.mark.asyncio
+    async def test_import_history_requires_admin_and_valid_scope(self):
+        _setup_overrides(role=AdminRole.supervisor.value)
+        try:
+            with patch("app.core.middleware.TenantResolver") as resolver:
+                resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.get(
+                        "/api/v1/dossiers/import-requests?scope=all", headers=_headers()
+                    )
+                    assert response.status_code == 403
+                    _setup_overrides()
+                    response = await client.get(
+                        "/api/v1/dossiers/import-requests?scope=unexpected", headers=_headers()
+                    )
+                    assert response.status_code == 422
+        finally:
+            _clear_overrides()
+
+    @pytest.mark.asyncio
     async def test_import_review_requires_admin_and_valid_decision(self):
         _setup_overrides(role=AdminRole.supervisor.value)
         try:

@@ -286,3 +286,34 @@ async def upload_durable_import(
             "Transfert non confirmé ; réessayez avec la même référence"
         ) from exc
     return await confirm_import_uploaded(tenant, actor_id=actor_id, event_id=intent.id)
+
+
+async def resume_durable_upload(
+    tenant: TenantContext,
+    *,
+    actor_id: uuid.UUID,
+    event_id: uuid.UUID,
+    extension: str,
+    contents: bytes,
+) -> RegisteredImport:
+    """Recover the original actor's interrupted upload without disclosing its key."""
+    async with get_session_factory()() as session:
+        event = await session.scalar(
+            select(DossierImportRequest).where(
+                DossierImportRequest.id == event_id,
+                DossierImportRequest.tenant_id == tenant.id,
+                DossierImportRequest.actor_id == actor_id,
+            )
+        )
+        if event is None or event.extension != extension:
+            raise ImportIntentConflictError("Demande ou fichier incompatible")
+        request_key, sync_config_id = event.request_key, event.sync_config_id
+    # Registration revalidates the active actor, tenant and complete file digest.
+    return await upload_durable_import(
+        tenant,
+        actor_id=actor_id,
+        request_key=request_key,
+        extension=extension,
+        contents=contents,
+        sync_config_id=sync_config_id,
+    )

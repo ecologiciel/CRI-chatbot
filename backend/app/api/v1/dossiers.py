@@ -51,6 +51,7 @@ from app.schemas.sync import (
 from app.services.dossier.import_intent import (
     ImportIntentConflictError,
     ImportStorageVerificationError,
+    resume_durable_upload,
     upload_durable_import,
 )
 from app.services.dossier.import_review import ImportReviewConflictError, review_import
@@ -288,19 +289,52 @@ class ImportReviewDecision(BaseModel):
     action: Literal["verify_completed", "close_unconfirmed"]
 
 
+@router.post("/import-requests/{request_id}/resume", status_code=202)
+async def resume_import_request(
+    request_id: uuid.UUID,
+    file: UploadFile,
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
+) -> dict:
+    """Resume with the same bytes and original administrator after a lost session."""
+    _require_durable_import()
+    filename = validate_upload_filename(file.filename)
+    ext = PurePosixPath(filename).suffix.lower()
+    contents = await file.read(MAX_IMPORT_SIZE + 1)
+    if ext not in ALLOWED_EXTENSIONS or not contents or len(contents) > MAX_IMPORT_SIZE:
+        raise HTTPException(
+            status_code=422, detail="Fichier vide, trop volumineux ou non pris en charge"
+        )
+    try:
+        result = await resume_durable_upload(
+            tenant,
+            actor_id=uuid.UUID(admin.sub),
+            event_id=request_id,
+            extension=ext,
+            contents=contents,
+        )
+    except ImportIntentConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ImportStorageVerificationError as exc:
+        raise HTTPException(
+            status_code=503, detail="Transfert non confirmé ; réessayez avec le même fichier"
+        ) from exc
+    return {"id": str(result.id), "state": result.state}
+
+
 @router.get("/import-requests")
 async def list_import_reviews(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    scope: Literal["review", "all"] = "review",
     tenant: TenantContext = Depends(get_current_tenant),
     admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
 ) -> dict:
-    """List only this institution's requests requiring a human decision."""
+    """List this institution's review queue or its complete import history."""
     async with get_session_factory()() as session:
-        predicate = (
-            DossierImportRequest.tenant_id == tenant.id,
-            DossierImportRequest.state == "review",
-        )
+        predicate = [DossierImportRequest.tenant_id == tenant.id]
+        if scope == "review":
+            predicate.append(DossierImportRequest.state == "review")
         total = await session.scalar(
             select(func.count()).select_from(DossierImportRequest).where(*predicate)
         )

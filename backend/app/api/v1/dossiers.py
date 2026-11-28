@@ -13,9 +13,11 @@ import io
 import uuid
 from datetime import UTC, date, datetime
 from pathlib import PurePosixPath
+from typing import Literal
 
 import structlog
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, UploadFile
+from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
@@ -51,6 +53,7 @@ from app.services.dossier.import_intent import (
     ImportStorageVerificationError,
     upload_durable_import,
 )
+from app.services.dossier.import_review import ImportReviewConflictError, review_import
 from app.services.dossier.service import get_dossier_service
 
 logger = structlog.get_logger()
@@ -279,6 +282,67 @@ async def get_import_request(
             "created_at": request.created_at,
             "updated_at": request.updated_at,
         }
+
+
+class ImportReviewDecision(BaseModel):
+    action: Literal["verify_completed", "close_unconfirmed"]
+
+
+@router.get("/import-requests")
+async def list_import_reviews(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
+) -> dict:
+    """List only this institution's requests requiring a human decision."""
+    async with get_session_factory()() as session:
+        predicate = (
+            DossierImportRequest.tenant_id == tenant.id,
+            DossierImportRequest.state == "review",
+        )
+        total = await session.scalar(
+            select(func.count()).select_from(DossierImportRequest).where(*predicate)
+        )
+        rows = (
+            await session.scalars(
+                select(DossierImportRequest)
+                .where(*predicate)
+                .order_by(DossierImportRequest.updated_at.desc(), DossierImportRequest.id)
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        ).all()
+        return {
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "items": [
+                {
+                    "id": str(row.id),
+                    "state": row.state,
+                    "outcome_code": row.outcome_code,
+                    "sync_log_id": str(row.sync_log_id) if row.sync_log_id else None,
+                    "created_at": row.created_at,
+                    "updated_at": row.updated_at,
+                }
+                for row in rows
+            ],
+        }
+
+
+@router.post("/import-requests/{request_id}/review")
+async def review_import_request(
+    request_id: uuid.UUID,
+    decision: ImportReviewDecision,
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
+) -> dict:
+    try:
+        state = await review_import(tenant, request_id, uuid.UUID(admin.sub), decision.action)
+    except ImportReviewConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"id": str(request_id), "state": state}
 
 
 # ---------------------------------------------------------------------------

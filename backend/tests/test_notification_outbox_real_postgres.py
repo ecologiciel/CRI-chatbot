@@ -15,7 +15,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.api.v1.dossiers import create_import_request, get_import_request
+from app.api.v1.dossiers import create_import_request, get_import_request, list_import_reviews
 from app.api.v1.notifications import (
     DurableNotificationRequest,
     NotificationReviewRequest,
@@ -47,6 +47,7 @@ from app.services.dossier.import_leases import (
     quarantine_expired_imports,
     reserve_import_execution,
 )
+from app.services.dossier.import_review import ImportReviewConflictError, review_import
 from app.services.dossier.import_service import DossierImportRow, DossierImportService
 from app.services.notification.delivery import deliver_notification
 from app.services.notification.leases import (
@@ -201,6 +202,122 @@ async def test_durable_import_worker_applies_once_with_stable_journal(environmen
                 {"id": row.sync_log_id},
             )
             == "completed"
+        )
+
+
+@pytest.mark.asyncio
+async def test_review_verifies_committed_journal_without_replaying(environment, monkeypatch):
+    sessions, engine, tenant, _, actor, _, _, _, dossier = environment
+    intent = await _queue_durable_import(environment, monkeypatch)
+    monkeypatch.setattr("app.services.dossier.import_review.get_session_factory", lambda: sessions)
+    monkeypatch.setattr(
+        "app.services.dossier.import_leases.finalize_import_from_journal",
+        AsyncMock(side_effect=RuntimeError("simulated interruption")),
+    )
+    assert await process_one_durable_import({}) == "review"
+    decisions = await asyncio.gather(
+        *(review_import(tenant, intent.id, actor, "verify_completed") for _ in range(2)),
+        return_exceptions=True,
+    )
+    assert sum(decision == "completed" for decision in decisions) == 1
+    assert sum(isinstance(decision, ImportReviewConflictError) for decision in decisions) == 1
+    with pytest.raises(ImportReviewConflictError):
+        await review_import(tenant, intent.id, actor, "verify_completed")
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text(f"SELECT statut FROM {tenant.db_schema}.dossiers WHERE id=:id"),
+                {"id": dossier},
+            )
+            == "valide"
+        )
+        assert (
+            await conn.scalar(
+                text("SELECT count(*) FROM public.notification_transitions WHERE tenant_id=:id"),
+                {"id": tenant.id},
+            )
+            == 1
+        )
+        assert (
+            await conn.scalar(
+                text(
+                    "SELECT count(*) FROM public.audit_logs WHERE action='import_reviewed' AND resource_id=:id"
+                ),
+                {"id": str(intent.id)},
+            )
+            == 1
+        )
+
+
+@pytest.mark.asyncio
+async def test_review_without_journal_is_not_success_and_audit_is_atomic(environment, monkeypatch):
+    sessions, engine, tenant, _, actor, other_actor, _, _, _ = environment
+    intent = await _queue_durable_import(environment, monkeypatch)
+    monkeypatch.setattr("app.services.dossier.import_review.get_session_factory", lambda: sessions)
+    monkeypatch.setattr("app.api.v1.dossiers.get_session_factory", lambda: sessions)
+    async with sessions.begin() as session:
+        await claim_next_import(session)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE public.dossier_import_requests SET lease_until=clock_timestamp()-interval '1 second' WHERE id=:id"
+            ),
+            {"id": intent.id},
+        )
+    async with sessions.begin() as session:
+        await quarantine_expired_imports(session)
+    admin = AdminTokenPayload(
+        sub=str(actor),
+        role="admin_tenant",
+        tenant_id=str(tenant.id),
+        exp=9999999999,
+        iat=0,
+        jti="test",
+        type="access",
+    )
+    other_tenant = TenantContext(
+        id=uuid.uuid4(), slug="otherfixture", name="Other", status="active", whatsapp_config=None
+    )
+    own = await list_import_reviews(page=1, page_size=20, tenant=tenant, admin=admin)
+    other = await list_import_reviews(page=1, page_size=20, tenant=other_tenant, admin=admin)
+    assert own["total"] == 1 and own["items"][0]["id"] == str(intent.id)
+    assert other["total"] == 0 and other["items"] == []
+    with pytest.raises(ImportReviewConflictError):
+        await review_import(tenant, intent.id, actor, "verify_completed")
+    with pytest.raises(ImportReviewConflictError):
+        await review_import(tenant, intent.id, other_actor, "close_unconfirmed")
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "ALTER TABLE public.audit_logs ADD CONSTRAINT test_import_review_audit CHECK (action <> 'import_reviewed')"
+                )
+            )
+        with pytest.raises(IntegrityError):
+            await review_import(tenant, intent.id, actor, "close_unconfirmed")
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "ALTER TABLE public.audit_logs DROP CONSTRAINT IF EXISTS test_import_review_audit"
+                )
+            )
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT state FROM public.dossier_import_requests WHERE id=:id"),
+                {"id": intent.id},
+            )
+            == "review"
+        )
+    assert await review_import(tenant, intent.id, actor, "close_unconfirmed") == "canceled"
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT outcome_code FROM public.dossier_import_requests WHERE id=:id"),
+                {"id": intent.id},
+            )
+            == "closed_unconfirmed"
         )
 
 

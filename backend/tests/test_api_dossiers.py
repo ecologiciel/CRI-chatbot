@@ -327,6 +327,26 @@ class TestDossierStats:
 
 class TestImportDossiers:
     @pytest.mark.asyncio
+    async def test_import_review_requires_admin_and_valid_decision(self):
+        _setup_overrides(role=AdminRole.supervisor.value)
+        try:
+            with patch("app.core.middleware.TenantResolver") as resolver:
+                resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    path = f"/api/v1/dossiers/import-requests/{uuid.uuid4()}/review"
+                    response = await client.post(
+                        path, json={"action": "close_unconfirmed"}, headers=_headers()
+                    )
+                    assert response.status_code == 403
+                    _setup_overrides()
+                    response = await client.post(path, json={"action": "retry"}, headers=_headers())
+                    assert response.status_code == 422
+        finally:
+            _clear_overrides()
+
+    @pytest.mark.asyncio
     async def test_import_capabilities_describe_configuration_not_worker_health(self):
         _setup_overrides()
         try:

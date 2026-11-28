@@ -95,6 +95,13 @@ done
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 mkdir -p "$fixture/scripts/backup"
 cp "$script_dir/hostinger-cold-backup.sh" "$fixture/scripts/backup/hostinger-cold-backup.sh"
+mkdir "$fixture/.dossier-cutover"
+printf '%s\n' committing > "$fixture/.dossier-cutover/state"
+if DEPLOY_DIR="$fixture" BACKUP_DIR="$fixture/backups" COMPOSE_PROJECT_NAME="$project" BACKUP_RECIPIENT_FILE="$fixture/recipient.asc" bash "$script_dir/hostinger-cold-backup.sh"; then
+    echo 'Backup ignored unfinished dossier cutover' >&2; exit 1
+fi
+[[ $("${compose[@]}" ps --status running --services | wc -l) -eq 4 ]]
+rm -rf -- "$fixture/.dossier-cutover"
 DEPLOY_DIR="$fixture" BACKUP_DIR="$fixture/backups" COMPOSE_PROJECT_NAME="$project" BACKUP_RECIPIENT_FILE="$fixture/recipient.asc" bash "$script_dir/hostinger-cold-backup.sh"
 archive=$(find "$fixture/backups" -maxdepth 1 -name '*.tar.gz.gpg' -type f -print)
 [[ -n "$archive" && $(printf '%s\n' "$archive" | wc -l) -eq 1 ]]

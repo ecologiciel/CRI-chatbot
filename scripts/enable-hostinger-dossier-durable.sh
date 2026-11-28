@@ -121,12 +121,13 @@ assert asyncio.run(check())'
 if [[ "$MODE" == --recover ]]; then
   [[ -d "$journal" && ! -L "$journal/state" && ! -L "$journal/metadata" && -f "$journal/state" && -f "$journal/metadata" ]] || exit 1
   mapfile -t metadata < "$journal/metadata"
-  [[ ${#metadata[@]} == 7 ]] || exit 1
+  [[ ${#metadata[@]} == 8 && "${metadata[7]}" == "$PROJECT" ]] || exit 1
   expected=${metadata[0]}; candidate=${metadata[1]}; old=${metadata[2]}
   api_tag=${metadata[3]}; import_tag=${metadata[4]}; outbox_tag=${metadata[5]}; data_network=${metadata[6]}
   [[ "$data_network" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || exit 1
   [[ "$(git rev-parse HEAD)" == "$expected" && -z "$(git status --porcelain --untracked-files=no)" && "$candidate" =~ ^sha256:[a-f0-9]{64}$ && "$old" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
   for tag in "$api_tag" "$import_tag" "$outbox_tag"; do [[ "$tag" =~ ^[a-z0-9][a-z0-9._/:\-]*$ ]] || exit 1; done
+  [[ "$api_tag" != "$import_tag" && "$api_tag" != "$outbox_tag" && "$import_tag" != "$outbox_tag" ]] || exit 1
   state=$(cat "$journal/state")
   case "$state" in
     prepared|stopping|fenced)
@@ -174,7 +175,7 @@ rollback_tag="chatbot-demo-api:dossier-cutover-$(date -u +%Y%m%d%H%M%S)-$$"
 if docker image inspect "$rollback_tag" >/dev/null 2>&1; then echo 'Rollback tag already exists' >&2; exit 1; fi
 docker tag "$old" "$rollback_tag"
 printf '%s\n' "$rollback_tag" > "$journal/rollback-tag"; sync -f "$journal/rollback-tag"
-printf '%s\n' "$EXPECTED_HEAD" "$candidate" "$old" "$api_tag" "$import_tag" "$outbox_tag" "$data_network" > "$journal/metadata"; chmod 600 "$journal/metadata"; sync -f "$journal/metadata"; sync -f "$journal"
+printf '%s\n' "$EXPECTED_HEAD" "$candidate" "$old" "$api_tag" "$import_tag" "$outbox_tag" "$data_network" "$PROJECT" > "$journal/metadata"; chmod 600 "$journal/metadata"; sync -f "$journal/metadata"; sync -f "$journal"
 write_state prepared
 trap 'echo "Cutover interrupted; run --recover using the persisted journal: $journal" >&2' ERR
 trap 'exit 130' INT

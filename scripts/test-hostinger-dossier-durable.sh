@@ -152,6 +152,8 @@ for i in $(seq 1 120); do
 done
 [[ "$locks_released" == 1 ]] || { echo 'Interrupted child did not release locks' >&2; exit 1; }
 [[ "$(cat .dossier-cutover/state)" == committing ]]
+if COMPOSE_PROJECT_NAME="${project}wrong" bash "$root/enable-hostinger-dossier-durable.sh" --recover > "$fixture/recover-project.log" 2>&1; then echo 'Expected project mismatch refusal' >&2; exit 1; fi
+[[ "$(cat .dossier-cutover/state)" == committing ]]
 cp -p .env.demo "$fixture/env.interrupted"
 touch fixture-backup-expired
 printf '\nFIXTURE_EXTERNAL_CHANGE=1\n' >> .env.demo

@@ -93,6 +93,6 @@ YAML
 if [[ "${TEST_IMPORT_BROAD:-0}" == 1 ]]; then
   "${compose[@]}" run --rm --no-deps --entrypoint python app -m pytest -q -p no:cacheprovider tests/test_notification_outbox_real_postgres.py
 else
-  "${compose[@]}" run --rm --no-deps --entrypoint python app -m pytest -q -p no:cacheprovider tests/test_notification_outbox_real_postgres.py::test_http_real_s3_and_database_import_path tests/test_notification_outbox_real_postgres.py::test_stale_upload_quarantine_and_retry_refresh
+  "${compose[@]}" run --rm --no-deps --entrypoint python app -m pytest -q -p no:cacheprovider tests/test_notification_outbox_real_postgres.py::test_http_real_s3_and_database_import_path tests/test_notification_outbox_real_postgres.py::test_stale_upload_quarantine_and_retry_refresh tests/test_notification_outbox_real_postgres.py::test_durable_cutover_rejects_active_schedules
 fi
 echo 'ISOLATED_IMAGE_IMPORT_OK'

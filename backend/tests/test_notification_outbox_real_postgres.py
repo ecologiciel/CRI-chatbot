@@ -1222,6 +1222,52 @@ async def test_upload_retry_after_ambiguous_storage_response_reuses_same_object(
 
 
 @pytest.mark.asyncio
+async def test_durable_cutover_rejects_active_schedules(environment, monkeypatch):
+    from app.api.v1.dossiers import create_sync_config, update_sync_config
+    from app.schemas.sync import SyncConfigCreate, SyncConfigUpdate
+    from app.workers.import_dossier import assert_no_active_legacy_schedules
+
+    _, engine, tenant, _, actor, _, _, _, _ = environment
+    settings = get_settings().model_copy(update={"dossier_durable_import_enabled": True})
+    monkeypatch.setattr("app.api.v1.dossiers.get_settings", lambda: settings)
+    admin = AdminTokenPayload(
+        sub=str(actor),
+        role="admin_tenant",
+        tenant_id=str(tenant.id),
+        exp=9999999999,
+        iat=0,
+        jti="test",
+        type="access",
+    )
+    await assert_no_active_legacy_schedules()
+    with pytest.raises(HTTPException) as exc:
+        await create_sync_config(
+            SyncConfigCreate(column_mapping={}, schedule_cron="0 6 * * *"), tenant, admin
+        )
+    assert exc.value.status_code == 409
+    config_id = uuid.uuid4()
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                f"INSERT INTO {tenant.db_schema}.sync_configs (id,column_mapping,is_active,schedule_cron) VALUES (:id,'{{}}'::jsonb,true,'0 6 * * *')"
+            ),
+            {"id": config_id},
+        )
+    with pytest.raises(RuntimeError, match="scheduled dossier import"):
+        await assert_no_active_legacy_schedules()
+    with pytest.raises(HTTPException) as exc:
+        await update_sync_config(
+            config_id, SyncConfigUpdate(watched_folder="imports/pending/"), tenant, admin
+        )
+    assert exc.value.status_code == 409
+    await update_sync_config(config_id, SyncConfigUpdate(is_active=False), tenant, admin)
+    await assert_no_active_legacy_schedules()
+    with pytest.raises(HTTPException) as exc:
+        await update_sync_config(config_id, SyncConfigUpdate(is_active=True), tenant, admin)
+    assert exc.value.status_code == 409
+
+
+@pytest.mark.asyncio
 async def test_stale_upload_quarantine_and_retry_refresh(environment):
     from app.services.dossier.import_leases import quarantine_stale_uploads
 

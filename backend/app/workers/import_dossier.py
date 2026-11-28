@@ -64,6 +64,35 @@ async def assert_durable_queue_ready(redis) -> None:
         raise RuntimeError("Dossier import queue requires reconciliation before cutover")
 
 
+async def assert_no_active_legacy_schedules() -> None:
+    """Do not silently stop configured scheduled imports at durable cutover."""
+    from app.core.database import get_session_factory
+    from app.core.tenant import TenantContext
+    from app.models.sync import SyncConfig
+    from app.models.tenant import Tenant
+
+    async with get_session_factory()() as session:
+        rows = (
+            await session.execute(
+                select(Tenant.id, Tenant.slug, Tenant.name).where(
+                    Tenant.status == TenantStatus.active
+                )
+            )
+        ).all()
+    for tenant_id, slug, name in rows:
+        tenant = TenantContext(tenant_id, slug, name, "active", None)
+        async with tenant.db_session() as session:
+            scheduled = await session.scalar(
+                select(SyncConfig.id)
+                .where(SyncConfig.is_active.is_(True), SyncConfig.schedule_cron.is_not(None))
+                .limit(1)
+            )
+            if scheduled is not None:
+                raise RuntimeError(
+                    "Active scheduled dossier import requires migration before cutover"
+                )
+
+
 # ---------------------------------------------------------------------------
 # Lifecycle hooks (called by ARQ)
 # ---------------------------------------------------------------------------
@@ -84,6 +113,7 @@ async def startup(ctx: dict) -> None:
         if not settings.notification_outbox_enabled:
             raise RuntimeError("Durable dossier imports require durable notifications")
         await assert_durable_queue_ready(ctx["redis"])
+        await assert_no_active_legacy_schedules()
     setup_logging()
     get_engine()
     await verify_kms_on_startup()

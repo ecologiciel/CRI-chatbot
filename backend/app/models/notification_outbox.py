@@ -46,6 +46,11 @@ class NotificationOutboxEvent(UUIDMixin, Base):
             name="ck_notif_outbox_state",
         ),
         CheckConstraint(
+            "(origin = 'manual' AND actor_id IS NOT NULL AND source_transition_id IS NULL) OR "
+            "(origin = 'transition' AND actor_id IS NULL AND source_transition_id IS NOT NULL)",
+            name="ck_notif_outbox_origin",
+        ),
+        CheckConstraint(
             "attempts IN (0,1) AND (state <> 'pending' OR attempts = 0) AND "
             "(state NOT IN ('processing','accepted','uncertain','follow_up','resolved') OR attempts = 1)",
             name="ck_notif_outbox_attempts",
@@ -73,6 +78,7 @@ class NotificationOutboxEvent(UUIDMixin, Base):
         ),
         Index("uq_notif_outbox_request", "tenant_id", "request_key", unique=True),
         Index("uq_notif_outbox_sequence", "sequence", unique=True),
+        Index("uq_notif_outbox_transition", "source_transition_id", unique=True),
         Index("ix_notif_outbox_queue", "state", "created_at"),
         Index("ix_notif_outbox_dossier", "tenant_id", "dossier_id", "sequence"),
         {"schema": "public"},
@@ -82,7 +88,11 @@ class NotificationOutboxEvent(UUIDMixin, Base):
         UUID(as_uuid=True), ForeignKey("public.tenants.id", ondelete="RESTRICT"), nullable=False
     )
     request_key: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    actor_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    origin: Mapped[str] = mapped_column(String(16), nullable=False, server_default="manual")
+    source_transition_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("public.notification_transitions.id", ondelete="RESTRICT")
+    )
     dossier_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     status_transition_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     contact_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)

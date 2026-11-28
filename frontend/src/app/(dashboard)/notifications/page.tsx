@@ -10,6 +10,7 @@ import { SendNotificationDialog } from "./components/send-notification-dialog";
 import { TemplateConfig } from "./components/template-config";
 import { WhatsAppReview } from "./components/whatsapp-review";
 import { NotificationRequests } from "./components/notification-requests";
+import { TransitionReview } from "./components/transition-review";
 import { useAuth } from "@/hooks/use-auth";
 
 export default function NotificationsPage() {
@@ -57,7 +58,7 @@ export default function NotificationsPage() {
         <TabsContent value="templates" className="mt-4">
           <TemplateConfig />
         </TabsContent>
-        {canReviewRequests && <TabsContent value="requests" className="mt-4"><NotificationRequests /></TabsContent>}
+        {canReviewRequests && <TabsContent value="requests" className="mt-4 space-y-4"><TransitionReview /><NotificationRequests /></TabsContent>}
         {canReview && <TabsContent value="whatsapp-review" className="mt-4"><WhatsAppReview /></TabsContent>}
       </Tabs>
 

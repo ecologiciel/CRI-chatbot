@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
@@ -15,9 +16,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.api.v1.notifications import (
     DurableNotificationRequest,
     NotificationReviewRequest,
+    TransitionReviewRequest,
     create_notification_request,
     list_notification_requests,
+    list_notification_transitions,
     review_notification_request,
+    review_notification_transition,
 )
 from app.core.config import get_settings
 from app.core.exceptions import TenantRetentionConflictError
@@ -41,12 +45,411 @@ from app.services.notification.outbox import (
 )
 from app.services.notification.review import review_notification
 from app.services.notification.service import NotificationEventType
+from app.services.notification.transition_processor import process_next_transition
 from app.services.tenant.provisioning import TenantProvisioningService
 from app.services.whatsapp.conversation_lock import lock_for_acceptance
-from app.workers.notification_outbox import process_one_notification
+from app.workers.notification_outbox import (
+    convert_one_transition,
+    drain_notifications,
+    process_one_notification,
+)
 
 URL = os.getenv("TEST_NOTIFICATION_OUTBOX_DB_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="requires disposable migrated PostgreSQL")
+
+
+async def _import_transition(environment, monkeypatch):
+    _, engine, tenant, _, _, _, _, _, _ = environment
+    sync_id = uuid.uuid4()
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(f"INSERT INTO {tenant.db_schema}.sync_logs (id,source_type) VALUES (:id,'csv')"),
+            {"id": sync_id},
+        )
+    settings = get_settings().model_copy(update={"notification_outbox_enabled": True})
+    monkeypatch.setattr("app.services.dossier.import_service.get_settings", lambda: settings)
+    await DossierImportService().import_dossiers(
+        [DossierImportRow(row_number=1, numero="fixture", statut="valide")], sync_id, tenant
+    )
+
+
+@pytest.mark.asyncio
+async def test_transition_review_rejects_wrong_institution(environment, monkeypatch):
+    sessions, engine, tenant, cipher, _, supervisor, contact, _, _ = environment
+    await _import_transition(environment, monkeypatch)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(f"UPDATE {tenant.db_schema}.contacts SET opt_in_status='pending' WHERE id=:id"),
+            {"id": contact},
+        )
+    async with sessions.begin() as session:
+        assert await process_next_transition(session, cipher=cipher) == "review"
+    async with engine.begin() as conn:
+        ident = await conn.scalar(
+            text("SELECT id FROM public.notification_transitions WHERE tenant_id=:id"),
+            {"id": tenant.id},
+        )
+        await conn.execute(
+            text("UPDATE public.admins SET tenant_id=NULL WHERE id=:id"), {"id": supervisor}
+        )
+    settings = get_settings().model_copy(update={"notification_outbox_enabled": True})
+    monkeypatch.setattr("app.api.v1.notifications.get_settings", lambda: settings)
+    reviewer = AdminTokenPayload(
+        sub=str(supervisor),
+        role="supervisor",
+        tenant_id=str(tenant.id),
+        exp=9999999999,
+        iat=0,
+        jti=str(uuid.uuid4()),
+        type="access",
+    )
+    with pytest.raises(HTTPException) as exc:
+        await review_notification_transition(
+            ident, TransitionReviewRequest(action="retry"), tenant, reviewer
+        )
+    assert exc.value.status_code == 409
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT state FROM public.notification_transitions WHERE id=:id"),
+                {"id": ident},
+            )
+            == "review"
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["retry", "dismiss"])
+async def test_transition_review_is_scoped_audited_and_transactional(
+    environment, monkeypatch, action
+):
+    sessions, engine, tenant, cipher, _, supervisor, contact, _, _ = environment
+    await _import_transition(environment, monkeypatch)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(f"UPDATE {tenant.db_schema}.contacts SET opt_in_status='pending' WHERE id=:id"),
+            {"id": contact},
+        )
+    async with sessions.begin() as session:
+        assert await process_next_transition(session, cipher=cipher) == "review"
+    settings = get_settings().model_copy(update={"notification_outbox_enabled": True})
+    monkeypatch.setattr("app.api.v1.notifications.get_settings", lambda: settings)
+    monkeypatch.setattr("app.api.v1.notifications.get_session_factory", lambda: sessions)
+    reviewer = AdminTokenPayload(
+        sub=str(supervisor),
+        role="supervisor",
+        tenant_id=str(tenant.id),
+        exp=9999999999,
+        iat=0,
+        jti=str(uuid.uuid4()),
+        type="access",
+    )
+    listing = await list_notification_transitions(tenant, reviewer, before=None)
+    assert len(listing["events"]) == 1 and listing["events"][0]["reason_code"] == "consent_missing"
+    ident = uuid.UUID(listing["events"][0]["id"])
+    constraint = "test_notif_trans_review_audit"
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    f"ALTER TABLE public.audit_logs ADD CONSTRAINT {constraint} CHECK (action <> 'notif_trans_review')"
+                )
+            )
+        with pytest.raises(IntegrityError):
+            await review_notification_transition(
+                ident, TransitionReviewRequest(action=action), tenant, reviewer
+            )
+        async with engine.begin() as conn:
+            assert (
+                await conn.scalar(
+                    text("SELECT state FROM public.notification_transitions WHERE id=:id"),
+                    {"id": ident},
+                )
+                == "review"
+            )
+            await conn.execute(text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT {constraint}"))
+        result = await review_notification_transition(
+            ident, TransitionReviewRequest(action=action), tenant, reviewer
+        )
+        assert result["state"] == ("pending" if action == "retry" else "skipped")
+        async with engine.connect() as conn:
+            assert (
+                await conn.scalar(
+                    text(
+                        "SELECT count(*) FROM public.audit_logs WHERE tenant_slug=:slug AND action='notif_trans_review'"
+                    ),
+                    {"slug": tenant.slug},
+                )
+                == 1
+            )
+            assert (
+                await conn.scalar(
+                    text(
+                        "SELECT count(*) FROM public.notification_outbox_events WHERE tenant_id=:id"
+                    ),
+                    {"id": tenant.id},
+                )
+                == 0
+            )
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT IF EXISTS {constraint}")
+            )
+
+
+@pytest.mark.asyncio
+async def test_repeated_transition_failure_backs_off_then_requires_review(environment, monkeypatch):
+    sessions, engine, tenant, cipher, _, _, _, _, _ = environment
+    await _import_transition(environment, monkeypatch)
+    settings = get_settings().model_copy(
+        update={"notification_outbox_enabled": True, "kms_master_key": "07" * 32}
+    )
+    monkeypatch.setattr("app.workers.notification_outbox.get_settings", lambda: settings)
+    monkeypatch.setattr("app.workers.notification_outbox.get_session_factory", lambda: sessions)
+    monkeypatch.setattr(
+        "app.services.notification.transition_processor.TenantResolver._build_context",
+        AsyncMock(side_effect=RuntimeError("private provider detail")),
+    )
+    for expected in (1, 2, 3):
+        assert await convert_one_transition() == "error"
+        async with engine.begin() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT state,failure_count,retry_after FROM public.notification_transitions WHERE tenant_id=:id"
+                    ),
+                    {"id": tenant.id},
+                )
+            ).one()
+            assert row.failure_count == expected
+            if expected < 3:
+                assert row.state == "pending" and row.retry_after is not None
+                async with sessions.begin() as session:
+                    assert await process_next_transition(session, cipher=cipher) == "empty"
+                await conn.execute(
+                    text(
+                        "UPDATE public.notification_transitions SET retry_after=clock_timestamp()-interval '1 second' WHERE tenant_id=:id"
+                    ),
+                    {"id": tenant.id},
+                )
+            else:
+                assert row.state == "review" and row.retry_after is None
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text(
+                    "SELECT count(*) FROM public.audit_logs WHERE tenant_slug=:slug AND action='notif_trans_error'"
+                ),
+                {"slug": tenant.slug},
+            )
+            == 3
+        )
+        assert (
+            await conn.scalar(
+                text("SELECT count(*) FROM public.notification_outbox_events WHERE tenant_id=:id"),
+                {"id": tenant.id},
+            )
+            == 0
+        )
+
+
+@pytest.mark.asyncio
+async def test_worker_converts_and_delivers_import_transition(environment, monkeypatch):
+    sessions, engine, tenant, _, _, _, _, _, _ = environment
+    await _import_transition(environment, monkeypatch)
+    sender = AsyncMock()
+    sender.send_template.return_value = "wamid.fixture"
+    settings = get_settings().model_copy(
+        update={"notification_outbox_enabled": True, "kms_master_key": "07" * 32}
+    )
+    monkeypatch.setattr("app.workers.notification_outbox.get_settings", lambda: settings)
+    monkeypatch.setattr("app.workers.notification_outbox.get_session_factory", lambda: sessions)
+    monkeypatch.setattr("app.workers.notification_outbox.WhatsAppSenderService", lambda: sender)
+    outcomes = await drain_notifications({})
+    assert outcomes.get("accepted") == 1
+    sender.send_template.assert_awaited_once()
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT state FROM public.notification_transitions WHERE tenant_id=:id"),
+                {"id": tenant.id},
+            )
+            == "completed"
+        )
+        assert (
+            await conn.scalar(
+                text("SELECT state FROM public.notification_outbox_events WHERE tenant_id=:id"),
+                {"id": tenant.id},
+            )
+            == "accepted"
+        )
+
+
+@pytest.mark.asyncio
+async def test_manual_request_prevents_automatic_duplicate(environment, monkeypatch):
+    sessions, engine, tenant, cipher, actor, _, contact, _, dossier = environment
+    await _import_transition(environment, monkeypatch)
+    await register_manual_notification(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type=NotificationEventType.decision_finale,
+        cipher=cipher,
+    )
+    async with sessions.begin() as session:
+        assert await process_next_transition(session, cipher=cipher) == "review"
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT count(*) FROM public.notification_outbox_events WHERE tenant_id=:id"),
+                {"id": tenant.id},
+            )
+            == 1
+        )
+
+
+@pytest.mark.asyncio
+async def test_changed_transition_link_blocks_automatic_delivery(environment, monkeypatch):
+    sessions, engine, tenant, cipher, _, _, _, _, _ = environment
+    await _import_transition(environment, monkeypatch)
+    async with sessions.begin() as session:
+        assert await process_next_transition(session, cipher=cipher) == "completed"
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE public.notification_outbox_events SET status_transition_id=:fake WHERE tenant_id=:id"
+            ),
+            {"id": tenant.id, "fake": uuid.uuid4()},
+        )
+    async with sessions.begin() as session:
+        claim = await claim_next_notification(session)
+    sender = AsyncMock()
+    assert await deliver_notification(claim, cipher=cipher, sender=sender) == "uncertain"
+    sender.send_template.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_transition_conversion_and_delivery_are_single_attempt(
+    environment, monkeypatch
+):
+    sessions, engine, tenant, cipher, _, _, _, _, _ = environment
+    await _import_transition(environment, monkeypatch)
+
+    async def convert():
+        async with sessions.begin() as session:
+            return await process_next_transition(session, cipher=cipher)
+
+    results = await asyncio.gather(*(convert() for _ in range(8)))
+    assert results.count("completed") == 1 and results.count("empty") == 7
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT origin,actor_id,source_transition_id,state FROM public.notification_outbox_events WHERE tenant_id=:id"
+                ),
+                {"id": tenant.id},
+            )
+        ).one()
+        assert (
+            row.origin == "transition"
+            and row.actor_id is None
+            and row.source_transition_id is not None
+            and row.state == "pending"
+        )
+    async with sessions.begin() as session:
+        claim = await claim_next_notification(session)
+    sender = AsyncMock()
+    sender.send_template.return_value = "wamid.fixture"
+    assert await deliver_notification(claim, cipher=cipher, sender=sender) == "accepted"
+    assert (
+        sender.send_template.await_args.kwargs["components"][0]["parameters"][2]["text"] == "Validé"
+    )
+    sender.send_template.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_transition_audit_failure_rolls_back_outbox(environment, monkeypatch):
+    sessions, engine, tenant, cipher, _, _, _, _, _ = environment
+    await _import_transition(environment, monkeypatch)
+    constraint = "test_transition_done_audit"
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    f"ALTER TABLE public.audit_logs ADD CONSTRAINT {constraint} CHECK (action <> 'notif_trans_result')"
+                )
+            )
+        with pytest.raises(IntegrityError):
+            async with sessions.begin() as session:
+                await process_next_transition(session, cipher=cipher)
+        async with engine.begin() as conn:
+            assert (
+                await conn.scalar(
+                    text("SELECT state FROM public.notification_transitions WHERE tenant_id=:id"),
+                    {"id": tenant.id},
+                )
+                == "pending"
+            )
+            assert (
+                await conn.scalar(
+                    text(
+                        "SELECT count(*) FROM public.notification_outbox_events WHERE tenant_id=:id"
+                    ),
+                    {"id": tenant.id},
+                )
+                == 0
+            )
+            await conn.execute(text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT {constraint}"))
+        async with sessions.begin() as session:
+            assert await process_next_transition(session, cipher=cipher) == "completed"
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT IF EXISTS {constraint}")
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change,expected",
+    [("optout", "skipped"), ("pending", "review"), ("status", "skipped"), ("channel", "review")],
+)
+async def test_transition_conversion_checks_current_data(
+    environment, monkeypatch, change, expected
+):
+    sessions, engine, tenant, cipher, _, _, contact, _, dossier = environment
+    await _import_transition(environment, monkeypatch)
+    changes = {
+        "optout": (
+            f"UPDATE {tenant.db_schema}.contacts SET opt_in_status='opted_out' WHERE id=:id",
+            contact,
+        ),
+        "pending": (
+            f"UPDATE {tenant.db_schema}.contacts SET opt_in_status='pending' WHERE id=:id",
+            contact,
+        ),
+        "status": (f"UPDATE {tenant.db_schema}.dossiers SET statut='rejete' WHERE id=:id", dossier),
+        "channel": (
+            "UPDATE public.tenants SET whatsapp_config='{}'::jsonb WHERE id=:id",
+            tenant.id,
+        ),
+    }
+    query, ident = changes[change]
+    async with engine.begin() as conn:
+        await conn.execute(text(query), {"id": ident})
+    async with sessions.begin() as session:
+        assert await process_next_transition(session, cipher=cipher) == expected
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT count(*) FROM public.notification_outbox_events WHERE tenant_id=:id"),
+                {"id": tenant.id},
+            )
+            == 0
+        )
 
 
 @pytest.mark.asyncio
@@ -861,6 +1264,9 @@ async def environment(monkeypatch):
     monkeypatch.setattr("app.services.notification.outbox.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.services.notification.delivery.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.services.notification.review.get_session_factory", lambda: sessions)
+    monkeypatch.setattr(
+        "app.services.notification.transition_review.get_session_factory", lambda: sessions
+    )
     monkeypatch.setattr("app.services.tenant.provisioning.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.core.database.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.core.tenant.get_session_factory", lambda: sessions)
@@ -1050,6 +1456,8 @@ async def test_recipient_status_consent_and_database_constraints(environment):
         "UPDATE public.notification_outbox_events SET expected_status='en_cours' WHERE tenant_id=:id",
         "UPDATE public.notification_outbox_events SET state='resolved',attempts=1 WHERE tenant_id=:id",
         "UPDATE public.notification_outbox_events SET state='accepted',attempts=0 WHERE tenant_id=:id",
+        "UPDATE public.notification_outbox_events SET actor_id=NULL WHERE tenant_id=:id",
+        "UPDATE public.notification_outbox_events SET origin='transition' WHERE tenant_id=:id",
     ):
         with pytest.raises(IntegrityError):
             async with engine.begin() as conn:

@@ -27,7 +27,9 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("request_key", sa.UUID(), nullable=False),
-        sa.Column("actor_id", sa.UUID(), nullable=False),
+        sa.Column("actor_id", sa.UUID()),
+        sa.Column("origin", sa.String(16), nullable=False, server_default="manual"),
+        sa.Column("source_transition_id", sa.UUID()),
         sa.Column("dossier_id", sa.UUID(), nullable=False),
         sa.Column("status_transition_id", sa.UUID()),
         sa.Column("contact_id", sa.UUID(), nullable=False),
@@ -73,6 +75,11 @@ def upgrade() -> None:
             name="ck_notif_outbox_state",
         ),
         sa.CheckConstraint(
+            "(origin = 'manual' AND actor_id IS NOT NULL AND source_transition_id IS NULL) OR "
+            "(origin = 'transition' AND actor_id IS NULL AND source_transition_id IS NOT NULL)",
+            name="ck_notif_outbox_origin",
+        ),
+        sa.CheckConstraint(
             "attempts IN (0,1) AND (state <> 'pending' OR attempts = 0) AND "
             "(state NOT IN ('processing','accepted','uncertain','follow_up','resolved') OR attempts = 1)",
             name="ck_notif_outbox_attempts",
@@ -103,6 +110,7 @@ def upgrade() -> None:
     for name, columns, unique in (
         ("uq_notif_outbox_request", ["tenant_id", "request_key"], True),
         ("uq_notif_outbox_sequence", ["sequence"], True),
+        ("uq_notif_outbox_transition", ["source_transition_id"], True),
         ("ix_notif_outbox_queue", ["state", "created_at"], False),
         ("ix_notif_outbox_dossier", ["tenant_id", "dossier_id", "sequence"], False),
     ):
@@ -123,6 +131,9 @@ def upgrade() -> None:
         sa.Column("old_status", sa.String(32), nullable=False),
         sa.Column("new_status", sa.String(32), nullable=False),
         sa.Column("state", sa.String(16), nullable=False, server_default="pending"),
+        sa.Column("failure_count", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("retry_after", sa.DateTime(timezone=True)),
+        sa.Column("reason_code", sa.String(64)),
         sa.Column(
             "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
         ),
@@ -130,6 +141,7 @@ def upgrade() -> None:
             "state IN ('pending','review','completed','skipped')", name="ck_notif_transition_state"
         ),
         sa.CheckConstraint("old_status <> new_status", name="ck_notif_transition_changed"),
+        sa.CheckConstraint("failure_count BETWEEN 0 AND 3", name="ck_notif_transition_failures"),
         schema="public",
     )
     op.create_index(
@@ -144,6 +156,16 @@ def upgrade() -> None:
         "notification_transitions",
         ["state", "created_at"],
         schema="public",
+    )
+    op.create_foreign_key(
+        "fk_notif_outbox_transition",
+        "notification_outbox_events",
+        "notification_transitions",
+        ["source_transition_id"],
+        ["id"],
+        source_schema="public",
+        referent_schema="public",
+        ondelete="RESTRICT",
     )
 
 

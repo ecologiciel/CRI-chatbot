@@ -15,7 +15,7 @@ from typing import Literal
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, model_validator
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, tuple_
 
 from app.core.config import get_settings
 from app.core.database import get_session_factory
@@ -28,6 +28,7 @@ from app.models.contact import Contact
 from app.models.dossier import Dossier
 from app.models.enums import AdminRole, OptInStatus
 from app.models.notification_outbox import NotificationOutboxEvent
+from app.models.notification_transition import NotificationTransition
 from app.models.tenant import Tenant
 from app.schemas.audit import AuditLogCreate
 from app.schemas.auth import AdminTokenPayload
@@ -54,6 +55,7 @@ from app.services.notification.service import (
     NotificationPriority,
     get_notification_service,
 )
+from app.services.notification.transition_review import review_transition
 from app.services.whatsapp.config_envelope import (
     is_sealed_or_malformed,
     load_channel_config,
@@ -86,9 +88,81 @@ class NotificationReviewRequest(BaseModel):
         return self
 
 
+class TransitionReviewRequest(BaseModel):
+    action: Literal["retry", "dismiss"]
+
+
 def _require_durable_notifications() -> None:
     if not get_settings().notification_outbox_enabled:
         raise HTTPException(status_code=503, detail="Notifications durables indisponibles")
+
+
+@router.get("/transitions")
+async def list_notification_transitions(
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(*_READ_ROLES)),
+    before: uuid.UUID | None = None,
+) -> dict:
+    """Return institution-scoped imported changes that need human review."""
+    _require_durable_notifications()
+    async with get_session_factory()() as session:
+        query = select(NotificationTransition).where(
+            NotificationTransition.tenant_id == tenant.id,
+            NotificationTransition.state == "review",
+        )
+        if before is not None:
+            cursor = (
+                await session.execute(
+                    select(NotificationTransition.created_at, NotificationTransition.id).where(
+                        NotificationTransition.id == before,
+                        NotificationTransition.tenant_id == tenant.id,
+                    )
+                )
+            ).one_or_none()
+            if cursor is None:
+                raise HTTPException(status_code=404, detail="Page indisponible")
+            query = query.where(
+                tuple_(NotificationTransition.created_at, NotificationTransition.id)
+                < tuple_(cursor.created_at, cursor.id)
+            )
+        events = (
+            (
+                await session.execute(
+                    query.order_by(
+                        NotificationTransition.created_at.desc(), NotificationTransition.id.desc()
+                    ).limit(51)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return {
+            "events": [
+                {
+                    "id": str(e.id),
+                    "dossier_id": str(e.dossier_id),
+                    "reason_code": e.reason_code,
+                    "created_at": e.created_at,
+                }
+                for e in events[:50]
+            ],
+            "next_before": str(events[49].id) if len(events) > 50 else None,
+        }
+
+
+@router.post("/transitions/{event_id}/review")
+async def review_notification_transition(
+    event_id: uuid.UUID,
+    body: TransitionReviewRequest,
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(*_READ_ROLES)),
+) -> dict[str, str]:
+    _require_durable_notifications()
+    try:
+        state = await review_transition(tenant, event_id, uuid.UUID(admin.sub), action=body.action)
+    except NotificationRequestConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"id": str(event_id), "state": state}
 
 
 @router.post("/requests", status_code=202)

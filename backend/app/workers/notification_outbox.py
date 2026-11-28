@@ -17,6 +17,10 @@ from app.services.notification.leases import (
     quarantine_expired_notifications,
     quarantine_notification,
 )
+from app.services.notification.transition_processor import (
+    process_next_transition,
+    record_transition_failure,
+)
 from app.services.whatsapp.sender import WhatsAppSenderService
 from app.workers.notification import _get_redis_settings
 from app.workers.notification import shutdown as infrastructure_shutdown
@@ -68,11 +72,48 @@ async def drain_notifications(ctx: dict) -> dict[str, int]:
     for index in range(10):
         if index and monotonic() - started >= 30:
             break
+        conversion = await convert_one_transition()
         outcome = await process_one_notification(ctx)
         outcomes[outcome] = outcomes.get(outcome, 0) + 1
-        if outcome in {"empty", "disabled"}:
+        if outcome == "disabled" or (
+            outcome == "empty" and conversion in {"empty", "disabled", "error"}
+        ):
             break
     return outcomes
+
+
+async def convert_one_transition() -> str:
+    settings = get_settings()
+    if not settings.notification_outbox_enabled:
+        return "disabled"
+    factory = get_session_factory()
+    session = None
+    try:
+        async with factory() as session:
+            outcome = await process_next_transition(
+                session, cipher=VersionedEnvelopeService(factory, settings.kms_master_key)
+            )
+            await session.commit()
+            return outcome
+    except Exception as exc:
+        logger.error("notification_transition_failed", error_type=type(exc).__name__)
+        event_id = (
+            session.sync_session.info.get("notification_transition_id")
+            if session is not None
+            else None
+        )
+        if event_id is not None:
+            try:
+                async with factory() as failure_session:
+                    await record_transition_failure(
+                        failure_session, event_id, error_type=type(exc).__name__
+                    )
+                    await failure_session.commit()
+            except Exception as mark_exc:
+                logger.error(
+                    "notification_transition_failure_unrecorded", error_type=type(mark_exc).__name__
+                )
+        return "error"
 
 
 async def recover_expired_notifications(ctx: dict) -> int:

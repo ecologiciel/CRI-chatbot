@@ -34,6 +34,12 @@ export const notificationsApi = {
   reviewRequest: (api: ApiClient, id: string, action: "follow_up" | "resolve", decision?: NotificationReviewDecision) =>
     api.post<{ id: string; state: NotificationRequestState }>(`/notifications/requests/${id}/review`, { action, decision: decision ?? null }),
 
+  listTransitions: (api: ApiClient, before?: string) =>
+    api.get<{ events: { id: string; dossier_id: string; reason_code: string | null; created_at: string }[]; next_before: string | null }>("/notifications/transitions", { before }),
+
+  reviewTransition: (api: ApiClient, id: string, action: "retry" | "dismiss") =>
+    api.post<{ id: string; state: string }>(`/notifications/transitions/${id}/review`, { action }),
+
   getTemplates: (api: ApiClient) =>
     api.get<NotificationTemplateRead[]>("/notifications/templates"),
 

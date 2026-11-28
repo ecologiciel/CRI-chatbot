@@ -168,6 +168,22 @@ def _headers() -> dict:
 
 class TestDurableNotificationRequestAccess:
     @pytest.mark.asyncio
+    async def test_viewer_cannot_list_transition_reviews(self):
+        _setup_overrides(role=AdminRole.viewer.value)
+        try:
+            with patch("app.core.middleware.TenantResolver") as resolver:
+                resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.get(
+                        "/api/v1/notifications/transitions", headers=_headers()
+                    )
+            assert response.status_code == 403
+        finally:
+            _clear_overrides()
+
+    @pytest.mark.asyncio
     async def test_legacy_direct_send_is_disabled_after_durable_cutover(self):
         _setup_overrides()
         try:

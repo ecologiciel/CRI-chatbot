@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -20,6 +20,7 @@ class NotificationTransition(UUIDMixin, Base):
             "state IN ('pending','review','completed','skipped')", name="ck_notif_transition_state"
         ),
         CheckConstraint("old_status <> new_status", name="ck_notif_transition_changed"),
+        CheckConstraint("failure_count BETWEEN 0 AND 3", name="ck_notif_transition_failures"),
         Index("uq_notif_transition_history", "tenant_id", "history_id", unique=True),
         Index("ix_notif_transition_queue", "state", "created_at"),
         {"schema": "public"},
@@ -34,6 +35,9 @@ class NotificationTransition(UUIDMixin, Base):
     old_status: Mapped[str] = mapped_column(String(32), nullable=False)
     new_status: Mapped[str] = mapped_column(String(32), nullable=False)
     state: Mapped[str] = mapped_column(String(16), nullable=False, server_default="pending")
+    failure_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    retry_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reason_code: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

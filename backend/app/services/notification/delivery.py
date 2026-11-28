@@ -19,6 +19,7 @@ from app.models.contact import Contact
 from app.models.dossier import Dossier
 from app.models.enums import AdminRole, DossierStatut, OptInStatus, TenantStatus
 from app.models.notification_outbox import NotificationOutboxEvent
+from app.models.notification_transition import NotificationTransition
 from app.models.tenant import Tenant
 from app.services.contact.phone_identity import phone_variants
 from app.services.crypto.versioned_envelope import VersionedEnvelopeService
@@ -109,11 +110,13 @@ async def deliver_notification(
                 .execution_options(populate_existing=True)
             )
         ).scalar_one()
-        actor = (
-            await session.execute(
-                select(Admin).where(Admin.id == event.actor_id).with_for_update(read=True)
-            )
-        ).scalar_one_or_none()
+        actor = None
+        if event.actor_id is not None:
+            actor = (
+                await session.execute(
+                    select(Admin).where(Admin.id == event.actor_id).with_for_update(read=True)
+                )
+            ).scalar_one_or_none()
         # STOP acceptance takes this same lock before changing consent. Never
         # wait while holding a contact lock: that would create a lock cycle.
         if not await try_lock_for_claim(session, claim.tenant_id, event.recipient_fingerprint):
@@ -154,12 +157,31 @@ async def deliver_notification(
             await session.commit()
             return "uncertain"
 
+        actor_allowed = (
+            event.origin == "manual"
+            and actor is not None
+            and actor.is_active
+            and actor.role in {AdminRole.super_admin, AdminRole.admin_tenant}
+            and (actor.role == AdminRole.super_admin or actor.tenant_id == claim.tenant_id)
+        )
+        if event.origin == "transition" and event.actor_id is None:
+            actor_allowed = bool(
+                await session.scalar(
+                    select(NotificationTransition.id)
+                    .where(
+                        NotificationTransition.id == event.source_transition_id,
+                        NotificationTransition.tenant_id == claim.tenant_id,
+                        NotificationTransition.dossier_id == event.dossier_id,
+                        NotificationTransition.history_id == event.status_transition_id,
+                        NotificationTransition.new_status == event.expected_status,
+                        NotificationTransition.state == "completed",
+                    )
+                    .with_for_update(read=True)
+                )
+            )
         if (
             tenant_row.status != TenantStatus.active
-            or actor is None
-            or not actor.is_active
-            or actor.role not in {AdminRole.super_admin, AdminRole.admin_tenant}
-            or (actor.role != AdminRole.super_admin and actor.tenant_id != claim.tenant_id)
+            or not actor_allowed
             or contact is None
             or dossier is None
             or dossier.contact_id != event.contact_id

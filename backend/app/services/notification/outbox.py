@@ -6,7 +6,7 @@ import re
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.core.database import get_session_factory, set_tenant_search_path
@@ -133,8 +133,23 @@ async def register_manual_notification(
             .where(
                 NotificationOutboxEvent.tenant_id == tenant.id,
                 NotificationOutboxEvent.dossier_id == dossier_id,
-                NotificationOutboxEvent.state.in_(
-                    ["pending", "processing", "uncertain", "follow_up"]
+                or_(
+                    NotificationOutboxEvent.state.in_(
+                        ["pending", "processing", "uncertain", "follow_up"]
+                    ),
+                    and_(
+                        NotificationOutboxEvent.event_type == event_type.value,
+                        NotificationOutboxEvent.expected_status == status,
+                        or_(
+                            NotificationOutboxEvent.state == "accepted",
+                            and_(
+                                NotificationOutboxEvent.state == "resolved",
+                                NotificationOutboxEvent.review_decision.in_(
+                                    ["confirmed_delivered", "unknown_no_retry"]
+                                ),
+                            ),
+                        ),
+                    ),
                 ),
             )
             .limit(1)

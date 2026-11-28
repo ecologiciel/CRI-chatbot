@@ -88,6 +88,9 @@ class Settings(BaseSettings):
     agent_reply_outbox_enabled: bool = Field(
         default=False, description="Enable durable human-agent replies"
     )
+    notification_outbox_enabled: bool = Field(
+        default=False, description="Enable staged durable dossier notifications"
+    )
     whatsapp_tenant_webhook_enabled: bool = Field(
         default=False, description="Enable institution-specific durable webhook endpoints"
     )

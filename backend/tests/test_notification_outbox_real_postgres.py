@@ -30,12 +30,166 @@ from app.services.notification.outbox import (
     NotificationRequestConflictError,
     register_manual_notification,
 )
+from app.services.notification.review import review_notification
 from app.services.notification.service import NotificationEventType
 from app.services.tenant.provisioning import TenantProvisioningService
 from app.services.whatsapp.conversation_lock import lock_for_acceptance
+from app.workers.notification_outbox import process_one_notification
 
 URL = os.getenv("TEST_NOTIFICATION_OUTBOX_DB_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="requires disposable migrated PostgreSQL")
+
+
+@pytest.mark.asyncio
+async def test_review_rejects_cross_institution_or_inactive_reviewer(environment):
+    sessions, engine, tenant, cipher, actor, supervisor, contact, _, dossier = environment
+    event = await register_manual_notification(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type=NotificationEventType.decision_finale,
+        cipher=cipher,
+    )
+    async with sessions.begin() as session:
+        claim = await claim_next_notification(session)
+        await quarantine_notification(session, claim)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE public.admins SET tenant_id=NULL WHERE id=:id"), {"id": supervisor}
+        )
+    with pytest.raises(NotificationRequestConflictError):
+        await review_notification(tenant, event.id, supervisor, action="follow_up")
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE public.admins SET tenant_id=:tenant, is_active=false WHERE id=:id"),
+            {"tenant": tenant.id, "id": supervisor},
+        )
+    with pytest.raises(NotificationRequestConflictError):
+        await review_notification(tenant, event.id, supervisor, action="follow_up")
+    assert await review_notification(tenant, event.id, actor, action="follow_up") == "follow_up"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_failure", [False, True])
+async def test_worker_claims_and_does_not_retry(environment, monkeypatch, provider_failure):
+    sessions, engine, tenant, cipher, actor, _, contact, _, dossier = environment
+    event = await register_manual_notification(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type=NotificationEventType.decision_finale,
+        cipher=cipher,
+    )
+    sender = AsyncMock()
+    if provider_failure:
+        sender.send_template.side_effect = TimeoutError("fixture only")
+    else:
+        sender.send_template.return_value = "wamid.fixture"
+    settings = get_settings().model_copy(
+        update={"notification_outbox_enabled": True, "kms_master_key": "07" * 32}
+    )
+    monkeypatch.setattr("app.workers.notification_outbox.get_session_factory", lambda: sessions)
+    monkeypatch.setattr("app.workers.notification_outbox.get_settings", lambda: settings)
+    monkeypatch.setattr("app.workers.notification_outbox.WhatsAppSenderService", lambda: sender)
+    expected = "uncertain" if provider_failure else "accepted"
+    assert await process_one_notification({}) == expected
+    assert await process_one_notification({}) == "empty"
+    sender.send_template.assert_awaited_once()
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text("SELECT state,attempts FROM public.notification_outbox_events WHERE id=:id"),
+                {"id": event.id},
+            )
+        ).one()
+        assert tuple(row) == (expected, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "decision,can_reregister",
+    [("confirmed_delivered", False), ("confirmed_not_sent", True), ("unknown_no_retry", False)],
+)
+async def test_review_audited_and_prevents_unsafe_reregistration(
+    environment, decision, can_reregister
+):
+    sessions, engine, tenant, cipher, actor, supervisor, contact, _, dossier = environment
+
+    async def register():
+        return await register_manual_notification(
+            tenant,
+            actor_id=actor,
+            request_key=uuid.uuid4(),
+            contact_id=contact,
+            dossier_id=dossier,
+            event_type=NotificationEventType.decision_finale,
+            cipher=cipher,
+        )
+
+    event = await register()
+    async with sessions.begin() as session:
+        claim = await claim_next_notification(session)
+        await quarantine_notification(session, claim)
+    with pytest.raises(ValueError):
+        await review_notification(tenant, event.id, supervisor, action="resolve")
+    assert (
+        await review_notification(tenant, event.id, supervisor, action="follow_up") == "follow_up"
+    )
+    constraint = "test_nf_reject_review"
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    f"ALTER TABLE public.audit_logs ADD CONSTRAINT {constraint} CHECK (action <> 'notif_review' OR details->>'action' <> 'resolve')"
+                )
+            )
+        with pytest.raises(IntegrityError):
+            await review_notification(
+                tenant, event.id, supervisor, action="resolve", decision=decision
+            )
+        async with engine.begin() as conn:
+            assert (
+                await conn.scalar(
+                    text("SELECT state FROM public.notification_outbox_events WHERE id=:id"),
+                    {"id": event.id},
+                )
+                == "follow_up"
+            )
+            await conn.execute(text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT {constraint}"))
+        assert (
+            await review_notification(
+                tenant, event.id, supervisor, action="resolve", decision=decision
+            )
+            == "resolved"
+        )
+        with pytest.raises(NotificationRequestConflictError):
+            await review_notification(
+                tenant, event.id, supervisor, action="resolve", decision=decision
+            )
+        if can_reregister:
+            assert (await register()).created
+        else:
+            with pytest.raises(NotificationRequestConflictError):
+                await register()
+        async with engine.connect() as conn:
+            assert (
+                await conn.scalar(
+                    text(
+                        "SELECT count(*) FROM public.audit_logs WHERE action='notif_review' AND resource_id=:id"
+                    ),
+                    {"id": str(event.id)},
+                )
+                == 2
+            )
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT IF EXISTS {constraint}")
+            )
 
 
 @pytest.mark.asyncio
@@ -115,6 +269,16 @@ async def test_delivery_concurrency_acceptance_and_correct_status(environment):
     )
     assert result.count("accepted") == 1
     assert sender.send_template.await_count == 1
+    with pytest.raises(NotificationRequestConflictError):
+        await register_manual_notification(
+            tenant,
+            actor_id=actor,
+            request_key=uuid.uuid4(),
+            contact_id=contact,
+            dossier_id=dossier,
+            event_type=NotificationEventType.decision_finale,
+            cipher=cipher,
+        )
     assert (
         sender.send_template.await_args.kwargs["components"][0]["parameters"][2]["text"] == "Rejeté"
     )
@@ -399,6 +563,7 @@ async def environment(monkeypatch):
     )
     monkeypatch.setattr("app.services.notification.outbox.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.services.notification.delivery.get_session_factory", lambda: sessions)
+    monkeypatch.setattr("app.services.notification.review.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.services.tenant.provisioning.get_session_factory", lambda: sessions)
     monkeypatch.setattr("app.core.config.get_settings", lambda: settings)
     try:

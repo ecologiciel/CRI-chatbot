@@ -87,6 +87,19 @@ URL = os.getenv("TEST_NOTIFICATION_OUTBOX_DB_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="requires disposable migrated PostgreSQL")
 
 
+def _fixture_redis_address():
+    """Only connect to the matching disposable Redis fixture."""
+    db = make_url(URL)
+    endpoint = os.getenv("TEST_IMPORT_S3_ENDPOINT")
+    if not db.database or not db.database.startswith("ragtest_"):
+        raise RuntimeError("Refusing non-fixture database")
+    if (db.host, db.port, endpoint) == ("fixture-postgres", 5432, "fixture-minio:9000"):
+        return "fixture-redis", 6379
+    if (db.host, db.port, endpoint) == ("127.0.0.1", 55493, "127.0.0.1:19091"):
+        return "127.0.0.1", 16389
+    raise RuntimeError("Refusing non-fixture Redis target")
+
+
 async def _queue_durable_import(
     environment, monkeypatch, payload=b"numero,statut\nfixture,valide\n"
 ):
@@ -118,7 +131,8 @@ async def test_legacy_stage_is_idempotent_when_acknowledgement_fails(environment
     from redis.asyncio import Redis
 
     sessions, engine, tenant, _, _, _, _, _, dossier = environment
-    redis = Redis(host="127.0.0.1", port=16389, password="fixture-redis-2026")
+    host, port = _fixture_redis_address()
+    redis = Redis(host=host, port=port, password="fixture-redis-2026")
     queue = f"{tenant.slug}:notification:dossier_changes"
     sync_id, history_id = uuid.uuid4(), uuid.uuid4()
     monkeypatch.setattr(
@@ -159,7 +173,7 @@ async def test_legacy_stage_is_idempotent_when_acknowledgement_fails(environment
         await redis.rpush(queue, raw)
         assert await inspect_legacy_head(tenant, redis) == "ready"
         redis_text = Redis(
-            host="127.0.0.1", port=16389, password="fixture-redis-2026", decode_responses=True
+            host=host, port=port, password="fixture-redis-2026", decode_responses=True
         )
         try:
             assert await inspect_legacy_head(tenant, redis_text) == "ready"
@@ -278,7 +292,8 @@ async def test_legacy_stage_leaves_unmatched_event_in_queue(environment, monkeyp
     from redis.asyncio import Redis
 
     sessions, _, tenant, _, _, _, _, _, dossier = environment
-    redis = Redis(host="127.0.0.1", port=16389, password="fixture-redis-2026")
+    host, port = _fixture_redis_address()
+    redis = Redis(host=host, port=port, password="fixture-redis-2026")
     queue = f"{tenant.slug}:notification:dossier_changes"
     monkeypatch.setattr(
         "app.services.notification.legacy_migration.get_session_factory", lambda: sessions
@@ -2670,7 +2685,8 @@ async def test_notification_legacy_guard_is_tenant_scoped_with_real_redis(
     from redis.asyncio import Redis
 
     sessions, _, tenant, cipher, actor, _, contact, _, dossier = environment
-    redis = Redis(host="127.0.0.1", port=16389, password="fixture-redis-2026")
+    host, port = _fixture_redis_address()
+    redis = Redis(host=host, port=port, password="fixture-redis-2026")
     own_key = f"{tenant.slug}:notification:dossier_changes"
     other_key = f"fixtureother{uuid.uuid4().hex[:12]}:notification:dossier_changes"
     monkeypatch.setattr("app.services.notification.delivery.get_redis", lambda: redis)

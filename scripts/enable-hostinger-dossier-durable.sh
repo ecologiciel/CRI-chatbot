@@ -40,21 +40,59 @@ check_fence() {
 forward() {
   # This phase is irreversible without reconciliation: new requests may exist.
   [[ -f "$journal/env.before" && ! -L "$journal/env.before" ]] || return 1
+  # A legacy API restarted after the marker could have produced old work.
+  # Stop it and require reconciliation before starting any durable worker.
+  local existing_api
+  existing_api=$("${c[@]}" ps -q backend)
+  if [[ -n "$existing_api" && "$(docker inspect -f '{{.State.Running}}' "$existing_api")" == true ]]; then
+    if [[ "$(docker inspect -f '{{.Image}}' "$existing_api")" != "$candidate" ]]; then
+      "${c[@]}" stop -t 120 backend
+      echo 'Previous API was restarted during cutover; reconciliation required' >&2
+      return 1
+    fi
+    if ! "${c[@]}" exec -T backend python -c 'from app.core.config import get_settings; s=get_settings(); assert s.notification_outbox_enabled and s.dossier_durable_import_enabled'; then
+      "${c[@]}" stop -t 120 backend
+      echo 'API mode changed during cutover; reconciliation required' >&2
+      return 1
+    fi
+  fi
   local next="$DEPLOY_DIR/.env.demo.cutover-new"
   [[ ! -L "$next" && ( ! -e "$next" || -f "$next" ) ]] || return 1
   cp -p -- "$journal/env.before" "$next"
   printf '\nNOTIFICATION_OUTBOX_ENABLED=true\nDOSSIER_DURABLE_IMPORT_ENABLED=true\n' >> "$next"
-  chmod 600 "$next"; sync -f "$next"; mv -f -- "$next" .env.demo; sync -f "$DEPLOY_DIR"
+  chmod 600 "$next"; sync -f "$next"
+  # Do not discard unrelated configuration edits made during an interruption.
+  if ! cmp -s .env.demo "$journal/env.before" && ! cmp -s .env.demo "$next"; then
+    echo 'Environment changed during cutover; recovery refused' >&2
+    return 1
+  fi
+  mv -f -- "$next" .env.demo; sync -f "$DEPLOY_DIR"
   docker tag "$candidate" "$api_tag"
   docker tag "$candidate" "$import_tag"
   docker tag "$candidate" "$outbox_tag"
-  "${c[@]}" up -d --no-deps --no-build --force-recreate dossier-import-worker dossier-outbox-worker
   for service in dossier-import-worker dossier-outbox-worker; do
     local worker
     worker=$("${c[@]}" ps -q "$service")
-    [[ -n "$worker" && "$(docker inspect -f '{{.State.Running}}' "$worker")" == true && "$(docker inspect -f '{{.Image}}' "$worker")" == "$candidate" ]] || return 1
+    if [[ -n "$worker" && "$(docker inspect -f '{{.State.Running}}' "$worker")" == true ]]; then
+      [[ "$(docker inspect -f '{{.Image}}' "$worker")" == "$candidate" ]] || { echo 'Unexpected running worker image' >&2; return 1; }
+      "${c[@]}" exec -T "$service" python -c 'from app.core.config import get_settings; s=get_settings(); assert s.dossier_durable_import_enabled and s.notification_outbox_enabled'
+    else
+      "${c[@]}" up -d --no-deps --no-build "$service"
+      worker=$("${c[@]}" ps -q "$service")
+      [[ -n "$worker" && "$(docker inspect -f '{{.State.Running}}' "$worker")" == true && "$(docker inspect -f '{{.Image}}' "$worker")" == "$candidate" ]] || return 1
+    fi
   done
-  "${c[@]}" up -d --no-deps --no-build --force-recreate --wait --wait-timeout 120 backend
+  local current_api
+  current_api=$("${c[@]}" ps -q backend)
+  if [[ -n "$current_api" && "$(docker inspect -f '{{.State.Running}}' "$current_api")" == true ]]; then
+    if [[ "$(docker inspect -f '{{.Image}}' "$current_api")" != "$candidate" ]]; then
+      "${c[@]}" stop -t 120 backend
+      echo 'Previous API was restarted during cutover; reconciliation required' >&2
+      return 1
+    fi
+  else
+    "${c[@]}" up -d --no-deps --no-build --wait --wait-timeout 120 backend
+  fi
   "${c[@]}" exec -T backend python -m app.scripts.healthcheck
   "${c[@]}" exec -T backend python -c 'from app.core.config import get_settings; s=get_settings(); assert s.dossier_durable_import_enabled and s.notification_outbox_enabled and s.whatsapp_config_require_encryption and s.agent_reply_outbox_enabled and s.whatsapp_durable_inbox_enabled and s.whatsapp_tenant_webhook_enabled'
   # A heartbeat left by an earlier worker can remain for 45 seconds.

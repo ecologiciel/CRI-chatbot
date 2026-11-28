@@ -143,9 +143,23 @@ done
 [[ "$observed" == 1 ]] || { echo 'Commit marker not observed' >&2; wait "$activate" || true; exit 1; }
 wait "$activate" || true
 [[ "$(cat .dossier-cutover/state)" == committing ]]
+cp -p .env.demo "$fixture/env.interrupted"
+printf '\nFIXTURE_EXTERNAL_CHANGE=1\n' >> .env.demo
+if bash "$root/enable-hostinger-dossier-durable.sh" --recover > "$fixture/recover-modified.log" 2>&1; then echo 'Expected modified environment refusal' >&2; exit 1; fi
+grep -q '^FIXTURE_EXTERNAL_CHANGE=1$' .env.demo
+[[ "$(cat .dossier-cutover/state)" == committing ]]
+cp -p "$fixture/env.interrupted" .env.demo
 bash "$root/enable-hostinger-dossier-durable.sh" --recover > "$fixture/recover-forward.log" 2>&1
 [[ "$(cat .dossier-cutover/state)" == completed ]]
 grep -q '^NOTIFICATION_OUTBOX_ENABLED=true$' .env.demo
 grep -q '^DOSSIER_DURABLE_IMPORT_ENABLED=true$' .env.demo
 "${c[@]}" exec -T backend python -c 'from app.core.config import get_settings; s=get_settings(); assert s.notification_outbox_enabled and s.dossier_durable_import_enabled'
 echo DOSSIER_POSTCOMMIT_FORWARD_RECOVERY_OK
+# A crash after services started must not restart them or interrupt in-flight work.
+for service in backend dossier-import-worker dossier-outbox-worker; do "${c[@]}" ps -q "$service"; done > "$fixture/before"
+printf '%s\n' committing > .dossier-cutover/state
+bash "$root/enable-hostinger-dossier-durable.sh" --recover > "$fixture/recover-running.log" 2>&1
+for service in backend dossier-import-worker dossier-outbox-worker; do "${c[@]}" ps -q "$service"; done > "$fixture/after"
+cmp "$fixture/before" "$fixture/after"
+[[ "$(cat .dossier-cutover/state)" == completed ]]
+echo DOSSIER_RECOVERY_PRESERVES_RUNNING_SERVICES_OK

@@ -50,7 +50,7 @@ for i in $(seq 1 60); do if docker exec "$clone" pg_isready -U fixture -d ragtes
 [[ "$(docker exec "$clone" psql -U fixture -d ragtest_restore -At -v ON_ERROR_STOP=1 -c 'SELECT version_num FROM public.alembic_version')" == 0019d_reply ]] || false
 cleanup
 printf '%s\n' migrating > "$bundle/state"
-"${c[@]}" -f "$bundle/candidate.yml" run --rm --no-deps --no-build --pull never --entrypoint python backend -m alembic upgrade 0019g_mapping
+"${c[@]}" -f "$bundle/candidate.yml" run --rm --no-deps --pull never --entrypoint python backend -m alembic upgrade 0019g_mapping
 revision=$("${c[@]}" exec -T postgres sh -c 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -Atqc "SELECT version_num FROM public.alembic_version"')
 [[ "$revision" == 0019g_mapping ]] || false
 [[ "$("${c[@]}" ps -q backend)" == "$api" && "$(docker inspect -f '{{.State.Health.Status}}' "$api")" == healthy ]] || false

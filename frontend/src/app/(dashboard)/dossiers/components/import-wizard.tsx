@@ -401,7 +401,7 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
                 ) : durableStatus.data?.state === "completed" ? (
                   <><CheckCircle2 className="h-8 w-8 text-[#5F8B5F]" /><p className="text-sm font-semibold">{durableStatus.data.outcome_code === "duplicate" ? "Ce fichier avait déjà été importé" : "Import terminé"}</p></>
                 ) : ["review", "failed", "canceled"].includes(durableStatus.data?.state ?? "") ? (
-                  <><XOctagon className="h-8 w-8 text-[#B5544B]" /><p className="text-sm font-semibold">{durableStatus.data?.state === "review" ? "Vérification nécessaire" : "Import non terminé"}</p><p className="text-xs text-muted-foreground">Contactez un administrateur avant toute nouvelle tentative.</p></>
+                  <><XOctagon className="h-8 w-8 text-[#B5544B]" /><p className="text-sm font-semibold">{durableStatus.data?.state === "review" ? "Vérification nécessaire" : durableStatus.data?.outcome_code === "closed_unconfirmed" ? "Résultat non confirmé" : "Import non terminé"}</p><p className="text-xs text-muted-foreground">Contactez un administrateur avant toute nouvelle tentative.</p></>
                 ) : (
                   <><Loader2 className="h-8 w-8 animate-spin text-primary" /><p className="text-sm">{durableStatus.data?.state === "processing" ? "Traitement en cours" : "Demande en attente de traitement"}</p></>
                 )}

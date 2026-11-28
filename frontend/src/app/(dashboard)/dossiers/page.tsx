@@ -7,6 +7,7 @@ import { useDossierStats } from "@/hooks/use-dossiers";
 import { DossierStats } from "./components/dossier-stats";
 import { DossierTable } from "./components/dossier-table";
 import { ImportWizard } from "./components/import-wizard";
+import { ImportReviews } from "./components/import-reviews";
 
 export default function DossiersPage() {
   const [importOpen, setImportOpen] = useState(false);
@@ -30,6 +31,8 @@ export default function DossiersPage() {
 
       {/* KPI Cards */}
       <DossierStats stats={stats} isLoading={statsLoading} />
+
+      <ImportReviews />
 
       {/* Table */}
       <DossierTable />

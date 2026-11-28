@@ -6,9 +6,12 @@ and analyzes with Gemini 2.5 Flash (image description/OCR, audio transcription).
 
 from __future__ import annotations
 
+import re
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from io import BytesIO
+from urllib.parse import urlsplit
 
 import httpx
 import structlog
@@ -22,11 +25,41 @@ from app.core.tenant import TenantContext
 
 logger = structlog.get_logger()
 
+
+class MediaTooLargeError(WhatsAppMediaError):
+    """The provider returned more bytes than allowed for this media type."""
+
+
 # ---------------------------------------------------------------------------
 # WhatsApp protocol constants (not deployment config)
 # ---------------------------------------------------------------------------
 META_GRAPH_URL = "https://graph.facebook.com/v21.0"
 DOWNLOAD_TIMEOUT = 60.0
+META_MEDIA_HOSTS = frozenset(
+    {"lookaside.fbsbx.com", "lookaside.facebook.com", "graph.facebook.com"}
+)
+
+
+def _validate_media_url(value: object) -> str:
+    """Never forward a channel token to an arbitrary URL returned by a provider."""
+    if not isinstance(value, str) or len(value) > 8192 or any(ord(c) < 32 for c in value):
+        raise WhatsAppMediaError("Invalid media URL")
+    try:
+        parsed = urlsplit(value)
+        valid = (
+            parsed.scheme == "https"
+            and parsed.hostname in META_MEDIA_HOSTS
+            and parsed.username is None
+            and parsed.password is None
+            and parsed.port in (None, 443)
+            and not parsed.fragment
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise WhatsAppMediaError("Untrusted media URL")
+    return value
+
 
 ALLOWED_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp"})
 ALLOWED_AUDIO_MIMES = frozenset(
@@ -132,10 +165,10 @@ class WhatsAppMediaHandler:
 
         try:
             # 2. Download
-            media_bytes = await self._download_media(tenant, media_id)
+            max_size = MAX_SIZE_IMAGE if media_type == "image" else MAX_SIZE_AUDIO
+            media_bytes = await self._download_media(tenant, media_id, max_size=max_size)
 
             # 3. Size check
-            max_size = MAX_SIZE_IMAGE if media_type == "image" else MAX_SIZE_AUDIO
             if len(media_bytes) > max_size:
                 return MediaResult(
                     extracted_text="",
@@ -177,6 +210,8 @@ class WhatsAppMediaHandler:
                 success=True,
             )
 
+        except MediaTooLargeError:
+            return MediaResult("", "", media_type, "Fichier trop volumineux", False)
         except Exception as exc:
             self.logger.error(
                 "whatsapp_media_failed",
@@ -215,7 +250,9 @@ class WhatsAppMediaHandler:
             )
         return token
 
-    async def _download_media(self, tenant: TenantContext, media_id: str) -> bytes:
+    async def _download_media(
+        self, tenant: TenantContext, media_id: str, *, max_size: int = MAX_SIZE_AUDIO
+    ) -> bytes:
         """Download media binary from Meta Cloud API (2-step).
 
         Step 1: GET /{media_id} → JSON with "url" field (CDN link).
@@ -231,28 +268,35 @@ class WhatsAppMediaHandler:
         Raises:
             WhatsAppMediaError: On download failure.
         """
+        if not isinstance(media_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", media_id):
+            raise WhatsAppMediaError("Invalid media identifier")
         access_token = self._get_access_token(tenant)
-        headers = {"Authorization": f"Bearer {access_token}"}
+        headers = {"Authorization": f"Bearer {access_token}", "Accept-Encoding": "identity"}
 
         try:
-            async with httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT) as client:
+            async with httpx.AsyncClient(
+                timeout=DOWNLOAD_TIMEOUT, follow_redirects=False
+            ) as client:
                 # Step 1: Resolve CDN URL
                 resp = await client.get(
                     f"{META_GRAPH_URL}/{media_id}",
                     headers=headers,
                 )
                 resp.raise_for_status()
-                media_url = resp.json().get("url")
-
-                if not media_url:
-                    raise WhatsAppMediaError(
-                        f"No URL in Meta response for media {media_id}",
-                    )
+                media_url = _validate_media_url(resp.json().get("url"))
 
                 # Step 2: Download binary
-                resp = await client.get(media_url, headers=headers)
-                resp.raise_for_status()
-                return resp.content
+                async with client.stream("GET", media_url, headers=headers) as resp:
+                    resp.raise_for_status()
+                    if resp.headers.get("content-encoding", "identity").lower() != "identity":
+                        raise WhatsAppMediaError("Unsupported media content encoding")
+                    content = bytearray()
+                    async with aclosing(resp.aiter_raw()) as stream:
+                        async for chunk in stream:
+                            if len(content) + len(chunk) > max_size:
+                                raise MediaTooLargeError("Media size limit exceeded")
+                            content.extend(chunk)
+                    return bytes(content)
 
         except httpx.HTTPStatusError as exc:
             raise WhatsAppMediaError(

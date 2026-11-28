@@ -87,3 +87,42 @@ test("wizard sends canonical mapping and retries an interrupted request with the
     await context.close();
   } finally {if(browser)await browser.close();await new Promise(resolve=>server.close(resolve));}
 });
+
+test("completed durable import displays rejected rows instead of a success-only result", async () => {
+  const js = await bundle();
+  const server = http.createServer(async (req, res) => {
+    if (!req.url.startsWith('/fixture/')) {
+      res.writeHead(200, {'Content-Type':'text/html'});
+      return res.end(`<div id="root"></div><script>${js.replaceAll('</script','<\\/script')}</script>`);
+    }
+    let value = {items:[],total:0,page:1,page_size:5};
+    if (req.method === 'POST' && req.url === '/fixture/dossiers/sync-configs') {
+      for await (const _ of req) {} value = {id:'config-a'};
+    } else if (req.method === 'POST' && req.url.startsWith('/fixture/dossiers/import-requests')) {
+      for await (const _ of req) {} value = {id:'request-a',state:'queued'};
+    } else if (req.url.startsWith('/fixture/dossiers/import-capabilities')) {
+      value = {durable_mode:true,intake_configured:true};
+    } else if (req.url.startsWith('/fixture/dossiers/sync-configs')) {
+      value = [];
+    } else if (req.url.startsWith('/fixture/dossiers/import-requests/')) {
+      value = {id:'request-a',state:'completed',outcome_code:'imported',sync_log_id:'log-a'};
+    } else if (req.url === '/fixture/dossiers/sync-logs/log-a') {
+      value = {id:'log-a',status:'completed',rows_total:2,rows_imported:1,rows_updated:0,rows_errored:1,
+        error_details:{errors:[{row:3,field:'phone',error:'Numéro de téléphone invalide'}]}};
+    }
+    res.writeHead(200, {'Content-Type':'application/json'}); res.end(JSON.stringify(value));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({headless:true,...(process.env.CHROME_PATH && {executablePath:process.env.CHROME_PATH})});
+    const page = await browser.newPage();
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.locator('input[type=file]').setInputFiles({name:'fixture.csv',mimeType:'text/csv',buffer:Buffer.from('Référence externe,État personnalisé\nD-1,valide\n')});
+    await page.getByText('Mapping synthétique').waitFor();
+    await page.getByRole('button',{name:"Lancer l'import"}).click();
+    await page.getByText('Import terminé avec des erreurs').waitFor({timeout:10000});
+    await page.getByText('Ligne 3 : Numéro de téléphone invalide').waitFor();
+    assert.equal(await page.getByText("Vérifiez les lignes signalées avant toute nouvelle tentative.").count(), 1);
+  } finally { if (browser) await browser.close(); await new Promise(resolve => server.close(resolve)); }
+});

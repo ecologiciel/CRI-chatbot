@@ -31,6 +31,7 @@ import {
   useCreateSyncConfig,
   useSyncConfigs,
   useSyncLogs,
+  useSyncLog,
   useImportCapabilities,
   useCreateDurableImport,
   useDurableImportRequest,
@@ -64,6 +65,43 @@ const STEP_DESCRIPTIONS: Record<WizardStep, string> = {
 // Component
 // ---------------------------------------------------------------------------
 
+function CompletedImportResult({ log }: { log: SyncLog }) {
+  const errors = Array.isArray(log.error_details?.errors) ? log.error_details.errors : [];
+  return (
+    <div className="flex w-full flex-col items-center gap-4 py-4">
+      {log.rows_errored > 0 ? (
+        <XOctagon className="h-8 w-8 text-[#B5544B]" aria-hidden="true" />
+      ) : (
+        <CheckCircle2 className="h-8 w-8 text-[#5F8B5F]" aria-hidden="true" />
+      )}
+      <p className="text-sm font-semibold">
+        {log.rows_errored > 0 ? "Import terminé avec des erreurs" : "Import terminé"}
+      </p>
+      <div className="grid w-full max-w-sm grid-cols-3 gap-4">
+        <div className="rounded-lg border p-3 text-center"><p className="text-xl font-bold">{log.rows_imported}</p><p className="text-xs text-muted-foreground">Créés</p></div>
+        <div className="rounded-lg border p-3 text-center"><p className="text-xl font-bold">{log.rows_updated}</p><p className="text-xs text-muted-foreground">Mis à jour</p></div>
+        <div className="rounded-lg border p-3 text-center"><p className="text-xl font-bold text-[#B5544B]">{log.rows_errored}</p><p className="text-xs text-muted-foreground">Erreurs</p></div>
+      </div>
+      {log.rows_errored > 0 && (
+        <div className="w-full max-w-lg rounded-lg border border-[#B5544B]/30 p-3 text-left text-sm" role="alert">
+          <p className="font-medium">Vérifiez les lignes signalées avant toute nouvelle tentative.</p>
+          {errors.length > 0 ? (
+            <ul className="mt-2 max-h-48 list-disc space-y-1 overflow-auto pl-5">
+              {errors.map((item: unknown, index: number) => {
+                if (!item || typeof item !== "object") return <li key={index}>Erreur de ligne non détaillée</li>;
+                const error = item as Record<string, unknown>;
+                const line = typeof error.row === "number" ? `Ligne ${error.row} : ` : "";
+                const message = typeof error.error === "string" ? error.error : "Erreur de ligne non détaillée";
+                return <li key={index}>{line}{message}</li>;
+              })}
+            </ul>
+          ) : <p className="mt-2">Le détail des lignes n&apos;est pas disponible.</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface ImportWizardProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -95,6 +133,7 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
   const capabilities = useImportCapabilities();
   const durableMutation = useCreateDurableImport();
   const durableStatus = useDurableImportRequest(durableRequestId);
+  const durableLog = useSyncLog(durableStatus.data?.state === "completed" ? durableStatus.data.sync_log_id ?? null : null);
   const isPolling = step === "progress" && !durableRequestId && !matchedLog?.status?.match(/completed|failed/);
 
   // Hooks
@@ -410,7 +449,13 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
                 {durableStatus.isError ? (
                   <p className="text-sm">État temporairement indisponible. La demande reste enregistrée ; réessayez plus tard avec le même fichier et les mêmes paramètres.</p>
                 ) : durableStatus.data?.state === "completed" ? (
-                  <><CheckCircle2 className="h-8 w-8 text-[#5F8B5F]" /><p className="text-sm font-semibold">{durableStatus.data.outcome_code === "duplicate" ? "Ce fichier avait déjà été importé" : "Import terminé"}</p></>
+                  durableStatus.data.outcome_code === "duplicate" ? (
+                    <p className="text-sm font-semibold">Ce fichier avait déjà été importé</p>
+                  ) : durableLog.data ? (
+                    <CompletedImportResult log={durableLog.data} />
+                  ) : durableLog.isError || !durableStatus.data.sync_log_id ? (
+                    <p className="text-sm">Import terminé, mais le détail des lignes est indisponible. Consultez le journal avant de considérer l&apos;import comme complet.</p>
+                  ) : <p className="text-sm">Chargement du résultat détaillé…</p>
                 ) : ["review", "failed", "canceled"].includes(durableStatus.data?.state ?? "") ? (
                   <><XOctagon className="h-8 w-8 text-[#B5544B]" /><p className="text-sm font-semibold">{durableStatus.data?.state === "review" ? "Vérification nécessaire" : durableStatus.data?.outcome_code === "closed_unconfirmed" ? "Résultat non confirmé" : "Import non terminé"}</p><p className="text-xs text-muted-foreground">Contactez un administrateur avant toute nouvelle tentative.</p></>
                 ) : (
@@ -443,34 +488,7 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
                 )}
               </div>
             ) : matchedLog.status === "completed" ? (
-              <div className="flex flex-col items-center gap-4 py-4">
-                <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[#5F8B5F]/10">
-                  <CheckCircle2 className="h-7 w-7 text-[#5F8B5F]" strokeWidth={1.75} />
-                </div>
-                <div className="text-center">
-                  <p className="text-sm font-semibold">Import terminé</p>
-                </div>
-                <div className="grid grid-cols-3 gap-4 w-full max-w-sm">
-                  <div className="text-center rounded-lg border p-3">
-                    <p className="text-xl font-bold font-heading text-[#5F8B5F]">
-                      {matchedLog.rows_imported}
-                    </p>
-                    <p className="text-xs text-muted-foreground">Créés</p>
-                  </div>
-                  <div className="text-center rounded-lg border p-3">
-                    <p className="text-xl font-bold font-heading text-[#5B7A8B]">
-                      {matchedLog.rows_updated}
-                    </p>
-                    <p className="text-xs text-muted-foreground">Mis à jour</p>
-                  </div>
-                  <div className="text-center rounded-lg border p-3">
-                    <p className="text-xl font-bold font-heading text-[#B5544B]">
-                      {matchedLog.rows_errored}
-                    </p>
-                    <p className="text-xs text-muted-foreground">Erreurs</p>
-                  </div>
-                </div>
-              </div>
+              <CompletedImportResult log={matchedLog} />
             ) : (
               <div className="flex flex-col items-center gap-4 py-4">
                 <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[#B5544B]/10">

@@ -1,0 +1,23 @@
+# This Dockerfile is built with the repository root as its context. Send only
+# the files it copies; keep local credentials, documents and build caches out.
+**
+!backend/
+!backend/Dockerfile
+!backend/requirements.txt
+!backend/alembic.ini
+!backend/alembic/
+!backend/alembic/**
+!backend/app/
+!backend/app/**
+!docs/
+!docs/demos/
+!docs/demos/onssa/
+!docs/demos/onssa/**
+**/__pycache__/
+**/*.pyc
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx

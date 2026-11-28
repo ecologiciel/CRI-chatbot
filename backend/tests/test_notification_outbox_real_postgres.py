@@ -4,12 +4,16 @@ import asyncio
 import hashlib
 import io
 import os
+import subprocess
+import sys
 import uuid
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
 from fastapi import HTTPException, UploadFile
+from httpx import ASGITransport, AsyncClient
+from miniopy_async import Minio
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
@@ -29,6 +33,7 @@ from app.api.v1.notifications import (
 )
 from app.core.config import get_settings
 from app.core.exceptions import TenantRetentionConflictError
+from app.core.rbac import get_current_admin
 from app.core.tenant import TenantContext
 from app.schemas.auth import AdminTokenPayload
 from app.services.crypto.kms import KMSService
@@ -103,6 +108,166 @@ async def _queue_durable_import(
     monkeypatch.setattr("app.workers.import_dossier.get_settings", lambda: settings)
     monkeypatch.setattr("app.services.dossier.import_service.get_settings", lambda: settings)
     return intent
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not os.getenv("TEST_IMPORT_S3_ENDPOINT"), reason="requires isolated S3 fixture")
+async def test_http_real_s3_and_database_import_path(environment, monkeypatch):
+    sessions, engine, tenant, _, actor, _, _, _, dossier = environment
+    endpoint = os.environ["TEST_IMPORT_S3_ENDPOINT"]
+    if endpoint != "127.0.0.1:19091":
+        raise RuntimeError("Refusing non-fixture S3 endpoint")
+    storage = Minio(
+        endpoint, access_key="fixtureadmin", secret_key="fixture-secret-2026", secure=False
+    )
+    await storage.make_bucket(tenant.minio_bucket)
+    settings = get_settings().model_copy(
+        update={"notification_outbox_enabled": True, "dossier_durable_import_enabled": True}
+    )
+    monkeypatch.setattr("app.api.v1.dossiers.get_settings", lambda: settings)
+    monkeypatch.setattr("app.api.v1.dossiers.get_session_factory", lambda: sessions)
+    monkeypatch.setattr("app.workers.import_dossier.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.dossier.import_service.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.dossier.import_intent.get_minio", lambda: storage)
+    monkeypatch.setattr("app.core.minio.get_minio", lambda: storage)
+    monkeypatch.setattr(
+        "app.core.middleware.TenantResolver.from_tenant_id_header", AsyncMock(return_value=tenant)
+    )
+    from app.main import app
+
+    admin = AdminTokenPayload(
+        sub=str(actor),
+        role="admin_tenant",
+        tenant_id=str(tenant.id),
+        exp=9999999999,
+        iat=0,
+        jti="test",
+        type="access",
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_current_admin, lambda: admin)
+    headers = {
+        "Authorization": "Bearer fixture",
+        "X-Tenant-ID": str(tenant.id),
+        "Idempotency-Key": str(uuid.uuid4()),
+    }
+    payload = b"numero,statut\nfixture,valide\n"
+    worker = None
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/v1/dossiers/import-requests",
+                headers=headers,
+                files={"file": ("fixture.csv", payload)},
+            )
+            assert response.status_code == 202, response.text
+            request_id = response.json()["id"]
+            assert response.json()["state"] == "queued"
+            replay = await client.post(
+                "/api/v1/dossiers/import-requests",
+                headers=headers,
+                files={"file": ("fixture.csv", payload)},
+            )
+            assert replay.json()["id"] == request_id
+            if os.getenv("TEST_IMPORT_ARQ") == "1":
+                db = make_url(URL)
+                if (
+                    db.host != "127.0.0.1"
+                    or db.port != 55493
+                    or not db.database.startswith("ragtest_")
+                ):
+                    raise RuntimeError("Refusing non-fixture worker database")
+                worker_env = os.environ.copy()
+                worker_env.update(
+                    {
+                        "ENVIRONMENT": "development",
+                        "POSTGRES_HOST": "127.0.0.1",
+                        "POSTGRES_PORT": "55493",
+                        "POSTGRES_DB": db.database,
+                        "POSTGRES_USER": "fixture",
+                        "POSTGRES_PASSWORD": "fixture-test",
+                        "REDIS_HOST": "127.0.0.1",
+                        "REDIS_PORT": "16389",
+                        "REDIS_PASSWORD": "fixture-redis-2026",
+                        "MINIO_ENDPOINT": endpoint,
+                        "MINIO_ROOT_USER": "fixtureadmin",
+                        "MINIO_ROOT_PASSWORD": "fixture-secret-2026",
+                        "MINIO_USE_SSL": "false",
+                        "KMS_MASTER_KEY": "07" * 32,
+                        "NOTIFICATION_OUTBOX_ENABLED": "true",
+                        "DOSSIER_DURABLE_IMPORT_ENABLED": "true",
+                    }
+                )
+                worker = await asyncio.to_thread(
+                    subprocess.Popen,
+                    [sys.executable, "-m", "arq", "app.workers.import_dossier.WorkerSettings"],
+                    env=worker_env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                for _ in range(50):
+                    if worker.poll() is not None:
+                        raise AssertionError(f"Fixture worker exited: {worker.returncode}")
+                    async with engine.connect() as conn:
+                        current = await conn.scalar(
+                            text("SELECT state FROM public.dossier_import_requests WHERE id=:id"),
+                            {"id": uuid.UUID(request_id)},
+                        )
+                    if current == "completed":
+                        break
+                    if current in {"review", "failed", "canceled"}:
+                        raise AssertionError(f"Fixture import ended in {current}")
+                    await asyncio.sleep(1)
+                else:
+                    raise AssertionError("Fixture worker did not complete the import")
+            else:
+                assert await process_one_durable_import({}) == "completed"
+            status = await client.get(
+                f"/api/v1/dossiers/import-requests/{request_id}", headers=headers
+            )
+            assert status.status_code == 200 and status.json()["state"] == "completed"
+            assert "object_key" not in status.json()
+        async with engine.connect() as conn:
+            assert (
+                await conn.scalar(
+                    text(f"SELECT statut FROM {tenant.db_schema}.dossiers WHERE id=:id"),
+                    {"id": dossier},
+                )
+                == "valide"
+            )
+            assert (
+                await conn.scalar(
+                    text(
+                        "SELECT count(*) FROM public.notification_transitions WHERE tenant_id=:id"
+                    ),
+                    {"id": tenant.id},
+                )
+                == 1
+            )
+    finally:
+        if worker is not None:
+            worker.terminate()
+            try:
+                await asyncio.to_thread(worker.wait, timeout=10)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+                await asyncio.to_thread(worker.wait, timeout=10)
+        async with engine.connect() as conn:
+            keys = (
+                (
+                    await conn.execute(
+                        text(
+                            "SELECT object_key FROM public.dossier_import_requests WHERE tenant_id=:id"
+                        ),
+                        {"id": tenant.id},
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        for key in keys:
+            await storage.remove_object(tenant.minio_bucket, key)
+        await storage.remove_bucket(tenant.minio_bucket)
 
 
 @pytest.mark.asyncio

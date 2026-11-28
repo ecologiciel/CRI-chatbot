@@ -21,11 +21,11 @@ cleanup(){
     "${c[@]}" logs --tail=8 dossier-import-worker dossier-outbox-worker 2>/dev/null || true
   fi
   if [[ "$fixture" =~ ^/tmp/codex-dossier-mode\.[a-zA-Z0-9]{8}$ && "$project" =~ ^dossierfixturecodexdossiermode[a-z0-9]+$ ]]; then
+    docker rm -f "${project}-unexpected" >/dev/null 2>&1 || true
     "${c[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
     for tagfile in "$fixture"/deploy/.dossier-cutover/rollback-tag; do
       if [[ -f "$tagfile" ]]; then read -r tag < "$tagfile"; [[ "$tag" =~ ^chatbot-demo-api:dossier-cutover-[0-9]+-[0-9]+$ ]] && docker image rm "$tag" >/dev/null 2>&1 || true; fi
     done
-    docker rm -f "${project}-unexpected" >/dev/null 2>&1 || true
     docker image rm "$api" "$importer" "$outbox" >/dev/null 2>&1 || true
     rm -rf -- "$fixture"
   else echo 'Unsafe fixture identity; cleanup refused' >&2; rc=1; fi
@@ -143,6 +143,14 @@ for i in $(seq 1 400); do
 done
 [[ "$observed" == 1 ]] || { echo 'Commit marker not observed' >&2; wait "$activate" || true; exit 1; }
 wait "$activate" || true
+# An interrupted shell can leave a Docker CLI child holding inherited locks.
+# Recovery must wait for that child to finish; never run it concurrently.
+locks_released=0
+for i in $(seq 1 120); do
+  if (flock -x -n 8 && flock -x -n 9) 8>"$DEPLOY_DIR/.kms-rotation.lock" 9>"$BACKUP_DIR/.cold-backup.lock"; then locks_released=1; break; fi
+  sleep 1
+done
+[[ "$locks_released" == 1 ]] || { echo 'Interrupted child did not release locks' >&2; exit 1; }
 [[ "$(cat .dossier-cutover/state)" == committing ]]
 cp -p .env.demo "$fixture/env.interrupted"
 printf '\nFIXTURE_EXTERNAL_CHANGE=1\n' >> .env.demo

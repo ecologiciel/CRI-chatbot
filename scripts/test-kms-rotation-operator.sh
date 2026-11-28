@@ -139,6 +139,19 @@ printf 'synthetic fixture; no real secrets\n' | gpg --batch --yes --trust-model 
 original_hash=$(printf '%s' "$master" | sha256sum | cut -d' ' -f1)
 unset master
 
+# An interrupted dossier cutover must prevent another maintenance process
+# from restarting its old API or changing its encryption configuration.
+mkdir "$fixture/.dossier-cutover"
+printf '%s\n' committing > "$fixture/.dossier-cutover/state"
+if timeout 30s python3 "$script_dir/kms_rotation_operator.py" rotate --deployment-dir "$fixture" \
+    --project "$project" --network "$network" --backup "$fixture/test.tar.gz.gpg" >"$fixture/cutover-guard.log" 2>&1; then
+    echo 'Unfinished dossier cutover was unexpectedly accepted.' >&2; exit 1
+fi
+grep -q 'Dossier cutover recovery required' "$fixture/cutover-guard.log"
+[[ ! -e "$fixture/.kms-maintenance" ]]
+rm -rf -- "$fixture/.dossier-cutover"
+echo 'Dossier cutover correctly blocked KMS rotation.'
+
 # An untracked container with a KMS key on the data network must block
 # maintenance before the real fixture writers are touched.
 docker run -d --name "${project}-unmanaged-writer" --network "$network" \

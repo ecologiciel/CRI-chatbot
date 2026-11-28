@@ -34,7 +34,7 @@ cleanup(){
 trap cleanup EXIT
 mkdir -p "$fixture/deploy/scripts/backup" "$fixture/deploy/backend/app/scripts" "$fixture/backups"
 cp "$root/../backend/app/scripts/validate_cutover_containers.py" "$fixture/deploy/backend/app/scripts/"
-printf '#!/bin/sh\nexit 0\n' > "$fixture/deploy/scripts/backup/check-hostinger-backup.sh"
+printf '#!/bin/sh\n[ ! -e "$DEPLOY_DIR/fixture-backup-expired" ]\n' > "$fixture/deploy/scripts/backup/check-hostinger-backup.sh"
 docker tag "$TEST_OLD_BACKEND" "$api"
 cat > "$fixture/deploy/.env.demo" <<'EOF'
 ENVIRONMENT=development
@@ -153,6 +153,7 @@ done
 [[ "$locks_released" == 1 ]] || { echo 'Interrupted child did not release locks' >&2; exit 1; }
 [[ "$(cat .dossier-cutover/state)" == committing ]]
 cp -p .env.demo "$fixture/env.interrupted"
+touch fixture-backup-expired
 printf '\nFIXTURE_EXTERNAL_CHANGE=1\n' >> .env.demo
 if bash "$root/enable-hostinger-dossier-durable.sh" --recover > "$fixture/recover-modified.log" 2>&1; then echo 'Expected modified environment refusal' >&2; exit 1; fi
 grep -q '^FIXTURE_EXTERNAL_CHANGE=1$' .env.demo
@@ -160,6 +161,7 @@ grep -q '^FIXTURE_EXTERNAL_CHANGE=1$' .env.demo
 cp -p "$fixture/env.interrupted" .env.demo
 bash "$root/enable-hostinger-dossier-durable.sh" --recover > "$fixture/recover-forward.log" 2>&1
 [[ "$(cat .dossier-cutover/state)" == completed ]]
+rm -f fixture-backup-expired
 grep -q '^NOTIFICATION_OUTBOX_ENABLED=true$' .env.demo
 grep -q '^DOSSIER_DURABLE_IMPORT_ENABLED=true$' .env.demo
 "${c[@]}" exec -T backend python -c 'from app.core.config import get_settings; s=get_settings(); assert s.notification_outbox_enabled and s.dossier_durable_import_enabled'

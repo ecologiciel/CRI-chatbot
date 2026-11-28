@@ -60,6 +60,8 @@ export function NotificationRequests() {
       </div>
       {availability.isError && <p role="alert">Impossible de vérifier la disponibilité du traitement.</p>}
       {availability.data && !availability.data.enabled && <p role="status">Les notifications durables sont désactivées.</p>}
+      {availability.data && availability.data.legacy_pending === null && <p role="alert">Impossible de vérifier la file historique des notifications.</p>}
+      {availability.data && availability.data.legacy_pending !== null && availability.data.legacy_pending > 0 && <p role="alert">{availability.data.legacy_pending} notification(s) historique(s) en attente. Leur transfert vers le nouveau traitement n&apos;est pas encore effectué ; leur envoi n&apos;est pas confirmé.</p>}
       {availability.data?.enabled && <div className="space-y-1 rounded-md border p-3 text-sm">
         {availability.data.worker_seen === false && <p role="alert">Aucun worker détecté récemment : les demandes peuvent rester en attente.</p>}
         {availability.data.worker_seen === null && <p role="alert">Présence du worker impossible à vérifier.</p>}

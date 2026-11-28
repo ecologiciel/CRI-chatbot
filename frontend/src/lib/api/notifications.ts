@@ -15,7 +15,7 @@ export const notificationsApi = {
   availability: (api: ApiClient) => api.get<{
     enabled: boolean; worker_seen: boolean | null; pending_requests: number | null;
     processing_requests: number | null; review_requests: number | null; oldest_pending_seconds: number | null;
-    pending_transitions: number | null; review_transitions: number | null;
+    pending_transitions: number | null; review_transitions: number | null; legacy_pending: number | null;
   }>("/notifications/availability"),
   getHistory: (api: ApiClient, params?: NotificationHistoryParams) =>
     api.get<NotificationHistoryList>("/notifications", {

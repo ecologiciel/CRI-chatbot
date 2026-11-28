@@ -19,6 +19,27 @@ from app.main import app
 from app.models.enums import AdminRole, DossierStatut, Language, OptInStatus
 from app.schemas.auth import AdminTokenPayload
 
+
+@pytest.mark.asyncio
+async def test_availability_reports_only_current_tenant_legacy_queue(monkeypatch):
+    from app.api.v1.notifications import notification_availability
+
+    redis = MagicMock(llen=AsyncMock(return_value=3))
+    monkeypatch.setattr("app.api.v1.notifications.get_redis", lambda: redis)
+    monkeypatch.setattr(
+        "app.api.v1.notifications.get_settings",
+        lambda: MagicMock(notification_outbox_enabled=False),
+    )
+    admin = _make_admin_payload()
+    result = await notification_availability(TEST_TENANT, admin)
+    assert result["legacy_pending"] == 3 and result["enabled"] is False
+    redis.llen.assert_awaited_once_with("rabat:notification:dossier_changes")
+    redis.llen.side_effect = ConnectionError("internal secret")
+    result = await notification_availability(TEST_TENANT, admin)
+    assert result["legacy_pending"] is None
+    assert "internal secret" not in str(result)
+
+
 # ---------------------------------------------------------------------------
 # Factories
 # ---------------------------------------------------------------------------

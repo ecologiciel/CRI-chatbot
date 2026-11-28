@@ -113,7 +113,15 @@ async def notification_availability(
         "oldest_pending_seconds": None,
         "pending_transitions": None,
         "review_transitions": None,
+        "legacy_pending": None,
     }
+    try:
+        # Read only this tenant's queue; Redis errors must not appear as zero.
+        result["legacy_pending"] = await get_redis().llen(
+            f"{tenant.slug}:notification:dossier_changes"
+        )
+    except Exception:
+        result["legacy_pending"] = None
     if not result["enabled"]:
         return result
     try:

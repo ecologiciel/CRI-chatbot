@@ -646,8 +646,9 @@ async def test_cutover_inventory_detects_all_unreconciled_stores(environment, mo
             return bucket == tenant.minio_bucket
 
         async def list_objects(self, bucket, prefix, recursive):
+            yield None  # miniopy_async emits an empty page as None
             if self.pending and prefix == "imports/pending/":
-                yield object()
+                yield MagicMock(object_name="synthetic")
 
     storage = Storage()
     try:
@@ -677,6 +678,30 @@ async def test_cutover_inventory_detects_all_unreconciled_stores(environment, mo
             await collect_inventory(redis, storage)
     finally:
         await redis.delete(queue, import_queue)
+        await redis.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.getenv("TEST_IMPORT_ARQ") != "1", reason="requires isolated storage fixture")
+async def test_cutover_inventory_distinguishes_real_empty_and_nonempty_buckets(environment, monkeypatch):
+    from redis.asyncio import Redis
+
+    from app.scripts.check_dossier_cutover import collect_inventory
+
+    sessions, _, tenant, _, _, _, _, _, _ = environment
+    monkeypatch.setattr("app.scripts.check_dossier_cutover.get_session_factory", lambda: sessions)
+    host, port = _fixture_redis_address()
+    redis = Redis(host=host, port=port, password="fixture-redis-2026")
+    storage = Minio(os.environ["TEST_IMPORT_S3_ENDPOINT"], access_key="fixtureadmin", secret_key="fixture-secret-2026", secure=False)
+    key = "imports/pending/fixture.csv"
+    await storage.make_bucket(tenant.minio_bucket)
+    try:
+        assert (await collect_inventory(redis, storage)).clear
+        await storage.put_object(tenant.minio_bucket, key, io.BytesIO(b"fixture"), length=7)
+        assert (await collect_inventory(redis, storage)).buckets_with_pending_files == 1
+    finally:
+        await storage.remove_object(tenant.minio_bucket, key)
+        await storage.remove_bucket(tenant.minio_bucket)
         await redis.aclose()
 
 

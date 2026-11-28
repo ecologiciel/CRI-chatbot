@@ -89,7 +89,12 @@ async def collect_inventory(redis, minio) -> CutoverInventory:
         prefixes.update(config.watched_folder for config in configs if config.watched_folder)
         for prefix in prefixes:
             found = False
-            async for _ in minio.list_objects(tenant.minio_bucket, prefix=prefix, recursive=True):
+            async for obj in minio.list_objects(tenant.minio_bucket, prefix=prefix, recursive=True):
+                # miniopy_async yields None for an empty page before ending.
+                if obj is None:
+                    continue
+                if not getattr(obj, "object_name", None):
+                    raise RuntimeError("Invalid object listing response")
                 found = True
                 break
             if found:

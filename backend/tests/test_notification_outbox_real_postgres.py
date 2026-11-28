@@ -314,7 +314,7 @@ async def test_legacy_stage_leaves_unmatched_event_in_queue(environment, monkeyp
 async def test_http_real_s3_and_database_import_path(environment, monkeypatch):
     sessions, engine, tenant, _, actor, _, _, _, dossier = environment
     endpoint = os.environ["TEST_IMPORT_S3_ENDPOINT"]
-    if endpoint != "127.0.0.1:19091":
+    if endpoint not in {"127.0.0.1:19091", "fixture-minio:9000"}:
         raise RuntimeError("Refusing non-fixture S3 endpoint")
     storage = Minio(
         endpoint, access_key="fixtureadmin", secret_key="fixture-secret-2026", secure=False
@@ -369,23 +369,24 @@ async def test_http_real_s3_and_database_import_path(environment, monkeypatch):
             assert replay.json()["id"] == request_id
             if os.getenv("TEST_IMPORT_ARQ") == "1":
                 db = make_url(URL)
-                if (
-                    db.host != "127.0.0.1"
-                    or db.port != 55493
-                    or not db.database.startswith("ragtest_")
-                ):
+                targets = {
+                    "127.0.0.1:19091": ("127.0.0.1", 55493, "127.0.0.1", 16389),
+                    "fixture-minio:9000": ("fixture-postgres", 5432, "fixture-redis", 6379),
+                }
+                db_host, db_port, redis_host, redis_port = targets[endpoint]
+                if db.host != db_host or db.port != db_port or not db.database.startswith("ragtest_"):
                     raise RuntimeError("Refusing non-fixture worker database")
                 worker_env = os.environ.copy()
                 worker_env.update(
                     {
                         "ENVIRONMENT": "development",
-                        "POSTGRES_HOST": "127.0.0.1",
-                        "POSTGRES_PORT": "55493",
+                        "POSTGRES_HOST": db_host,
+                        "POSTGRES_PORT": str(db_port),
                         "POSTGRES_DB": db.database,
                         "POSTGRES_USER": "fixture",
                         "POSTGRES_PASSWORD": "fixture-test",
-                        "REDIS_HOST": "127.0.0.1",
-                        "REDIS_PORT": "16389",
+                        "REDIS_HOST": redis_host,
+                        "REDIS_PORT": str(redis_port),
                         "REDIS_PASSWORD": "fixture-redis-2026",
                         "MINIO_ENDPOINT": endpoint,
                         "MINIO_ROOT_USER": "fixtureadmin",

@@ -626,6 +626,61 @@ async def test_durable_import_api_replay_and_tenant_isolation(environment, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(os.getenv("TEST_IMPORT_ARQ") != "1", reason="requires isolated Redis fixture")
+async def test_cutover_inventory_detects_all_unreconciled_stores(environment, monkeypatch):
+    from redis.asyncio import Redis
+
+    from app.scripts.check_dossier_cutover import collect_inventory
+
+    sessions, engine, tenant, _, _, _, _, _, _ = environment
+    monkeypatch.setattr("app.scripts.check_dossier_cutover.get_session_factory", lambda: sessions)
+    host, port = _fixture_redis_address()
+    redis = Redis(host=host, port=port, password="fixture-redis-2026")
+    queue = f"{tenant.slug}:notification:dossier_changes"
+    import_queue = "arq:queue:dossier-import"
+
+    class Storage:
+        pending = False
+
+        async def bucket_exists(self, bucket):
+            return bucket == tenant.minio_bucket
+
+        async def list_objects(self, bucket, prefix, recursive):
+            if self.pending and prefix == "imports/pending/":
+                yield object()
+
+    storage = Storage()
+    try:
+        clear = await collect_inventory(redis, storage)
+        assert clear.clear
+        await redis.rpush(queue, "synthetic event")
+        await redis.zadd(import_queue, {"synthetic job": 1})
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(f"INSERT INTO {tenant.db_schema}.sync_configs (id,column_mapping,schedule_cron) VALUES (:id,'{{}}','0 6 * * *')"),
+                {"id": uuid.uuid4()},
+            )
+            await conn.execute(
+                text(f"INSERT INTO {tenant.db_schema}.sync_logs (id,source_type,status) VALUES (:id,'csv','pending')"),
+                {"id": uuid.uuid4()},
+            )
+        storage.pending = True
+        result = await collect_inventory(redis, storage)
+        assert not result.clear
+        assert result.redis_notification_items == result.import_queue_items == 1
+        assert result.scheduled_configs == result.unfinished_syncs == 1
+        assert result.buckets_with_pending_files == 1
+        assert tenant.slug not in str(result)
+        await redis.delete(queue)
+        await redis.set(queue, "wrong redis type")
+        with pytest.raises(Exception, match="WRONGTYPE"):
+            await collect_inventory(redis, storage)
+    finally:
+        await redis.delete(queue, import_queue)
+        await redis.aclose()
+
+
+@pytest.mark.asyncio
 async def test_legacy_import_exception_rolls_back_every_row_and_does_not_publish(environment, monkeypatch):
     _, engine, tenant, _, _, _, _, _, dossier = environment
     sync_id = uuid.uuid4()

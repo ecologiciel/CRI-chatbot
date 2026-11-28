@@ -3,7 +3,18 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 type Source = { title?: string | null; url?: string | null; published_at?: string | null; section_path?: string[]; page_numbers?: number[]; language?: string | null };
-type ChatMessage = { role: "user" | "assistant"; content: string; sources?: Source[] };
+type ChatMessage = { role: "user" | "assistant"; content: string; sources?: Source[]; disclaimer?: string };
+
+function safeSourceUrl(value: string | null | undefined): string | null {
+  if (!value || value.length > 1000 || /[\u0000-\u0020\u007f\\]/.test(value)) return null;
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password
+      ? url.href : null;
+  } catch {
+    return null;
+  }
+}
 
 const INTRO: ChatMessage = {
   role: "assistant",
@@ -67,8 +78,8 @@ export function DemoChat({ tenantSlug }: { tenantSlug: string }) {
         const body = await response.json().catch(() => ({}));
         throw new Error(body.detail || "La réponse n’a pas pu être générée.");
       }
-      const body = await response.json() as { answer: string; sources?: Source[] };
-      setMessages((current) => [...current, { role: "assistant", content: body.answer, sources: body.sources }]);
+      const body = await response.json() as { answer: string; sources?: Source[]; disclaimer?: string };
+      setMessages((current) => [...current, { role: "assistant", content: body.answer, sources: body.sources, disclaimer: body.disclaimer }]);
     } catch (reason) {
       setMessages((current) => current.slice(0, -1));
       setInput(message);
@@ -99,7 +110,7 @@ export function DemoChat({ tenantSlug }: { tenantSlug: string }) {
                   <ul className="mt-1 space-y-1">
                     {message.sources.map((source, sourceIndex) => (
                       <li key={`${source.url ?? source.title}-${sourceIndex}`}>
-                        {source.url ? <a className="text-emerald-700 underline" href={source.url} target="_blank" rel="noreferrer">{source.title ?? "Source officielle"}</a> : source.title ?? "Source officielle"}
+                        {safeSourceUrl(source.url) ? <a className="text-emerald-700 underline" href={safeSourceUrl(source.url) ?? undefined} target="_blank" rel="noopener noreferrer">{source.title ?? "Document sans titre"}</a> : source.title ?? "Document sans titre"}
                         {source.published_at ? ` — ${source.published_at}` : ""}
                         {source.section_path?.length ? ` — ${source.section_path.join(" › ")}` : ""}
                         {source.page_numbers?.length ? ` — pages consultées : ${source.page_numbers.join(", ")}` : ""}
@@ -109,6 +120,7 @@ export function DemoChat({ tenantSlug }: { tenantSlug: string }) {
                   </ul>
                 </div>
               )}
+              {message.disclaimer && <p className="mt-2 text-xs leading-5 text-slate-600">{message.disclaimer}</p>}
             </article>
           ))}
           {sending && <p className="text-sm text-slate-500">L’assistant prépare sa réponse…</p>}

@@ -9,9 +9,9 @@ Covers:
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -35,6 +35,15 @@ from app.workers.import_dossier import (
 
 def test_import_worker_has_its_own_queue():
     assert WorkerSettings.queue_name == "arq:queue:dossier-import"
+
+
+@pytest.fixture(autouse=True)
+def mock_import_lock(monkeypatch):
+    @asynccontextmanager
+    async def unlocked(_tenant):
+        yield
+
+    monkeypatch.setattr("app.workers.import_dossier.serialized_tenant_import", unlocked)
 
 
 @pytest.mark.asyncio
@@ -184,6 +193,7 @@ def _make_import_report(
     report.rows_errored = rows_errored
     report.errors = []
     report.duration_seconds = 1.5
+    report.notifications_published = 1
     return report
 
 
@@ -380,12 +390,7 @@ class TestTaskImportDossier:
 
         assert result["status"] == "completed"
         assert result["notifications_published"] == 1
-        mock_redis.rpush.assert_called_once()
-        call_args = mock_redis.rpush.call_args
-        assert call_args[0][0] == f"{TEST_TENANT_SLUG}:notification:dossier_changes"
-        payload = json.loads(call_args[0][1])
-        assert payload["old_statut"] == "en_attente"
-        assert payload["new_statut"] == "valide"
+        mock_redis.rpush.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_csv_file_uses_parse_csv(self):

@@ -16,12 +16,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import os
 import tempfile
 import time
 import uuid
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
@@ -29,7 +28,7 @@ import structlog
 from arq.connections import RedisSettings
 from arq.cron import cron
 from miniopy_async.commonconfig import CopySource
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.core.arq import DOSSIER_IMPORT_HEARTBEAT, DOSSIER_IMPORT_QUEUE
 from app.core.config import get_settings
@@ -109,6 +108,39 @@ async def task_import_dossier(
     triggered_by: str | None = None,
     expected_file_hash: str | None = None,
 ) -> dict:
+    """Serialize imports per institution before reading or validating files."""
+    from app.core.tenant import TenantResolver
+
+    tenant = await TenantResolver.from_slug(tenant_slug)
+    async with serialized_tenant_import(tenant):
+        return await _task_import_dossier(
+            ctx, file_path, sync_config_id, tenant_slug, triggered_by, expected_file_hash
+        )
+
+
+@asynccontextmanager
+async def serialized_tenant_import(tenant):
+    """Hold lifecycle and per-institution transaction locks throughout a job."""
+    from app.core.database import get_session_factory
+    from app.core.tenant_lifecycle import lock_active_tenant
+
+    async with get_session_factory()() as session:
+        await lock_active_tenant(session, tenant)
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"dossier-import:{tenant.id}"},
+        )
+        yield
+
+
+async def _task_import_dossier(
+    ctx: dict,
+    file_path: str,
+    sync_config_id: str | None,
+    tenant_slug: str,
+    triggered_by: str | None = None,
+    expected_file_hash: str | None = None,
+) -> dict:
     """Download file from MinIO, validate, parse, and import dossiers.
 
     Args:
@@ -125,9 +157,7 @@ async def task_import_dossier(
         Dict with status, sync_log_id, row counts, and notifications_published.
     """
     from app.core.minio import get_object_bytes
-    from app.core.redis import get_redis
     from app.core.tenant import TenantResolver
-    from app.models.dossier import DossierHistory
     from app.models.sync import SyncConfig, SyncLog
     from app.services.dossier.import_service import get_dossier_import_service
 
@@ -255,32 +285,9 @@ async def task_import_dossier(
         # 8. Import dossiers (handles SyncLog running → completed internally)
         report = await import_service.import_dossiers(rows, sync_log_id, tenant)
 
-        # 9. Publish status change notifications to Redis
-        notifications_published = 0
-        async with tenant.db_session() as session:
-            result = await session.execute(
-                select(DossierHistory).where(
-                    DossierHistory.sync_log_id == sync_log_id,
-                    DossierHistory.field_changed == "statut",
-                ),
-            )
-            status_changes = result.scalars().all()
-
-        if status_changes:
-            redis = get_redis()
-            notification_key = f"{tenant.slug}:notification:dossier_changes"
-            for change in status_changes:
-                notification = json.dumps(
-                    {
-                        "dossier_id": str(change.dossier_id),
-                        "old_statut": change.old_value,
-                        "new_statut": change.new_value,
-                        "sync_log_id": str(sync_log_id),
-                        "changed_at": change.changed_at.isoformat() if change.changed_at else None,
-                    }
-                )
-                await redis.rpush(notification_key, notification)
-                notifications_published += 1
+        # The service publishes after commit. A second publication here used
+        # to duplicate events and omit the contact ID.
+        notifications_published = report.notifications_published
 
         duration = round(time.monotonic() - start, 1)
         log.info(

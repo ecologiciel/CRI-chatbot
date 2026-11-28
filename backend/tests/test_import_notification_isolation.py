@@ -59,6 +59,21 @@ async def test_simultaneous_imports_publish_only_their_own_events(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_failed_publish_is_reported_as_unknown_without_leaking_exception(monkeypatch):
+    tenant = TenantContext(uuid.uuid4(), "first", "First", "active", None)
+    pipeline = MagicMock()
+    pipeline.execute = AsyncMock(side_effect=TimeoutError("sensitive-test-details"))
+    redis = MagicMock(pipeline=MagicMock(return_value=pipeline))
+    monkeypatch.setattr("app.core.redis.get_redis", lambda: redis)
+    service = DossierImportService()
+    logger = MagicMock()
+    service._logger = logger
+    result = await service._publish_notifications(tenant, [{"dossier_id": "fixture"}])
+    assert result is None
+    assert "sensitive-test-details" not in repr(logger.mock_calls)
+
+
+@pytest.mark.asyncio
 async def test_postgres_imports_keep_events_with_their_institution(monkeypatch):
     url = os.getenv("TEST_IMPORT_ISOLATION_DB_URL")
     if not url:

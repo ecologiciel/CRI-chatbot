@@ -10,10 +10,14 @@ from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.core.database import set_tenant_search_path
+from app.core.tenant import TenantContext
+from app.core.tenant_lifecycle import lock_active_tenant
 from app.models.admin import Admin
 from app.models.audit import AuditLog
 from app.models.dossier_import_request import DossierImportRequest
-from app.models.enums import AdminRole, TenantStatus
+from app.models.enums import AdminRole, SyncStatus, TenantStatus
+from app.models.sync import SyncLog
 from app.models.tenant import Tenant
 
 
@@ -23,6 +27,110 @@ class ImportClaim:
     tenant_id: uuid.UUID
     token: uuid.UUID
     sync_log_id: uuid.UUID
+
+
+class ImportClaimLostError(RuntimeError):
+    """The claim was consumed, expired or is no longer authorized."""
+
+
+@dataclass(frozen=True, slots=True)
+class ImportExecution:
+    tenant: TenantContext
+    actor_id: uuid.UUID
+    object_key: str
+    file_sha256: str
+    file_size: int
+    sync_config_id: uuid.UUID | None
+
+
+async def reserve_import_execution(
+    session: AsyncSession, claim: ImportClaim, *, minimum_seconds: int = 660
+) -> ImportExecution:
+    """Atomically consume a claim before executing; never permit a replay."""
+    if not 1 <= minimum_seconds <= 3600:
+        raise ValueError("Invalid execution margin")
+    snapshot = (
+        await session.execute(
+            select(DossierImportRequest, Tenant)
+            .join(Tenant, Tenant.id == DossierImportRequest.tenant_id)
+            .where(
+                DossierImportRequest.id == claim.id,
+                DossierImportRequest.tenant_id == claim.tenant_id,
+            )
+        )
+    ).one_or_none()
+    if snapshot is None:
+        raise ImportClaimLostError("Import unavailable")
+    request, tenant_row = snapshot
+    tenant = TenantContext(
+        tenant_row.id, tenant_row.slug, tenant_row.name, tenant_row.status.value, None
+    )
+    await lock_active_tenant(session, tenant)
+    tenant_row = (
+        await session.execute(
+            select(Tenant)
+            .where(Tenant.id == claim.tenant_id)
+            .with_for_update(read=True)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    actor = (
+        await session.execute(
+            select(Admin).where(Admin.id == request.actor_id).with_for_update(read=True)
+        )
+    ).scalar_one_or_none()
+    if (
+        tenant_row is None
+        or tenant_row.status != TenantStatus.active
+        or actor is None
+        or not actor.is_active
+        or actor.role not in {AdminRole.super_admin, AdminRole.admin_tenant}
+        or (actor.role != AdminRole.super_admin and actor.tenant_id != claim.tenant_id)
+    ):
+        raise ImportClaimLostError("Import authorization changed")
+    reserved = (
+        await session.execute(
+            update(DossierImportRequest)
+            .where(
+                DossierImportRequest.id == claim.id,
+                DossierImportRequest.tenant_id == claim.tenant_id,
+                DossierImportRequest.state == "processing",
+                DossierImportRequest.lease_token == claim.token,
+                DossierImportRequest.sync_log_id == claim.sync_log_id,
+                DossierImportRequest.execution_started_at.is_(None),
+                DossierImportRequest.lease_until
+                > func.clock_timestamp() + timedelta(seconds=minimum_seconds),
+            )
+            .values(execution_started_at=func.clock_timestamp(), updated_at=func.clock_timestamp())
+            .returning(
+                DossierImportRequest.actor_id,
+                DossierImportRequest.object_key,
+                DossierImportRequest.file_sha256,
+                DossierImportRequest.file_size,
+                DossierImportRequest.sync_config_id,
+            )
+        )
+    ).one_or_none()
+    if reserved is None:
+        raise ImportClaimLostError("Import attempt unavailable")
+    session.add(
+        AuditLog(
+            tenant_slug=tenant.slug,
+            user_type="system",
+            action="import_started",
+            resource_type="dossier_import",
+            resource_id=str(claim.id),
+        )
+    )
+    await session.flush()
+    return ImportExecution(
+        tenant,
+        reserved.actor_id,
+        reserved.object_key,
+        reserved.file_sha256,
+        reserved.file_size,
+        reserved.sync_config_id,
+    )
 
 
 async def claim_next_import(
@@ -168,3 +276,107 @@ async def quarantine_expired_imports(session: AsyncSession, *, limit: int = 100)
         )
     await session.flush()
     return len(rows)
+
+
+async def quarantine_import_claim(session: AsyncSession, claim: ImportClaim) -> None:
+    """Place a failed or uncertain claimed execution in review, with audit."""
+    result = (
+        await session.execute(
+            update(DossierImportRequest)
+            .where(
+                DossierImportRequest.id == claim.id,
+                DossierImportRequest.tenant_id == claim.tenant_id,
+                DossierImportRequest.state == "processing",
+                DossierImportRequest.lease_token == claim.token,
+                DossierImportRequest.sync_log_id == claim.sync_log_id,
+                DossierImportRequest.lease_until > func.clock_timestamp(),
+            )
+            .values(
+                state="review",
+                outcome_code="execution_unconfirmed",
+                lease_token=None,
+                lease_until=None,
+                updated_at=func.clock_timestamp(),
+            )
+            .returning(DossierImportRequest.id)
+        )
+    ).scalar_one_or_none()
+    if result is None:
+        raise ImportClaimLostError("Import claim unavailable")
+    slug = await session.scalar(select(Tenant.slug).where(Tenant.id == claim.tenant_id))
+    if slug is None:
+        raise ImportClaimLostError("Institution unavailable")
+    session.add(
+        AuditLog(
+            tenant_slug=slug,
+            user_type="system",
+            action="import_review",
+            resource_type="dossier_import",
+            resource_id=str(claim.id),
+        )
+    )
+    await session.flush()
+
+
+async def finalize_import_from_journal(session: AsyncSession, claim: ImportClaim) -> str:
+    """Finalize only from the matching, completed tenant journal entry."""
+    tenant_row = (
+        await session.execute(select(Tenant).where(Tenant.id == claim.tenant_id))
+    ).scalar_one_or_none()
+    if tenant_row is None:
+        raise ImportClaimLostError("Institution unavailable")
+    tenant = TenantContext(
+        tenant_row.id, tenant_row.slug, tenant_row.name, tenant_row.status.value, None
+    )
+    await lock_active_tenant(session, tenant)
+    event = (
+        await session.execute(
+            select(DossierImportRequest)
+            .where(
+                DossierImportRequest.id == claim.id,
+                DossierImportRequest.tenant_id == claim.tenant_id,
+                DossierImportRequest.state == "processing",
+                DossierImportRequest.lease_token == claim.token,
+                DossierImportRequest.sync_log_id == claim.sync_log_id,
+                DossierImportRequest.execution_started_at.is_not(None),
+                DossierImportRequest.lease_until > func.clock_timestamp(),
+            )
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if event is None:
+        raise ImportClaimLostError("Import claim unavailable")
+    session.sync_session.info["tenant_schema"] = tenant.db_schema
+    await set_tenant_search_path(session, tenant.db_schema)
+    log = (
+        await session.execute(
+            select(SyncLog).where(SyncLog.id == claim.sync_log_id).with_for_update(read=True)
+        )
+    ).scalar_one_or_none()
+    if (
+        log is None
+        or log.status != SyncStatus.completed
+        or log.file_hash != event.file_sha256
+        or log.file_name != event.object_key.rsplit("/", 1)[-1]
+        or log.triggered_by != event.actor_id
+    ):
+        raise ImportClaimLostError("Completed import journal not verified")
+    event.state = "completed"
+    event.outcome_code = (
+        "duplicate" if (log.error_details or {}).get("skipped") == "duplicate hash" else "imported"
+    )
+    event.lease_token = None
+    event.lease_until = None
+    event.updated_at = func.clock_timestamp()
+    session.add(
+        AuditLog(
+            tenant_slug=tenant.slug,
+            user_type="system",
+            action="import_completed",
+            resource_type="dossier_import",
+            resource_id=str(event.id),
+            details={"outcome": event.outcome_code},
+        )
+    )
+    await session.flush()
+    return event.state

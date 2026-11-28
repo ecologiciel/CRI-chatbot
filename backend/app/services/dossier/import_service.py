@@ -31,19 +31,22 @@ from typing import Any
 
 import structlog
 from openpyxl import load_workbook
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.config import get_settings
 from app.core.metrics import IMPORT_DURATION, IMPORT_ROWS
 from app.core.tenant import TenantContext
 from app.core.tenant_lifecycle import lock_active_tenant
+from app.models.admin import Admin
 from app.models.audit import AuditLog
 from app.models.contact import Contact
 from app.models.dossier import Dossier, DossierHistory
-from app.models.enums import DossierStatut, SyncStatus
+from app.models.dossier_import_request import DossierImportRequest
+from app.models.enums import AdminRole, DossierStatut, SyncStatus
 from app.models.notification_transition import NotificationTransition
 from app.models.sync import SyncLog
 from app.services.contact.phone_identity import phone_variants
+from app.services.dossier.import_leases import ImportClaim, ImportClaimLostError
 
 logger = structlog.get_logger()
 
@@ -665,6 +668,7 @@ class DossierImportService:
         rows: list[DossierImportRow],
         sync_log_id: uuid.UUID,
         tenant: TenantContext,
+        import_claim: ImportClaim | None = None,
     ) -> ImportReport:
         """Import sanitised rows into the tenant's dossier table.
 
@@ -687,11 +691,53 @@ class DossierImportService:
         async with tenant.db_session() as session:
             if durable_notifications:
                 await lock_active_tenant(session, tenant)
+            if import_claim is not None:
+                if (
+                    not durable_notifications
+                    or import_claim.tenant_id != tenant.id
+                    or import_claim.sync_log_id != sync_log_id
+                ):
+                    raise ImportClaimLostError("Import mode or identity changed")
+                request = (
+                    await session.execute(
+                        select(DossierImportRequest)
+                        .where(
+                            DossierImportRequest.id == import_claim.id,
+                            DossierImportRequest.tenant_id == tenant.id,
+                            DossierImportRequest.state == "processing",
+                            DossierImportRequest.lease_token == import_claim.token,
+                            DossierImportRequest.sync_log_id == sync_log_id,
+                            DossierImportRequest.execution_started_at.is_not(None),
+                            DossierImportRequest.lease_until > func.clock_timestamp(),
+                        )
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if request is None:
+                    raise ImportClaimLostError("Import claim unavailable")
+                actor = (
+                    await session.execute(
+                        select(Admin).where(Admin.id == request.actor_id).with_for_update(read=True)
+                    )
+                ).scalar_one_or_none()
+                if (
+                    actor is None
+                    or not actor.is_active
+                    or actor.role not in {AdminRole.super_admin, AdminRole.admin_tenant}
+                    or (actor.role != AdminRole.super_admin and actor.tenant_id != tenant.id)
+                ):
+                    raise ImportClaimLostError("Import authorization changed")
             # Mark SyncLog as running
             sync_log_result = await session.execute(
                 select(SyncLog).where(SyncLog.id == sync_log_id),
             )
             sync_log = sync_log_result.scalar_one_or_none()
+            if import_claim is not None and (
+                sync_log is None
+                or sync_log.triggered_by != request.actor_id
+                or sync_log.file_hash != request.file_sha256
+            ):
+                raise ImportClaimLostError("Import journal does not match")
             if sync_log:
                 sync_log.status = SyncStatus.running
                 sync_log.started_at = datetime.utcnow()
@@ -719,6 +765,18 @@ class DossierImportService:
                 sync_log.rows_errored = report.rows_errored
                 if report.errors:
                     sync_log.error_details = {"errors": report.errors}
+
+            if import_claim is not None:
+                valid = await session.scalar(
+                    select(DossierImportRequest.id).where(
+                        DossierImportRequest.id == import_claim.id,
+                        DossierImportRequest.state == "processing",
+                        DossierImportRequest.lease_token == import_claim.token,
+                        DossierImportRequest.lease_until > func.clock_timestamp(),
+                    )
+                )
+                if valid is None:
+                    raise ImportClaimLostError("Import lease expired before commit")
 
         # Publish status-change events to Redis for notification worker
         if pending_notifications and not durable_notifications:

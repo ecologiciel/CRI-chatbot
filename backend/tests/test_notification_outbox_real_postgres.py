@@ -38,7 +38,13 @@ from app.services.dossier.import_intent import (
     register_import_intent,
     upload_durable_import,
 )
-from app.services.dossier.import_leases import claim_next_import, quarantine_expired_imports
+from app.services.dossier.import_leases import (
+    ImportClaimLostError,
+    claim_next_import,
+    finalize_import_from_journal,
+    quarantine_expired_imports,
+    reserve_import_execution,
+)
 from app.services.dossier.import_service import DossierImportRow, DossierImportService
 from app.services.notification.delivery import deliver_notification
 from app.services.notification.leases import (
@@ -59,6 +65,7 @@ from app.services.notification.service import NotificationEventType
 from app.services.notification.transition_processor import process_next_transition
 from app.services.tenant.provisioning import TenantProvisioningService
 from app.services.whatsapp.conversation_lock import lock_for_acceptance
+from app.workers.import_dossier import process_one_durable_import
 from app.workers.notification_outbox import (
     convert_one_transition,
     drain_notifications,
@@ -67,6 +74,263 @@ from app.workers.notification_outbox import (
 
 URL = os.getenv("TEST_NOTIFICATION_OUTBOX_DB_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="requires disposable migrated PostgreSQL")
+
+
+async def _queue_durable_import(
+    environment, monkeypatch, payload=b"numero,statut\nfixture,valide\n"
+):
+    _, _, tenant, _, actor, _, _, _, _ = environment
+    intent = await register_import_intent(
+        tenant,
+        actor_id=actor,
+        request_key=uuid.uuid4(),
+        extension=".csv",
+        file_sha256=hashlib.sha256(payload).hexdigest(),
+        file_size=len(payload),
+        sync_config_id=None,
+    )
+    monkeypatch.setattr(
+        "app.services.dossier.import_intent._read_stored_import", AsyncMock(return_value=payload)
+    )
+    await confirm_import_uploaded(tenant, actor_id=actor, event_id=intent.id)
+    settings = get_settings().model_copy(
+        update={"notification_outbox_enabled": True, "dossier_durable_import_enabled": True}
+    )
+    monkeypatch.setattr("app.workers.import_dossier.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.dossier.import_service.get_settings", lambda: settings)
+    return intent
+
+
+@pytest.mark.asyncio
+async def test_durable_import_worker_applies_once_with_stable_journal(environment, monkeypatch):
+    _, engine, tenant, _, _, _, _, _, dossier = environment
+    intent = await _queue_durable_import(environment, monkeypatch)
+    assert await process_one_durable_import({}) == "completed"
+    assert await process_one_durable_import({}) == "empty"
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT state,attempts,sync_log_id,outcome_code FROM public.dossier_import_requests WHERE id=:id"
+                ),
+                {"id": intent.id},
+            )
+        ).one()
+        assert (
+            row.state == "completed"
+            and row.attempts == 1
+            and row.sync_log_id is not None
+            and row.outcome_code == "imported"
+        )
+        assert (
+            await conn.scalar(
+                text(f"SELECT statut FROM {tenant.db_schema}.dossiers WHERE id=:id"),
+                {"id": dossier},
+            )
+            == "valide"
+        )
+        assert (
+            await conn.scalar(
+                text("SELECT count(*) FROM public.notification_transitions WHERE tenant_id=:id"),
+                {"id": tenant.id},
+            )
+            == 1
+        )
+        assert (
+            await conn.scalar(
+                text(f"SELECT status FROM {tenant.db_schema}.sync_logs WHERE id=:id"),
+                {"id": row.sync_log_id},
+            )
+            == "completed"
+        )
+
+
+@pytest.mark.asyncio
+async def test_durable_import_rechecks_actor_before_data_commit(environment, monkeypatch):
+    _, engine, tenant, _, actor, _, _, _, dossier = environment
+    intent = await _queue_durable_import(environment, monkeypatch)
+
+    async def read_and_revoke(*args, **kwargs):
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE public.admins SET is_active=false WHERE id=:id"), {"id": actor}
+            )
+        return b"numero,statut\nfixture,valide\n"
+
+    monkeypatch.setattr("app.services.dossier.import_intent._read_stored_import", read_and_revoke)
+    assert await process_one_durable_import({}) == "review"
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT state FROM public.dossier_import_requests WHERE id=:id"),
+                {"id": intent.id},
+            )
+            == "review"
+        )
+        assert (
+            await conn.scalar(
+                text(f"SELECT statut FROM {tenant.db_schema}.dossiers WHERE id=:id"),
+                {"id": dossier},
+            )
+            == "rejete"
+        )
+        assert (
+            await conn.scalar(
+                text("SELECT count(*) FROM public.notification_transitions WHERE tenant_id=:id"),
+                {"id": tenant.id},
+            )
+            == 0
+        )
+
+
+@pytest.mark.asyncio
+async def test_expired_import_rolls_back_dossier_and_transition(environment, monkeypatch):
+    sessions, engine, tenant, _, _, _, _, _, dossier = environment
+    intent = await _queue_durable_import(environment, monkeypatch)
+
+    async def shorten_lease(*args, **kwargs):
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE public.dossier_import_requests SET lease_until=clock_timestamp()+interval '1 second' WHERE id=:id"
+                ),
+                {"id": intent.id},
+            )
+        return b"numero,statut\nfixture,valide\n"
+
+    original = DossierImportService._process_batch
+
+    async def slow_batch(self, *args, **kwargs):
+        await original(self, *args, **kwargs)
+        await asyncio.sleep(2)
+
+    monkeypatch.setattr("app.services.dossier.import_intent._read_stored_import", shorten_lease)
+    monkeypatch.setattr(DossierImportService, "_process_batch", slow_batch)
+    assert await process_one_durable_import({}) == "await_reaper"
+    async with sessions.begin() as session:
+        assert await quarantine_expired_imports(session) == 1
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT state FROM public.dossier_import_requests WHERE id=:id"),
+                {"id": intent.id},
+            )
+            == "review"
+        )
+        assert (
+            await conn.scalar(
+                text(f"SELECT statut FROM {tenant.db_schema}.dossiers WHERE id=:id"),
+                {"id": dossier},
+            )
+            == "rejete"
+        )
+        assert (
+            await conn.scalar(
+                text("SELECT count(*) FROM public.notification_transitions WHERE tenant_id=:id"),
+                {"id": tenant.id},
+            )
+            == 0
+        )
+
+
+@pytest.mark.asyncio
+async def test_durable_import_rejects_changed_stored_file(environment, monkeypatch):
+    _, engine, tenant, _, _, _, _, _, dossier = environment
+    intent = await _queue_durable_import(environment, monkeypatch)
+    monkeypatch.setattr(
+        "app.services.dossier.import_intent._read_stored_import",
+        AsyncMock(return_value=b"numero,statut\nfixture,rejete\n"),
+    )
+    assert await process_one_durable_import({}) == "review"
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT state FROM public.dossier_import_requests WHERE id=:id"),
+                {"id": intent.id},
+            )
+            == "review"
+        )
+        assert (
+            await conn.scalar(
+                text(f"SELECT statut FROM {tenant.db_schema}.dossiers WHERE id=:id"),
+                {"id": dossier},
+            )
+            == "rejete"
+        )
+        assert (
+            await conn.scalar(
+                text("SELECT count(*) FROM public.notification_transitions WHERE tenant_id=:id"),
+                {"id": tenant.id},
+            )
+            == 0
+        )
+
+
+@pytest.mark.asyncio
+async def test_import_execution_reservation_rolls_back_when_audit_fails(environment, monkeypatch):
+    sessions, engine, _, _, _, _, _, _, _ = environment
+    intent = await _queue_durable_import(environment, monkeypatch)
+    async with sessions.begin() as session:
+        claim = await claim_next_import(session)
+    constraint = "test_import_execution_audit"
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    f"ALTER TABLE public.audit_logs ADD CONSTRAINT {constraint} CHECK (action <> 'import_started')"
+                )
+            )
+        with pytest.raises(IntegrityError):
+            async with sessions.begin() as session:
+                await reserve_import_execution(session, claim)
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(f"ALTER TABLE public.audit_logs DROP CONSTRAINT IF EXISTS {constraint}")
+            )
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text(
+                    "SELECT execution_started_at FROM public.dossier_import_requests WHERE id=:id"
+                ),
+                {"id": intent.id},
+            )
+            is None
+        )
+    async with sessions.begin() as session:
+        assert await reserve_import_execution(session, claim) is not None
+
+
+@pytest.mark.asyncio
+async def test_import_reservation_is_single_use_and_requires_matching_journal(
+    environment, monkeypatch
+):
+    sessions, engine, _, _, _, _, _, _, _ = environment
+    await _queue_durable_import(environment, monkeypatch)
+    async with sessions.begin() as session:
+        claim = await claim_next_import(session)
+
+    async def reserve():
+        try:
+            async with sessions.begin() as session:
+                return await reserve_import_execution(session, claim)
+        except ImportClaimLostError:
+            return None
+
+    results = await asyncio.gather(*(reserve() for _ in range(5)))
+    assert sum(result is not None for result in results) == 1
+    with pytest.raises(ImportClaimLostError):
+        async with sessions.begin() as session:
+            await finalize_import_from_journal(session, claim)
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT state FROM public.dossier_import_requests WHERE id=:id"),
+                {"id": claim.id},
+            )
+            == "processing"
+        )
 
 
 @pytest.mark.asyncio

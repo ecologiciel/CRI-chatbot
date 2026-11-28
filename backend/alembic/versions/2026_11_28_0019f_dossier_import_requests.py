@@ -35,6 +35,7 @@ def upgrade() -> None:
         sa.Column("attempts", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("lease_token", sa.UUID()),
         sa.Column("lease_until", sa.DateTime(timezone=True)),
+        sa.Column("execution_started_at", sa.DateTime(timezone=True)),
         sa.Column("sync_log_id", sa.UUID()),
         sa.Column("outcome_code", sa.String(64)),
         sa.Column(

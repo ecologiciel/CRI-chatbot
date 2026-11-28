@@ -94,6 +94,9 @@ class Settings(BaseSettings):
     notification_outbox_enabled: bool = Field(
         default=False, description="Enable staged durable dossier notifications"
     )
+    dossier_durable_import_enabled: bool = Field(
+        default=False, description="Enable durable dossier import processing"
+    )
     whatsapp_tenant_webhook_enabled: bool = Field(
         default=False, description="Enable institution-specific durable webhook endpoints"
     )

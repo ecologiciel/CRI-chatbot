@@ -136,6 +136,74 @@ async def serialized_tenant_import(tenant):
         yield
 
 
+async def process_one_durable_import(ctx: dict) -> str:
+    """Run one committed claim and never replay an uncertain execution."""
+    from app.core.database import get_session_factory
+    from app.services.dossier.import_leases import (
+        ImportClaimLostError,
+        claim_next_import,
+        finalize_import_from_journal,
+        quarantine_import_claim,
+        reserve_import_execution,
+    )
+
+    settings = get_settings()
+    if not settings.dossier_durable_import_enabled or not settings.notification_outbox_enabled:
+        return "disabled"
+    factory = get_session_factory()
+    async with factory() as session:
+        claim = await claim_next_import(session, lease_seconds=900)
+        await session.commit()
+    if claim is None:
+        return "empty"
+    try:
+        async with factory() as session:
+            execution = await reserve_import_execution(session, claim, minimum_seconds=660)
+            await session.commit()
+    except Exception as exc:
+        logger.warning("durable_import_reservation_failed", error_type=type(exc).__name__)
+        return "await_reaper"
+    try:
+        async with asyncio.timeout(600), serialized_tenant_import(execution.tenant):
+            await _task_import_dossier(
+                ctx,
+                execution.object_key,
+                str(execution.sync_config_id) if execution.sync_config_id else None,
+                execution.tenant.slug,
+                str(execution.actor_id),
+                expected_file_hash=execution.file_sha256,
+                expected_file_size=execution.file_size,
+                import_claim=claim,
+            )
+        async with factory() as session:
+            await finalize_import_from_journal(session, claim)
+            await session.commit()
+        return "completed"
+    except Exception as exc:
+        logger.warning("durable_import_execution_failed", error_type=type(exc).__name__)
+        try:
+            async with factory() as session:
+                await quarantine_import_claim(session, claim)
+                await session.commit()
+            return "review"
+        except ImportClaimLostError:
+            return "await_reaper"
+        except Exception as mark_exc:
+            logger.error("durable_import_quarantine_failed", error_type=type(mark_exc).__name__)
+            return "await_reaper"
+
+
+async def recover_expired_durable_imports(ctx: dict) -> int:
+    """Quarantine expired claims even when intake has been disabled."""
+    from app.core.database import get_session_factory
+    from app.services.dossier.import_leases import quarantine_expired_imports
+
+    async with get_session_factory()() as session:
+        count = await quarantine_expired_imports(session)
+        await session.commit()
+    return count
+
+
 async def _task_import_dossier(
     ctx: dict,
     file_path: str,
@@ -143,6 +211,8 @@ async def _task_import_dossier(
     tenant_slug: str,
     triggered_by: str | None = None,
     expected_file_hash: str | None = None,
+    expected_file_size: int | None = None,
+    import_claim=None,
 ) -> dict:
     """Download file from MinIO, validate, parse, and import dossiers.
 
@@ -175,13 +245,25 @@ async def _task_import_dossier(
 
     # 1. Resolve tenant
     tenant = await TenantResolver.from_slug(tenant_slug)
+    if import_claim is not None and (
+        tenant.id != import_claim.tenant_id
+        or expected_file_hash is None
+        or expected_file_size is None
+    ):
+        raise RuntimeError("Durable import identity unavailable")
 
     # 2. Create SyncLog (status=pending)
     source_type = _source_type_from_ext(ext)
     file_name = file_path.rsplit("/", 1)[-1] if "/" in file_path else file_path
 
     async with tenant.db_session() as session:
+        if (
+            import_claim is not None
+            and await session.get(SyncLog, import_claim.sync_log_id) is not None
+        ):
+            raise RuntimeError("Durable import journal already exists")
         sync_log = SyncLog(
+            id=import_claim.sync_log_id if import_claim is not None else uuid.uuid4(),
             source_type=source_type,
             file_name=file_name,
             status=SyncStatus.pending,
@@ -195,7 +277,14 @@ async def _task_import_dossier(
 
     # 3. Download file from MinIO to a temp file
     try:
-        file_bytes = await get_object_bytes(tenant.minio_bucket, file_path)
+        if import_claim is None:
+            file_bytes = await get_object_bytes(tenant.minio_bucket, file_path)
+        else:
+            from app.services.dossier.import_intent import _read_stored_import
+
+            file_bytes = await _read_stored_import(
+                tenant.minio_bucket, file_path, limit=expected_file_size
+            )
     except Exception:
         async with tenant.db_session() as session:
             sl = await session.get(SyncLog, sync_log_id)
@@ -204,7 +293,7 @@ async def _task_import_dossier(
                 sl.completed_at = datetime.now(UTC)
                 sl.error_details = {"error": "source_download_failed"}
         raise
-    if (
+    if (expected_file_size is not None and len(file_bytes) != expected_file_size) or (
         expected_file_hash is not None
         and hashlib.sha256(file_bytes).hexdigest() != expected_file_hash
     ):
@@ -286,7 +375,12 @@ async def _task_import_dossier(
         rows = [import_service.sanitize_row(row) for row in rows]
 
         # 8. Import dossiers (handles SyncLog running → completed internally)
-        report = await import_service.import_dossiers(rows, sync_log_id, tenant)
+        if import_claim is None:
+            report = await import_service.import_dossiers(rows, sync_log_id, tenant)
+        else:
+            report = await import_service.import_dossiers(
+                rows, sync_log_id, tenant, import_claim=import_claim
+            )
 
         # The service publishes after commit. A second publication here used
         # to duplicate events and omit the contact ID.
@@ -315,7 +409,7 @@ async def _task_import_dossier(
 
     except Exception as exc:
         duration = round(time.monotonic() - start, 1)
-        log.error("import_dossier_failed", error=str(exc), duration_s=duration)
+        log.error("import_dossier_failed", error_type=type(exc).__name__, duration_s=duration)
 
         # Best-effort: mark SyncLog as failed
         try:
@@ -324,10 +418,10 @@ async def _task_import_dossier(
             t = await TenantResolver.from_slug(tenant_slug)
             async with t.db_session() as session:
                 sl = await session.get(SyncLog, sync_log_id)
-                if sl and sl.status != SyncStatus.failed:
+                if sl and sl.status not in {SyncStatus.failed, SyncStatus.completed}:
                     sl.status = SyncStatus.failed
                     sl.completed_at = datetime.now(UTC)
-                    sl.error_details = {"error": str(exc)[:500]}
+                    sl.error_details = {"error_type": type(exc).__name__}
         except Exception:
             log.warning("failed_to_set_error_status")
 
@@ -568,6 +662,8 @@ class WorkerSettings:
     queue_name = DOSSIER_IMPORT_QUEUE
     cron_jobs = [
         cron(task_scheduled_import_all, hour=6, minute=0),  # Daily 06:00 UTC
+        cron(process_one_durable_import, second={0, 10, 20, 30, 40, 50}),
+        cron(recover_expired_durable_imports, minute=set(range(0, 60, 5))),
     ]
     on_startup = startup
     on_shutdown = shutdown

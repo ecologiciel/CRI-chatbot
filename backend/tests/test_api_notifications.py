@@ -166,6 +166,60 @@ def _headers() -> dict:
     }
 
 
+class TestDurableNotificationRequestAccess:
+    @pytest.mark.asyncio
+    async def test_viewer_cannot_list_requests(self):
+        _setup_overrides(role=AdminRole.viewer.value)
+        try:
+            with patch("app.core.middleware.TenantResolver") as resolver:
+                resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.get(
+                        "/api/v1/notifications/requests", headers=_headers()
+                    )
+            assert response.status_code == 403
+        finally:
+            _clear_overrides()
+
+    @pytest.mark.asyncio
+    async def test_disabled_returns_503_without_querying_database(self):
+        _setup_overrides()
+        try:
+            with patch("app.core.middleware.TenantResolver") as resolver:
+                resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+                with patch("app.api.v1.notifications.get_settings") as settings:
+                    settings.return_value.notification_outbox_enabled = False
+                    async with AsyncClient(
+                        transport=ASGITransport(app=app), base_url="http://test"
+                    ) as client:
+                        response = await client.get(
+                            "/api/v1/notifications/requests", headers=_headers()
+                        )
+            assert response.status_code == 503
+        finally:
+            _clear_overrides()
+
+    @pytest.mark.asyncio
+    async def test_invalid_review_decision_rejected(self):
+        _setup_overrides(role=AdminRole.supervisor.value)
+        try:
+            with patch("app.core.middleware.TenantResolver") as resolver:
+                resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.post(
+                        f"/api/v1/notifications/requests/{uuid.uuid4()}/review",
+                        headers=_headers(),
+                        json={"action": "resolve"},
+                    )
+            assert response.status_code == 422
+        finally:
+            _clear_overrides()
+
+
 # ---------------------------------------------------------------------------
 # GET /notifications — History
 # ---------------------------------------------------------------------------

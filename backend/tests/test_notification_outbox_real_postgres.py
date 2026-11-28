@@ -12,9 +12,17 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.api.v1.notifications import (
+    DurableNotificationRequest,
+    NotificationReviewRequest,
+    create_notification_request,
+    list_notification_requests,
+    review_notification_request,
+)
 from app.core.config import get_settings
 from app.core.exceptions import TenantRetentionConflictError
 from app.core.tenant import TenantContext
+from app.schemas.auth import AdminTokenPayload
 from app.services.crypto.kms import KMSService
 from app.services.crypto.versioned_envelope import VersionedEnvelopeService
 from app.services.notification.delivery import deliver_notification
@@ -38,6 +46,116 @@ from app.workers.notification_outbox import process_one_notification
 
 URL = os.getenv("TEST_NOTIFICATION_OUTBOX_DB_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="requires disposable migrated PostgreSQL")
+
+
+@pytest.mark.asyncio
+async def test_durable_api_registration_listing_and_review(environment, monkeypatch):
+    sessions, _, tenant, _, actor, supervisor, contact, _, dossier = environment
+    settings = get_settings().model_copy(
+        update={"notification_outbox_enabled": True, "kms_master_key": "07" * 32}
+    )
+    monkeypatch.setattr("app.api.v1.notifications.get_settings", lambda: settings)
+    monkeypatch.setattr("app.api.v1.notifications.get_session_factory", lambda: sessions)
+
+    def admin(ident, role):
+        return AdminTokenPayload(
+            sub=str(ident),
+            role=role,
+            tenant_id=str(tenant.id),
+            exp=9999999999,
+            iat=0,
+            jti=str(uuid.uuid4()),
+            type="access",
+        )
+
+    owner, reviewer = admin(actor, "admin_tenant"), admin(supervisor, "supervisor")
+    request = DurableNotificationRequest(
+        request_key=uuid.uuid4(),
+        contact_id=contact,
+        dossier_id=dossier,
+        event_type="decision_finale",
+    )
+    created = await create_notification_request(request, tenant, owner)
+    repeated = await create_notification_request(request, tenant, owner)
+    assert created["id"] == repeated["id"] and created["created"] and not repeated["created"]
+    listing = await list_notification_requests(tenant, reviewer)
+    assert listing["events"][0]["request_key"] is None
+    assert listing["events"][0]["state"] == "pending"
+    assert "phone" not in str(listing).lower()
+    async with sessions.begin() as session:
+        claim = await claim_next_notification(session)
+        await quarantine_notification(session, claim)
+    result = await review_notification_request(
+        uuid.UUID(created["id"]),
+        NotificationReviewRequest(action="resolve", decision="unknown_no_retry"),
+        tenant,
+        reviewer,
+    )
+    assert result["state"] == "resolved"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before_delivery", [False, True])
+async def test_status_transition_return_is_distinguished_and_stale_send_blocked(
+    environment, before_delivery
+):
+    sessions, engine, tenant, cipher, actor, _, contact, _, dossier = environment
+
+    async def register():
+        return await register_manual_notification(
+            tenant,
+            actor_id=actor,
+            request_key=uuid.uuid4(),
+            contact_id=contact,
+            dossier_id=dossier,
+            event_type=NotificationEventType.decision_finale,
+            cipher=cipher,
+        )
+
+    event = await register()
+    async with sessions.begin() as session:
+        claim = await claim_next_notification(session)
+    sender = AsyncMock()
+    sender.send_template.return_value = "wamid.fixture"
+    if not before_delivery:
+        assert await deliver_notification(claim, cipher=cipher, sender=sender) == "accepted"
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                f"INSERT INTO {tenant.db_schema}.dossier_history (id,dossier_id,field_changed,old_value,new_value,changed_at) VALUES (:one,:dossier,'statut','rejete','en_cours',clock_timestamp()-interval '1 second'),(:two,:dossier,'statut','en_cours','rejete',clock_timestamp())"
+            ),
+            {"one": uuid.uuid4(), "two": uuid.uuid4(), "dossier": dossier},
+        )
+    if before_delivery:
+        assert await deliver_notification(claim, cipher=cipher, sender=sender) == "uncertain"
+        sender.send_template.assert_not_awaited()
+        with pytest.raises(NotificationRequestConflictError):
+            await register()
+    else:
+        new_event = await register()
+        assert new_event.created and new_event.id != event.id
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_status_history_cannot_register(environment):
+    _, engine, tenant, cipher, actor, _, contact, _, dossier = environment
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                f"INSERT INTO {tenant.db_schema}.dossier_history (id,dossier_id,field_changed,old_value,new_value,changed_at) VALUES (:one,:dossier,'statut','rejete','en_cours',now()),(:two,:dossier,'statut','en_cours','rejete',now())"
+            ),
+            {"one": uuid.uuid4(), "two": uuid.uuid4(), "dossier": dossier},
+        )
+    with pytest.raises(NotificationRequestConflictError):
+        await register_manual_notification(
+            tenant,
+            actor_id=actor,
+            request_key=uuid.uuid4(),
+            contact_id=contact,
+            dossier_id=dossier,
+            event_type=NotificationEventType.decision_finale,
+            cipher=cipher,
+        )
 
 
 @pytest.mark.asyncio

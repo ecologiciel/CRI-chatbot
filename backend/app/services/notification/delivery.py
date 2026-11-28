@@ -34,6 +34,10 @@ from app.services.notification.service import (
     NotificationEventType,
     NotificationService,
 )
+from app.services.notification.status_transition import (
+    StatusTransitionAmbiguousError,
+    current_status_transition,
+)
 from app.services.whatsapp.conversation_lock import try_lock_for_claim
 from app.services.whatsapp.sender import WhatsAppSenderService
 
@@ -167,6 +171,12 @@ async def deliver_notification(
         )
         variants = phone_variants(contact.phone)
         if status != event.expected_status or len(variants) != 2:
+            return await reject()
+        try:
+            transition_id = await current_status_transition(session, event.dossier_id, status)
+        except StatusTransitionAmbiguousError:
+            return await reject()
+        if transition_id != event.status_transition_id:
             return await reject()
         context = await TenantResolver._build_context(tenant_row, session=session)
         config = context.whatsapp_config or {}

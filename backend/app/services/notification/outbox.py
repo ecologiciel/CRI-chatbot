@@ -26,6 +26,10 @@ from app.services.notification.service import (
     MANUAL_ALLOWED_STATUSES,
     NotificationEventType,
 )
+from app.services.notification.status_transition import (
+    StatusTransitionAmbiguousError,
+    current_status_transition,
+)
 
 
 class NotificationRequestConflictError(ValueError):
@@ -121,6 +125,10 @@ async def register_manual_notification(
         )
         if status not in MANUAL_ALLOWED_STATUSES[event_type]:
             raise NotificationRequestConflictError("Statut du dossier incompatible")
+        try:
+            transition_id = await current_status_transition(session, dossier_id, status)
+        except StatusTransitionAmbiguousError as exc:
+            raise NotificationRequestConflictError("Historique du dossier incohérent") from exc
         # A pending or unknown status is not evidence of consent for proactive
         # institutional messages.
         if contact.opt_in_status != OptInStatus.opted_in:
@@ -140,6 +148,9 @@ async def register_manual_notification(
                     and_(
                         NotificationOutboxEvent.event_type == event_type.value,
                         NotificationOutboxEvent.expected_status == status,
+                        NotificationOutboxEvent.status_transition_id.is_not_distinct_from(
+                            transition_id
+                        ),
                         or_(
                             NotificationOutboxEvent.state == "accepted",
                             and_(
@@ -194,6 +205,7 @@ async def register_manual_notification(
                     actor_id=actor_id,
                     contact_id=contact_id,
                     dossier_id=dossier_id,
+                    status_transition_id=transition_id,
                     event_type=event_type.value,
                     expected_status=status,
                     phone_number_id=channel,

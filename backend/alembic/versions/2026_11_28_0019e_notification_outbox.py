@@ -29,6 +29,7 @@ def upgrade() -> None:
         sa.Column("request_key", sa.UUID(), nullable=False),
         sa.Column("actor_id", sa.UUID(), nullable=False),
         sa.Column("dossier_id", sa.UUID(), nullable=False),
+        sa.Column("status_transition_id", sa.UUID()),
         sa.Column("contact_id", sa.UUID(), nullable=False),
         sa.Column("sequence", sa.BigInteger(), sa.Identity(always=True), nullable=False),
         sa.Column("event_type", sa.String(32), nullable=False),

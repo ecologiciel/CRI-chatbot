@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import structlog
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, model_validator
 from sqlalchemy import func, select, text
 
 from app.core.config import get_settings
@@ -25,6 +27,7 @@ from app.models.audit import AuditLog
 from app.models.contact import Contact
 from app.models.dossier import Dossier
 from app.models.enums import AdminRole, OptInStatus
+from app.models.notification_outbox import NotificationOutboxEvent
 from app.models.tenant import Tenant
 from app.schemas.audit import AuditLogCreate
 from app.schemas.auth import AdminTokenPayload
@@ -40,6 +43,11 @@ from app.schemas.notification import (
 )
 from app.services.audit.service import get_audit_service
 from app.services.crypto.versioned_envelope import VersionedEnvelopeService
+from app.services.notification.outbox import (
+    NotificationRequestConflictError,
+    register_manual_notification,
+)
+from app.services.notification.review import review_notification
 from app.services.notification.service import (
     _EVENT_TEMPLATE_MAP,
     NotificationEventType,
@@ -61,6 +69,110 @@ router = APIRouter(prefix="/notifications", tags=["notifications"])
 
 _READ_ROLES = (AdminRole.supervisor, AdminRole.admin_tenant, AdminRole.super_admin)
 _WRITE_ROLES = (AdminRole.admin_tenant, AdminRole.super_admin)
+
+
+class DurableNotificationRequest(ManualNotificationRequest):
+    request_key: uuid.UUID
+
+
+class NotificationReviewRequest(BaseModel):
+    action: Literal["follow_up", "resolve"]
+    decision: Literal["confirmed_delivered", "confirmed_not_sent", "unknown_no_retry"] | None = None
+
+    @model_validator(mode="after")
+    def validate_decision(self):
+        if (self.action == "resolve") != (self.decision is not None):
+            raise ValueError("Une décision est requise uniquement pour une résolution")
+        return self
+
+
+def _require_durable_notifications() -> None:
+    if not get_settings().notification_outbox_enabled:
+        raise HTTPException(status_code=503, detail="Notifications durables indisponibles")
+
+
+@router.post("/requests", status_code=202)
+async def create_notification_request(
+    data: DurableNotificationRequest,
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(*_WRITE_ROLES)),
+) -> dict:
+    """Queue a request using the caller's stable idempotency reference."""
+    _require_durable_notifications()
+    settings = get_settings()
+    if not settings.kms_master_key:
+        raise HTTPException(status_code=503, detail="Notifications durables indisponibles")
+    try:
+        result = await register_manual_notification(
+            tenant,
+            actor_id=uuid.UUID(admin.sub),
+            request_key=data.request_key,
+            contact_id=data.contact_id,
+            dossier_id=data.dossier_id,
+            event_type=NotificationEventType(data.event_type),
+            cipher=VersionedEnvelopeService(get_session_factory(), settings.kms_master_key),
+        )
+    except NotificationRequestConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"id": str(result.id), "state": result.state, "created": result.created}
+
+
+@router.get("/requests")
+async def list_notification_requests(
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(*_READ_ROLES)),
+) -> dict:
+    """Show bounded, institution-scoped metadata without phone or credentials."""
+    _require_durable_notifications()
+    actor_id = uuid.UUID(admin.sub)
+    async with get_session_factory()() as session:
+        events = (
+            (
+                await session.execute(
+                    select(NotificationOutboxEvent)
+                    .where(NotificationOutboxEvent.tenant_id == tenant.id)
+                    .order_by(NotificationOutboxEvent.sequence.desc())
+                    .limit(51)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return {
+            "has_more": len(events) > 50,
+            "events": [
+                {
+                    "id": str(e.id),
+                    "dossier_id": str(e.dossier_id),
+                    "event_type": e.event_type,
+                    "state": e.state,
+                    "outcome_code": e.outcome_code,
+                    "created_at": e.created_at,
+                    "mine": e.actor_id == actor_id,
+                    "request_key": str(e.request_key) if e.actor_id == actor_id else None,
+                }
+                for e in events[:50]
+            ],
+        }
+
+
+@router.post("/requests/{event_id}/review")
+async def review_notification_request(
+    event_id: uuid.UUID,
+    body: NotificationReviewRequest,
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(*_READ_ROLES)),
+) -> dict[str, str]:
+    """Record a declaration; it neither proves delivery nor triggers a retry."""
+    _require_durable_notifications()
+    try:
+        state = await review_notification(
+            tenant, event_id, uuid.UUID(admin.sub), action=body.action, decision=body.decision
+        )
+    except NotificationRequestConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"id": str(event_id), "state": state}
+
 
 # ── Status mapping ──────────────────────────────────────────────────
 
@@ -436,26 +548,39 @@ async def update_template(
     factory = get_session_factory()
     async with factory() as session:
         await session.execute(text("SET LOCAL search_path TO public"))
-        result = await session.execute(select(Tenant).where(Tenant.id == tenant.id).with_for_update())
+        result = await session.execute(
+            select(Tenant).where(Tenant.id == tenant.id).with_for_update()
+        )
         tenant_row = result.scalar_one()
 
         previous = tenant_row.whatsapp_config
         settings = get_settings()
-        needs_cipher = (
-            settings.whatsapp_config_require_encryption is True
-            or (isinstance(previous, dict) and is_sealed_or_malformed(previous))
+        needs_cipher = settings.whatsapp_config_require_encryption is True or (
+            isinstance(previous, dict) and is_sealed_or_malformed(previous)
         )
-        cipher = VersionedEnvelopeService(factory, settings.kms_master_key) if needs_cipher and settings.kms_master_key else None
-        config = dict(await load_channel_config(
-            tenant.id, previous, cipher,
-            require_encryption=settings.whatsapp_config_require_encryption is True,
-            session=session,
-        ) or {})
+        cipher = (
+            VersionedEnvelopeService(factory, settings.kms_master_key)
+            if needs_cipher and settings.kms_master_key
+            else None
+        )
+        config = dict(
+            await load_channel_config(
+                tenant.id,
+                previous,
+                cipher,
+                require_encryption=settings.whatsapp_config_require_encryption is True,
+                session=session,
+            )
+            or {}
+        )
         notif_templates = dict(config.get("notification_templates", {}))
         notif_templates[event_type] = data.template_name
         config["notification_templates"] = notif_templates
         tenant_row.whatsapp_config = await prepare_channel_config_write(
-            tenant.id, config, previous, cipher,
+            tenant.id,
+            config,
+            previous,
+            cipher,
             require_encryption=settings.whatsapp_config_require_encryption is True,
             session=session,
         )

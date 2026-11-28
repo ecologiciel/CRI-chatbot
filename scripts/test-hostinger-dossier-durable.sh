@@ -16,6 +16,8 @@ cleanup(){
     echo "FIXTURE_STATE: $(cat "$fixture/deploy/.dossier-cutover/state" 2>/dev/null || true)"
     sed -n '/^NOTIFICATION_OUTBOX_ENABLED=/p; /^DOSSIER_DURABLE_IMPORT_ENABLED=/p' "$fixture/deploy/.env.demo" 2>/dev/null || true
     "${c[@]}" exec -T backend python -c 'from app.core.config import get_settings; s=get_settings(); print("FIXTURE_FLAGS",s.notification_outbox_enabled,s.dossier_durable_import_enabled,s.whatsapp_config_require_encryption,s.agent_reply_outbox_enabled,s.whatsapp_durable_inbox_enabled,s.whatsapp_tenant_webhook_enabled)' 2>/dev/null || true
+    "${c[@]}" config --format json | python3 -c 'import json,sys; x=json.load(sys.stdin); print("FIXTURE_COMPOSE_FLAGS",*[x["services"]["backend"]["environment"].get(k) for k in ("NOTIFICATION_OUTBOX_ENABLED","DOSSIER_DURABLE_IMPORT_ENABLED")])' || true
+    env | grep -E '^(NOTIFICATION_OUTBOX_ENABLED|DOSSIER_DURABLE_IMPORT_ENABLED)=' || true
     "${c[@]}" logs --tail=8 dossier-import-worker dossier-outbox-worker 2>/dev/null || true
   fi
   if [[ "$fixture" =~ ^/tmp/codex-dossier-mode\.[a-zA-Z0-9]{8}$ && "$project" =~ ^dossierfixturecodexdossiermode[a-z0-9]+$ ]]; then

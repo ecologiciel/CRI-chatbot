@@ -174,8 +174,12 @@ printf '%s\n' committing > .dossier-cutover/state
 rogue="${project}-unexpected"
 docker run -d --name "$rogue" --network "${project}_data" redis:7-alpine sleep 180 >/dev/null
 if bash "$root/enable-hostinger-dossier-durable.sh" --recover > "$fixture/recover-rogue.log" 2>&1; then echo 'Expected unexpected-container refusal' >&2; exit 1; fi
-[[ "$(cat .dossier-cutover/state)" == committing ]]
+[[ "$(cat .dossier-cutover/state)" == reconciliation_required ]]
 docker rm -f "$rogue" >/dev/null
+if bash "$root/enable-hostinger-dossier-durable.sh" --recover > "$fixture/recover-still-blocked.log" 2>&1; then echo 'Reconciliation must remain required' >&2; exit 1; fi
+# This synthetic rogue never wrote data; the test can explicitly resolve it.
+[[ "$("${c[@]}" exec -T postgres psql -U fixture -d ragtest_release -Atqc 'SELECT count(*) FROM public.dossier_import_requests')" == 0 ]]
+printf '%s\n' committing > .dossier-cutover/state
 bash "$root/enable-hostinger-dossier-durable.sh" --recover > "$fixture/recover-running.log" 2>&1
 for service in backend dossier-import-worker dossier-outbox-worker; do "${c[@]}" ps -q "$service"; done > "$fixture/after"
 cmp "$fixture/before" "$fixture/after"

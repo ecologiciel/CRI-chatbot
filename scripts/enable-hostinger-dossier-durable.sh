@@ -45,7 +45,11 @@ check_fence() {
 }
 forward() {
   # This phase is irreversible without reconciliation: new requests may exist.
-  check_fence durable
+  if ! check_fence durable; then
+    write_state reconciliation_required
+    echo 'Unexpected data-network process; reconciliation required' >&2
+    return 1
+  fi
   [[ -f "$journal/env.before" && ! -L "$journal/env.before" ]] || return 1
   # A legacy API restarted after the marker could have produced old work.
   # Stop it and require reconciliation before starting any durable worker.
@@ -54,11 +58,13 @@ forward() {
   if [[ -n "$existing_api" && "$(docker inspect -f '{{.State.Running}}' "$existing_api")" == true ]]; then
     if [[ "$(docker inspect -f '{{.Image}}' "$existing_api")" != "$candidate" ]]; then
       "${c[@]}" stop -t 120 backend
+      write_state reconciliation_required
       echo 'Previous API was restarted during cutover; reconciliation required' >&2
       return 1
     fi
     if ! "${c[@]}" exec -T backend python -c 'from app.core.config import get_settings; s=get_settings(); assert s.notification_outbox_enabled and s.dossier_durable_import_enabled'; then
       "${c[@]}" stop -t 120 backend
+      write_state reconciliation_required
       echo 'API mode changed during cutover; reconciliation required' >&2
       return 1
     fi
@@ -81,7 +87,11 @@ forward() {
     local worker
     worker=$("${c[@]}" ps -q "$service")
     if [[ -n "$worker" && "$(docker inspect -f '{{.State.Running}}' "$worker")" == true ]]; then
-      [[ "$(docker inspect -f '{{.Image}}' "$worker")" == "$candidate" ]] || { echo 'Unexpected running worker image' >&2; return 1; }
+      if [[ "$(docker inspect -f '{{.Image}}' "$worker")" != "$candidate" ]]; then
+        write_state reconciliation_required
+        echo 'Unexpected running worker image; reconciliation required' >&2
+        return 1
+      fi
       "${c[@]}" exec -T "$service" python -c 'from app.core.config import get_settings; s=get_settings(); assert s.dossier_durable_import_enabled and s.notification_outbox_enabled'
     else
       "${c[@]}" up -d --no-deps --no-build "$service"
@@ -94,6 +104,7 @@ forward() {
   if [[ -n "$current_api" && "$(docker inspect -f '{{.State.Running}}' "$current_api")" == true ]]; then
     if [[ "$(docker inspect -f '{{.Image}}' "$current_api")" != "$candidate" ]]; then
       "${c[@]}" stop -t 120 backend
+      write_state reconciliation_required
       echo 'Previous API was restarted during cutover; reconciliation required' >&2
       return 1
     fi
@@ -141,6 +152,7 @@ if [[ "$MODE" == --recover ]]; then
     committing|forward_recovery_required)
       forward
       ;;
+    reconciliation_required) echo 'Manual reconciliation required before recovery' >&2; exit 1 ;;
     completed|rolled_back) echo "No recovery needed: $state" ;;
     *) echo 'Unrecognised recovery state' >&2; exit 1 ;;
   esac

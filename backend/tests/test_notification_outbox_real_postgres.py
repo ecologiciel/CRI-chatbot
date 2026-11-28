@@ -349,12 +349,19 @@ async def test_http_real_s3_and_database_import_path(environment, monkeypatch):
         "X-Tenant-ID": str(tenant.id),
         "Idempotency-Key": str(uuid.uuid4()),
     }
-    payload = b"numero,statut\nfixture,valide\n"
+    payload = "Référence externe,État personnalisé\nfixture,valide\n".encode()
     worker = None
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            config = await client.post(
+                "/api/v1/dossiers/sync-configs",
+                headers=headers,
+                json={"column_mapping": {"Référence externe": "numero", "État personnalisé": "statut"}},
+            )
+            assert config.status_code == 201, config.text
+            import_url = f"/api/v1/dossiers/import-requests?sync_config_id={config.json()['id']}"
             response = await client.post(
-                "/api/v1/dossiers/import-requests",
+                import_url,
                 headers=headers,
                 files={"file": ("fixture.csv", payload)},
             )
@@ -362,7 +369,7 @@ async def test_http_real_s3_and_database_import_path(environment, monkeypatch):
             request_id = response.json()["id"]
             assert response.json()["state"] == "queued"
             replay = await client.post(
-                "/api/v1/dossiers/import-requests",
+                import_url,
                 headers=headers,
                 files={"file": ("fixture.csv", payload)},
             )

@@ -402,6 +402,21 @@ class TestParseExcel:
         assert rows[0].statut == "en cours"
         assert rows[0].raison_sociale == "SARL Test"
 
+    @pytest.mark.parametrize(
+        "headers,mapping",
+        [
+            (["Référence", "REFERENCE", "reference"], None),
+            (["Référence", "État"], {"numero": "Référence"}),
+            (["Référence", "État"], {"Référence": "numero", "État": "numero"}),
+            (["Référence", "État"], {"Référence": "numero", "Absent": "statut"}),
+            (["Référence", "État"], {"Référence": "date_derniere_maj"}),
+            (["Référence", "État"], {"État": "statut"}),
+        ],
+    )
+    def test_ambiguous_or_invalid_mapping_is_rejected(self, import_service, headers, mapping):
+        with pytest.raises(ValueError):
+            import_service._build_column_map(headers, mapping)
+
     def test_skips_empty_rows(
         self,
         import_service: DossierImportService,

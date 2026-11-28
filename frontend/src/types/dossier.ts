@@ -224,7 +224,6 @@ export const MAPPABLE_FIELDS: Array<{ value: string; label: string; required?: b
   { value: "region", label: "Région" },
   { value: "secteur", label: "Secteur" },
   { value: "date_depot", label: "Date de dépôt" },
-  { value: "date_derniere_maj", label: "Dernière mise à jour" },
   { value: "observations", label: "Observations" },
   { value: "phone", label: "Téléphone contact" },
 ];

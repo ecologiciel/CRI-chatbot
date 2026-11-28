@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { useAuth, useApiClient } from "@/hooks/use-auth";
 import { importStorageKey, loadPendingImport, savePendingImport } from "@/lib/durable-import";
+import { toSourceMapping } from "@/lib/dossier-column-mapping";
 import {
   Dialog,
   DialogContent,
@@ -196,6 +197,15 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
     if (!file || submissionInFlight.current || !capabilities.data) return;
     submissionInFlight.current = true;
 
+    let sourceMapping: Record<string, string>;
+    try {
+      sourceMapping = toSourceMapping(mapping);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Mapping invalide");
+      submissionInFlight.current = false;
+      return;
+    }
+
     try {
       if (capabilities.data.durable_mode) {
         if (!capabilities.data.intake_configured || !admin) {
@@ -216,7 +226,7 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
         };
         savePendingImport(key, pending);
         if (!pending.syncConfigId && Object.keys(mapping).length > 0) {
-          const config = await createConfigMutation.mutateAsync({ column_mapping: mapping });
+          const config = await createConfigMutation.mutateAsync({ column_mapping: sourceMapping });
           ensureIdentity();
           pending.syncConfigId = config.id;
           savePendingImport(key, pending);
@@ -236,7 +246,7 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
       let configId = selectedConfigId;
       if (!configId && Object.keys(mapping).length > 0) {
         const config = await createConfigMutation.mutateAsync({
-          column_mapping: mapping,
+          column_mapping: sourceMapping,
         });
         configId = config.id;
         setSelectedConfigId(configId);
@@ -370,6 +380,7 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
                 onClick={() => {
                   setFile(null);
                   setMapping({});
+                  setSelectedConfigId(null);
                   setStep("upload");
                 }}
               >
@@ -493,6 +504,7 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
                 onClick={() => {
                   setFile(null);
                   setMapping({});
+                  setSelectedConfigId(null);
                   setStep("upload");
                 }}
               >

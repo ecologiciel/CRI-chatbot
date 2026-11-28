@@ -411,7 +411,11 @@ class DossierImportService:
             return []
 
         raw_headers = [_cell_to_str(cell.value) or "" for cell in header_row]
-        col_map = self._build_column_map(raw_headers, column_mapping)
+        try:
+            col_map = self._build_column_map(raw_headers, column_mapping)
+        except Exception:
+            wb.close()
+            raise
 
         results: list[DossierImportRow] = []
         for row_idx, row in enumerate(rows_iter, start=2):
@@ -1075,13 +1079,24 @@ class DossierImportService:
         If *column_mapping* is provided (``{source_header: field_name}``),
         use it. Otherwise, auto-detect via alias sets.
         """
+        norm_headers = [_normalize_header(h) for h in raw_headers]
+        nonempty = [header for header in norm_headers if header]
+        if len(nonempty) != len(set(nonempty)):
+            raise ValueError("Les noms de colonnes doivent être uniques")
         if column_mapping:
             result: dict[str, int] = {}
-            norm_headers = [_normalize_header(h) for h in raw_headers]
+            valid_fields = {name for name, _aliases in _FIELD_ALIAS_MAP}
             for source_header, field_name in column_mapping.items():
+                if not isinstance(source_header, str) or not isinstance(field_name, str):
+                    raise ValueError("Mapping de colonnes invalide")
                 norm = _normalize_header(source_header)
-                if norm in norm_headers:
-                    result[field_name] = norm_headers.index(norm)
+                if not norm or norm not in norm_headers or field_name not in valid_fields:
+                    raise ValueError("Le mapping ne correspond pas aux colonnes du fichier")
+                if field_name in result or norm_headers.index(norm) in result.values():
+                    raise ValueError("Le mapping contient une correspondance en double")
+                result[field_name] = norm_headers.index(norm)
+            if "numero" not in result:
+                raise ValueError("La colonne du numéro de dossier est obligatoire")
             return result
 
         # Auto-detect via alias sets

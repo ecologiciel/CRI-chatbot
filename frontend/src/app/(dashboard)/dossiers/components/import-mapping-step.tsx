@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/table";
 import type { SyncConfig } from "@/types/dossier";
 import { MAPPABLE_FIELDS } from "@/types/dossier";
+import { assertUniqueHeaders, fromSourceMapping } from "@/lib/dossier-column-mapping";
 
 // ---------------------------------------------------------------------------
 // Props
@@ -149,6 +150,7 @@ export function ImportMappingStep({
         }
 
         if (cancelled) return;
+        assertUniqueHeaders(result.headers);
         setHeaders(result.headers);
         setPreviewRows(result.rows);
 
@@ -156,13 +158,16 @@ export function ImportMappingStep({
         const existingConfig = selectedConfigId
           ? syncConfigs.find((c) => c.id === selectedConfigId)
           : null;
-        const autoMapping = autoMap(
-          result.headers,
-          existingConfig?.column_mapping,
-        );
+        if (selectedConfigId && !existingConfig) throw new Error("Mapping enregistré indisponible.");
+        const autoMapping = existingConfig
+          ? fromSourceMapping(existingConfig.column_mapping, result.headers, new Set(MAPPABLE_FIELDS.map((field) => field.value)))
+          : autoMap(result.headers);
         onMappingChange(autoMapping);
-      } catch {
-        if (!cancelled) setParseError("Impossible de lire le fichier");
+      } catch (error) {
+        if (!cancelled) {
+          onMappingChange({});
+          setParseError(error instanceof Error ? error.message : "Impossible de lire le fichier");
+        }
       } finally {
         if (!cancelled) setParsing(false);
       }
@@ -197,6 +202,7 @@ export function ImportMappingStep({
       <div className="flex flex-col items-center justify-center py-12 text-center">
         <AlertCircle className="h-8 w-8 text-destructive mb-3" />
         <p className="text-sm text-muted-foreground">{parseError}</p>
+        {selectedConfigId && <button type="button" className="mt-3 underline" onClick={() => onConfigSelect(null)}>Choisir un nouveau mapping</button>}
       </div>
     );
   }

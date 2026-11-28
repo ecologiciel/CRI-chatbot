@@ -60,7 +60,7 @@ head=$(git rev-parse HEAD)
 "${c[@]}" up -d --wait postgres backend >/dev/null
 [[ "$TEST_CANDIDATE" =~ ^[a-z0-9][a-z0-9._/:\-]*$ ]] || exit 1
 printf 'services:\n  backend:\n    image: %s\n' "$TEST_CANDIDATE" > "$root/candidate.yml"
-"${c[@]}" -f "$root/candidate.yml" run --rm --no-deps --entrypoint python --pull never --no-build backend -m alembic upgrade 0019d_reply >/dev/null
+"${c[@]}" -f "$root/candidate.yml" run --rm --no-deps --entrypoint python --pull never backend -m alembic upgrade 0019d_reply >/dev/null
 api=$("${c[@]}" ps -q backend)
 export DEPLOY_DIR="$root" BACKUP_DIR="$root/backups" COMPOSE_PROJECT_NAME="$project" EXPECTED_HEAD="$head"
 if NOTIFICATION_OUTBOX_ENABLED=true CANDIDATE_BACKEND="$TEST_CANDIDATE" bash scripts/stage-hostinger-dossier-schema.sh; then

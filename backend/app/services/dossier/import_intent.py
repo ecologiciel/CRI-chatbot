@@ -113,16 +113,18 @@ async def register_import_intent(
         replay = await find_existing()
         if replay is not None:
             return replay
+        mapping_snapshot = {}
         if sync_config_id is not None:
             session.sync_session.info["tenant_schema"] = tenant.db_schema
             await set_tenant_search_path(session, tenant.db_schema)
             config = await session.scalar(
-                select(SyncConfig.id)
+                select(SyncConfig)
                 .where(SyncConfig.id == sync_config_id, SyncConfig.is_active.is_(True))
                 .with_for_update(read=True)
             )
             if config is None:
                 raise ImportIntentConflictError("Configuration d'import indisponible")
+            mapping_snapshot = dict(config.column_mapping or {})
         event_id = uuid.uuid4()
         object_key = f"imports/manual/{event_id.hex}{extension}"
         inserted = (
@@ -134,6 +136,7 @@ async def register_import_intent(
                     actor_id=actor_id,
                     request_key=request_key,
                     sync_config_id=sync_config_id,
+                    column_mapping_snapshot=mapping_snapshot,
                     object_key=object_key,
                     extension=extension,
                     file_sha256=file_sha256,

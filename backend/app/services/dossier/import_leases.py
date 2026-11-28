@@ -41,6 +41,7 @@ class ImportExecution:
     file_sha256: str
     file_size: int
     sync_config_id: uuid.UUID | None
+    column_mapping_snapshot: dict | None
 
 
 async def reserve_import_execution(
@@ -108,6 +109,7 @@ async def reserve_import_execution(
                 DossierImportRequest.file_sha256,
                 DossierImportRequest.file_size,
                 DossierImportRequest.sync_config_id,
+                DossierImportRequest.column_mapping_snapshot,
             )
         )
     ).one_or_none()
@@ -130,6 +132,7 @@ async def reserve_import_execution(
         reserved.file_sha256,
         reserved.file_size,
         reserved.sync_config_id,
+        reserved.column_mapping_snapshot,
     )
 
 

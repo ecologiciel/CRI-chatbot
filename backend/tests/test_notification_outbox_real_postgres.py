@@ -311,7 +311,8 @@ async def test_legacy_stage_leaves_unmatched_event_in_queue(environment, monkeyp
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not os.getenv("TEST_IMPORT_S3_ENDPOINT"), reason="requires isolated S3 fixture")
-async def test_http_real_s3_and_database_import_path(environment, monkeypatch):
+@pytest.mark.parametrize("use_config", [True, False])
+async def test_http_real_s3_and_database_import_path(environment, monkeypatch, use_config):
     sessions, engine, tenant, _, actor, _, _, _, dossier = environment
     endpoint = os.environ["TEST_IMPORT_S3_ENDPOINT"]
     if endpoint not in {"127.0.0.1:19091", "fixture-minio:9000"}:
@@ -349,17 +350,26 @@ async def test_http_real_s3_and_database_import_path(environment, monkeypatch):
         "X-Tenant-ID": str(tenant.id),
         "Idempotency-Key": str(uuid.uuid4()),
     }
-    payload = "Référence externe,État personnalisé\nfixture,valide\n".encode()
+    payload = (
+        "Référence externe,État personnalisé\nfixture,valide\n"
+        if use_config
+        else "numero,statut\nfixture,valide\n"
+    ).encode()
     worker = None
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             config = await client.post(
                 "/api/v1/dossiers/sync-configs",
                 headers=headers,
-                json={"column_mapping": {"Référence externe": "numero", "État personnalisé": "statut"}},
+                json={
+                    "column_mapping": {"Référence externe": "numero", "État personnalisé": "statut"}
+                },
             )
             assert config.status_code == 201, config.text
-            import_url = f"/api/v1/dossiers/import-requests?sync_config_id={config.json()['id']}"
+            config_id = config.json()["id"]
+            import_url = "/api/v1/dossiers/import-requests"
+            if use_config:
+                import_url += f"?sync_config_id={config_id}"
             response = await client.post(
                 import_url,
                 headers=headers,
@@ -374,6 +384,14 @@ async def test_http_real_s3_and_database_import_path(environment, monkeypatch):
                 files={"file": ("fixture.csv", payload)},
             )
             assert replay.json()["id"] == request_id
+            changed = await client.put(
+                f"/api/v1/dossiers/sync-configs/{config_id}",
+                headers=headers,
+                json={
+                    "column_mapping": {"Référence externe": "statut", "État personnalisé": "numero"}
+                },
+            )
+            assert changed.status_code == 200, changed.text
             if os.getenv("TEST_IMPORT_ARQ") == "1":
                 db = make_url(URL)
                 targets = {
@@ -381,7 +399,11 @@ async def test_http_real_s3_and_database_import_path(environment, monkeypatch):
                     "fixture-minio:9000": ("fixture-postgres", 5432, "fixture-redis", 6379),
                 }
                 db_host, db_port, redis_host, redis_port = targets[endpoint]
-                if db.host != db_host or db.port != db_port or not db.database.startswith("ragtest_"):
+                if (
+                    db.host != db_host
+                    or db.port != db_port
+                    or not db.database.startswith("ragtest_")
+                ):
                     raise RuntimeError("Refusing non-fixture worker database")
                 worker_env = os.environ.copy()
                 worker_env.update(

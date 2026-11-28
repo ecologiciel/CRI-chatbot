@@ -187,6 +187,8 @@ async def process_one_durable_import(ctx: dict) -> str:
         return "await_reaper"
     try:
         async with asyncio.timeout(600), serialized_tenant_import(execution.tenant):
+            if execution.column_mapping_snapshot is None:
+                raise ValueError("Import mapping snapshot unavailable")
             await _task_import_dossier(
                 ctx,
                 execution.object_key,
@@ -196,6 +198,7 @@ async def process_one_durable_import(ctx: dict) -> str:
                 expected_file_hash=execution.file_sha256,
                 expected_file_size=execution.file_size,
                 import_claim=claim,
+                column_mapping_snapshot=execution.column_mapping_snapshot,
             )
         async with factory() as session:
             await finalize_import_from_journal(session, claim)
@@ -235,6 +238,7 @@ async def _task_import_dossier(
     expected_file_hash: str | None = None,
     expected_file_size: int | None = None,
     import_claim=None,
+    column_mapping_snapshot: dict | None = None,
 ) -> dict:
     """Download file from MinIO, validate, parse, and import dossiers.
 
@@ -374,18 +378,21 @@ async def _task_import_dossier(
 
         # 5. Load SyncConfig for column mapping
         column_mapping: dict | None = None
-        async with tenant.db_session() as session:
-            if sync_config_id:
-                result = await session.execute(
-                    select(SyncConfig).where(SyncConfig.id == uuid.UUID(sync_config_id)),
-                )
-            else:
-                result = await session.execute(
-                    select(SyncConfig).where(SyncConfig.is_active.is_(True)).limit(1),
-                )
-            config = result.scalar_one_or_none()
-            if config and config.column_mapping:
-                column_mapping = config.column_mapping
+        if import_claim is not None:
+            column_mapping = column_mapping_snapshot
+        else:
+            async with tenant.db_session() as session:
+                if sync_config_id:
+                    result = await session.execute(
+                        select(SyncConfig).where(SyncConfig.id == uuid.UUID(sync_config_id)),
+                    )
+                else:
+                    result = await session.execute(
+                        select(SyncConfig).where(SyncConfig.is_active.is_(True)).limit(1),
+                    )
+                config = result.scalar_one_or_none()
+                if config and config.column_mapping:
+                    column_mapping = config.column_mapping
 
         # 6. Parse file
         if ext == ".csv":

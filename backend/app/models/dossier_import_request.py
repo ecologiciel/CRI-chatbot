@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -48,6 +48,7 @@ class DossierImportRequest(UUIDMixin, Base):
     actor_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     request_key: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     sync_config_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    column_mapping_snapshot: Mapped[dict | None] = mapped_column(JSONB)
     object_key: Mapped[str] = mapped_column(String(80), nullable=False)
     extension: Mapped[str] = mapped_column(String(5), nullable=False)
     file_sha256: Mapped[str] = mapped_column(String(64), nullable=False)

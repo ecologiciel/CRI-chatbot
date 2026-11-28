@@ -221,10 +221,14 @@ async def process_one_durable_import(ctx: dict) -> str:
 async def recover_expired_durable_imports(ctx: dict) -> int:
     """Quarantine expired claims even when intake has been disabled."""
     from app.core.database import get_session_factory
-    from app.services.dossier.import_leases import quarantine_expired_imports
+    from app.services.dossier.import_leases import (
+        quarantine_expired_imports,
+        quarantine_stale_uploads,
+    )
 
     async with get_session_factory()() as session:
         count = await quarantine_expired_imports(session)
+        count += await quarantine_stale_uploads(session)
         await session.commit()
     return count
 

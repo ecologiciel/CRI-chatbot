@@ -1207,6 +1207,86 @@ async def test_upload_retry_after_ambiguous_storage_response_reuses_same_object(
 
 
 @pytest.mark.asyncio
+async def test_stale_upload_quarantine_and_retry_refresh(environment):
+    from app.services.dossier.import_leases import quarantine_stale_uploads
+
+    sessions, engine, tenant, _, actor, _, _, _, _ = environment
+    key = uuid.uuid4()
+    params = dict(
+        actor_id=actor,
+        request_key=key,
+        extension=".csv",
+        file_sha256=hashlib.sha256(b"fixture").hexdigest(),
+        file_size=7,
+        sync_config_id=None,
+    )
+    event = await register_import_intent(tenant, **params)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE public.dossier_import_requests SET updated_at=now()-interval '31 minutes' WHERE id=:id"
+            ),
+            {"id": event.id},
+        )
+    await register_import_intent(tenant, **params)
+    async with sessions() as session:
+        assert await quarantine_stale_uploads(session) == 0
+        await session.commit()
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE public.dossier_import_requests SET updated_at=now()-interval '31 minutes' WHERE id=:id"
+            ),
+            {"id": event.id},
+        )
+        await conn.execute(
+            text(
+                "ALTER TABLE public.audit_logs ADD CONSTRAINT test_upload_expiry CHECK (action <> 'import_upload_stale')"
+            )
+        )
+    try:
+        async with sessions() as session:
+            with pytest.raises(IntegrityError):
+                await quarantine_stale_uploads(session)
+            await session.rollback()
+        async with engine.connect() as conn:
+            assert (
+                await conn.scalar(
+                    text("SELECT state FROM public.dossier_import_requests WHERE id=:id"),
+                    {"id": event.id},
+                )
+                == "uploading"
+            )
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("ALTER TABLE public.audit_logs DROP CONSTRAINT test_upload_expiry")
+            )
+    async with sessions() as session:
+        assert await quarantine_stale_uploads(session) == 1
+        await session.commit()
+    replay = await register_import_intent(tenant, **params)
+    assert replay.state == "review"
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT outcome_code FROM public.dossier_import_requests WHERE id=:id"),
+                {"id": event.id},
+            )
+            == "upload_unconfirmed"
+        )
+        assert (
+            await conn.scalar(
+                text(
+                    "SELECT count(*) FROM public.audit_logs WHERE action='import_upload_stale' AND resource_id=:id"
+                ),
+                {"id": str(event.id)},
+            )
+            == 1
+        )
+
+
+@pytest.mark.asyncio
 async def test_import_upload_verification_is_idempotent_and_audited(environment, monkeypatch):
     _, engine, tenant, _, actor, _, _, _, _ = environment
     payload = b"fixture,content\n1,2\n"

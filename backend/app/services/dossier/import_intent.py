@@ -108,10 +108,13 @@ async def register_import_intent(
                 or event.sync_config_id != sync_config_id
             ):
                 raise ImportIntentConflictError("Référence de demande incompatible")
+            if event.state == "uploading":
+                event.updated_at = func.clock_timestamp()
             return RegisteredImport(event.id, event.object_key, event.state, False)
 
         replay = await find_existing()
         if replay is not None:
+            await session.commit()
             return replay
         mapping_snapshot = {}
         if sync_config_id is not None:
@@ -150,6 +153,7 @@ async def register_import_intent(
             replay = await find_existing()
             if replay is None:
                 raise ImportIntentConflictError("Référence de demande indisponible")
+            await session.commit()
             return replay
         session.add(
             AuditLog(

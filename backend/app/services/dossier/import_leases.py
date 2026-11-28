@@ -234,6 +234,40 @@ async def claim_next_import(
     return ImportClaim(event.id, tenant_id, token, sync_id)
 
 
+async def quarantine_stale_uploads(session: AsyncSession, *, limit: int = 100) -> int:
+    """Stop abandoned uploads without assuming whether their object exists."""
+    if not 1 <= limit <= 500:
+        raise ValueError("Invalid upload quarantine batch")
+    rows = (
+        await session.execute(
+            select(DossierImportRequest, Tenant.slug)
+            .join(Tenant, Tenant.id == DossierImportRequest.tenant_id)
+            .where(
+                DossierImportRequest.state == "uploading",
+                DossierImportRequest.updated_at < func.clock_timestamp() - timedelta(minutes=30),
+            )
+            .order_by(DossierImportRequest.updated_at, DossierImportRequest.id)
+            .with_for_update(of=DossierImportRequest, skip_locked=True)
+            .limit(limit)
+        )
+    ).all()
+    for event, slug in rows:
+        event.state = "review"
+        event.outcome_code = "upload_unconfirmed"
+        event.updated_at = func.clock_timestamp()
+        session.add(
+            AuditLog(
+                tenant_slug=slug,
+                user_type="system",
+                action="import_upload_stale",
+                resource_type="dossier_import",
+                resource_id=str(event.id),
+            )
+        )
+    await session.flush()
+    return len(rows)
+
+
 async def quarantine_expired_imports(session: AsyncSession, *, limit: int = 100) -> int:
     """An expired job has an unknown outcome and is never retried blindly."""
     if not 1 <= limit <= 500:

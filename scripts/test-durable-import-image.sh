@@ -90,5 +90,5 @@ networks:
 YAML
 "${compose[@]}" up -d --wait fixture-postgres fixture-redis fixture-minio
 "${compose[@]}" run --rm --no-deps --entrypoint python app -m alembic upgrade head
-"${compose[@]}" run --rm --no-deps --entrypoint python app -m pytest -q -p no:cacheprovider tests/test_notification_outbox_real_postgres.py::test_http_real_s3_and_database_import_path
+"${compose[@]}" run --rm --no-deps --entrypoint python app -m pytest -q -p no:cacheprovider tests/test_notification_outbox_real_postgres.py::test_http_real_s3_and_database_import_path tests/test_notification_outbox_real_postgres.py::test_stale_upload_quarantine_and_retry_refresh
 echo 'ISOLATED_IMAGE_IMPORT_OK'

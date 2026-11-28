@@ -14,12 +14,14 @@ Notifications:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 import tempfile
 import time
 import uuid
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
@@ -29,10 +31,20 @@ from arq.cron import cron
 from miniopy_async.commonconfig import CopySource
 from sqlalchemy import select
 
+from app.core.arq import DOSSIER_IMPORT_HEARTBEAT, DOSSIER_IMPORT_QUEUE
 from app.core.config import get_settings
 from app.models.enums import SyncSourceType, SyncStatus, TenantStatus
 
 logger = structlog.get_logger()
+
+
+async def _heartbeat_loop(redis) -> None:
+    while True:
+        try:
+            await redis.set(DOSSIER_IMPORT_HEARTBEAT, "1", ex=45)
+        except Exception as exc:
+            logger.warning("import_worker_heartbeat_failed", error_type=type(exc).__name__)
+        await asyncio.sleep(15)
 
 
 # ---------------------------------------------------------------------------
@@ -53,6 +65,7 @@ async def startup(ctx: dict) -> None:
     await verify_kms_on_startup()
     await init_redis()
     init_minio()
+    ctx["dossier_import_heartbeat"] = asyncio.create_task(_heartbeat_loop(ctx["redis"]))
     logger.info("import_dossier_worker_started")
 
 
@@ -61,6 +74,11 @@ async def shutdown(ctx: dict) -> None:
     from app.core.database import close_engine
     from app.core.redis import close_redis
 
+    task = ctx.pop("dossier_import_heartbeat", None)
+    if task is not None:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
     await close_redis()
     await close_engine()
     logger.info("import_dossier_worker_stopped")
@@ -89,6 +107,7 @@ async def task_import_dossier(
     sync_config_id: str | None,
     tenant_slug: str,
     triggered_by: str | None = None,
+    expected_file_hash: str | None = None,
 ) -> dict:
     """Download file from MinIO, validate, parse, and import dossiers.
 
@@ -142,7 +161,32 @@ async def task_import_dossier(
     log = log.bind(sync_log_id=str(sync_log_id))
 
     # 3. Download file from MinIO to a temp file
-    file_bytes = await get_object_bytes(tenant.minio_bucket, file_path)
+    try:
+        file_bytes = await get_object_bytes(tenant.minio_bucket, file_path)
+    except Exception:
+        async with tenant.db_session() as session:
+            sl = await session.get(SyncLog, sync_log_id)
+            if sl:
+                sl.status = SyncStatus.failed
+                sl.completed_at = datetime.now(UTC)
+                sl.error_details = {"error": "source_download_failed"}
+        raise
+    if (
+        expected_file_hash is not None
+        and hashlib.sha256(file_bytes).hexdigest() != expected_file_hash
+    ):
+        async with tenant.db_session() as session:
+            sl = await session.get(SyncLog, sync_log_id)
+            if sl:
+                sl.status = SyncStatus.failed
+                sl.completed_at = datetime.now(UTC)
+                sl.error_details = {"error": "source_changed_after_enqueue"}
+        log.warning("import_source_changed_after_enqueue")
+        return {
+            "status": "failed",
+            "reason": "source_changed_after_enqueue",
+            "sync_log_id": str(sync_log_id),
+        }
 
     with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
         tmp_path = tmp.name
@@ -366,17 +410,20 @@ async def task_watch_import_folder(
                     continue
 
             # Enqueue import task
-            await ctx["redis"].enqueue_job(
+            job = await ctx["redis"].enqueue_job(
                 "task_import_dossier",
                 obj.object_name,
                 sync_config_id,
                 tenant_slug,
                 None,  # triggered_by (automated)
+                expected_file_hash=file_hash,
+                _queue_name=DOSSIER_IMPORT_QUEUE,
+                _job_id=f"dossier-watch:{tenant.id}:{hashlib.sha256(obj.object_name.encode('utf-8')).hexdigest()}:{file_hash}",
             )
-            files_enqueued += 1
-
-            # Move file to processed folder
-            await _move_to_processed(minio, bucket, obj.object_name)
+            if job is None:
+                files_skipped += 1
+            else:
+                files_enqueued += 1
 
         except Exception as exc:
             log.error(
@@ -464,6 +511,7 @@ async def task_scheduled_import_all(ctx: dict) -> dict:
                 await ctx["redis"].enqueue_job(
                     "task_watch_import_folder",
                     t.slug,
+                    _queue_name=DOSSIER_IMPORT_QUEUE,
                 )
                 tenants_enqueued += 1
                 log.debug("tenant_enqueued", tenant=t.slug)
@@ -507,6 +555,7 @@ class WorkerSettings:
     """ARQ worker configuration for dossier import."""
 
     functions = [task_import_dossier, task_watch_import_folder]
+    queue_name = DOSSIER_IMPORT_QUEUE
     cron_jobs = [
         cron(task_scheduled_import_all, hour=6, minute=0),  # Daily 06:00 UTC
     ]

@@ -8,6 +8,7 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import uuid
@@ -24,10 +25,34 @@ os.environ.setdefault("JWT_SECRET_KEY", "test-jwt-secret-key")
 
 from app.models.enums import SyncStatus
 from app.workers.import_dossier import (
+    WorkerSettings,
+    _heartbeat_loop,
     task_import_dossier,
     task_scheduled_import_all,
     task_watch_import_folder,
 )
+
+
+def test_import_worker_has_its_own_queue():
+    assert WorkerSettings.queue_name == "arq:queue:dossier-import"
+
+
+@pytest.mark.asyncio
+async def test_import_worker_heartbeat_is_bounded():
+    ready = asyncio.Event()
+
+    async def record(*args, **kwargs):
+        ready.set()
+
+    redis = MagicMock(set=AsyncMock(side_effect=record))
+    task = asyncio.create_task(_heartbeat_loop(redis))
+    try:
+        await asyncio.wait_for(ready.wait(), 2)
+        redis.set.assert_awaited_once_with("platform:dossier-import:worker-present", "1", ex=45)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
 
 # ── Constants ────────────────────────────────────────────────
 
@@ -167,6 +192,38 @@ def _make_import_report(
 
 class TestTaskImportDossier:
     """Tests for the task_import_dossier ARQ task."""
+
+    @pytest.mark.asyncio
+    async def test_changed_source_is_not_imported(self):
+        sync_log = _make_sync_log_mock()
+        tenant = _make_tenant_with_session(_make_mock_session(get_result=sync_log))
+        with (
+            patch("app.core.tenant.TenantResolver.from_slug", new=AsyncMock(return_value=tenant)),
+            patch("app.core.minio.get_object_bytes", new=AsyncMock(return_value=b"changed")),
+            patch("app.services.dossier.import_service.get_dossier_import_service") as service,
+        ):
+            result = await task_import_dossier(
+                {}, "imports/pending/test.csv", None, TEST_TENANT_SLUG, expected_file_hash="0" * 64
+            )
+        assert result["reason"] == "source_changed_after_enqueue"
+        assert sync_log.status == SyncStatus.failed
+        service.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_download_failure_marks_sync_failed(self):
+        sync_log = _make_sync_log_mock()
+        tenant = _make_tenant_with_session(_make_mock_session(get_result=sync_log))
+        with (
+            patch("app.core.tenant.TenantResolver.from_slug", new=AsyncMock(return_value=tenant)),
+            patch(
+                "app.core.minio.get_object_bytes",
+                new=AsyncMock(side_effect=RuntimeError("storage unavailable")),
+            ),
+            pytest.raises(RuntimeError),
+        ):
+            await task_import_dossier({}, "imports/pending/test.csv", None, TEST_TENANT_SLUG)
+        assert sync_log.status == SyncStatus.failed
+        assert sync_log.error_details == {"error": "source_download_failed"}
 
     @pytest.mark.asyncio
     async def test_import_skips_duplicate_hash(self):
@@ -492,6 +549,31 @@ class TestTaskWatchImportFolder:
     """Tests for the task_watch_import_folder ARQ task."""
 
     @pytest.mark.asyncio
+    async def test_already_queued_file_is_not_moved_or_queued_twice(self):
+        config_result = MagicMock()
+        config_result.scalar_one_or_none.return_value = MagicMock(
+            id=TEST_CONFIG_ID, watched_folder="imports/pending/"
+        )
+        hash_result = MagicMock()
+        hash_result.scalar_one_or_none.return_value = None
+        tenant = _make_tenant_with_session(
+            _make_mock_session(execute_results=[config_result, hash_result])
+        )
+        obj = MagicMock(object_name="imports/pending/file.csv")
+        minio = AsyncMock()
+        minio.list_objects = MagicMock(return_value=MockAsyncIter([obj]))
+        redis = MagicMock(enqueue_job=AsyncMock(return_value=None))
+        with (
+            patch("app.core.tenant.TenantResolver.from_slug", new=AsyncMock(return_value=tenant)),
+            patch("app.core.minio.get_minio", return_value=minio),
+            patch("app.core.minio.get_object_bytes", new=AsyncMock(return_value=b"file")),
+        ):
+            result = await task_watch_import_folder({"redis": redis}, TEST_TENANT_SLUG)
+        assert result["files_enqueued"] == 0 and result["files_skipped"] == 1
+        minio.copy_object.assert_not_awaited()
+        minio.remove_object.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_watch_lists_and_queues_new_files(self):
         """New files are discovered, hashed, and enqueued for import."""
         config = MagicMock()
@@ -534,6 +616,13 @@ class TestTaskWatchImportFolder:
         assert result["files_enqueued"] == 2
         assert result["files_skipped"] == 0
         assert mock_arq_redis.enqueue_job.call_count == 2
+        assert all(
+            call.kwargs["_queue_name"] == "arq:queue:dossier-import"
+            for call in mock_arq_redis.enqueue_job.call_args_list
+        )
+        assert (
+            len({call.kwargs["_job_id"] for call in mock_arq_redis.enqueue_job.call_args_list}) == 2
+        )
 
     @pytest.mark.asyncio
     async def test_watch_skips_already_imported_hash(self):
@@ -575,10 +664,12 @@ class TestTaskWatchImportFolder:
         assert result["files_skipped"] == 1
         assert result["files_enqueued"] == 0
         mock_arq_redis.enqueue_job.assert_not_called()
+        mock_minio.copy_object.assert_awaited_once()
+        mock_minio.remove_object.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_watch_moves_files_to_processed(self):
-        """Enqueued files are moved to imports/processed/{date}/."""
+    async def test_watch_keeps_enqueued_files_accessible(self):
+        """A queued task must still be able to download its source file."""
         config_result = MagicMock()
         config_result.scalar_one_or_none.return_value = MagicMock(
             id=TEST_CONFIG_ID,
@@ -611,14 +702,8 @@ class TestTaskWatchImportFolder:
             await task_watch_import_folder(ctx, TEST_TENANT_SLUG)
 
         # Verify copy + delete for move
-        mock_minio.copy_object.assert_called_once()
-        mock_minio.remove_object.assert_called_once()
-
-        # Check destination path includes date and filename
-        copy_args = mock_minio.copy_object.call_args
-        dest_path = copy_args[0][1]  # second positional arg
-        assert "imports/processed/" in dest_path
-        assert "dossiers.xlsx" in dest_path
+        mock_minio.copy_object.assert_not_awaited()
+        mock_minio.remove_object.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_watch_ignores_non_import_extensions(self):
@@ -707,6 +792,7 @@ class TestTaskScheduledImportAll:
         mock_arq_redis.enqueue_job.assert_called_once_with(
             "task_watch_import_folder",
             "rabat",
+            _queue_name="arq:queue:dossier-import",
         )
 
     @pytest.mark.asyncio
@@ -754,4 +840,5 @@ class TestTaskScheduledImportAll:
         mock_arq_redis.enqueue_job.assert_called_once_with(
             "task_watch_import_folder",
             "good",
+            _queue_name="arq:queue:dossier-import",
         )

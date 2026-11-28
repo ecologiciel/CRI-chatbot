@@ -340,6 +340,10 @@ class TestImportDossiers:
                 patch("app.core.middleware.TenantResolver") as MockResolver,
                 patch("app.api.v1.dossiers.get_minio", return_value=mock_minio),
                 patch("app.api.v1.dossiers.get_arq_pool", return_value=mock_arq),
+                patch(
+                    "app.api.v1.dossiers.get_redis",
+                    return_value=MagicMock(exists=AsyncMock(return_value=1)),
+                ),
             ):
                 MockResolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
 
@@ -367,6 +371,34 @@ class TestImportDossiers:
         assert data["file_path"].startswith("imports/pending/")
         mock_minio.put_object.assert_called_once()
         mock_arq.enqueue_job.assert_called_once()
+        assert mock_arq.enqueue_job.call_args.kwargs["_queue_name"] == "arq:queue:dossier-import"
+
+    @pytest.mark.asyncio
+    async def test_worker_absent_fails_before_upload(self):
+        _setup_overrides()
+        mock_minio = MagicMock(put_object=AsyncMock())
+        try:
+            with (
+                patch("app.core.middleware.TenantResolver") as resolver,
+                patch("app.api.v1.dossiers.get_minio", return_value=mock_minio),
+                patch(
+                    "app.api.v1.dossiers.get_redis",
+                    return_value=MagicMock(exists=AsyncMock(return_value=0)),
+                ),
+            ):
+                resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.post(
+                        "/api/v1/dossiers/import",
+                        files={"file": ("test.csv", b"a,b\n1,2")},
+                        headers=_headers(),
+                    )
+            assert response.status_code == 503
+            mock_minio.put_object.assert_not_awaited()
+        finally:
+            _clear_overrides()
 
     @pytest.mark.asyncio
     async def test_import_bad_extension(self):

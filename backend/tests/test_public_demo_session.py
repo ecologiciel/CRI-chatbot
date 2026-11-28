@@ -73,13 +73,15 @@ async def test_public_messages_disable_private_dossier_tracking():
     ):
         await send_message(
             "prospect",
-            PublicChatRequest(message="Suivre mon dossier, téléphone 0522123456"),
+            PublicChatRequest(message="Suivre mon dossier, CIN ab123456, téléphone 212612345678"),
             "session",
         )
     assert run.await_args.kwargs["tracking_available"] is False
     assert run.await_args.kwargs["channel"] == "web"
     stored_input = conversations.add_message.await_args_list[0].args[-1]
-    assert "0522123456" not in stored_input
+    assert "212612345678" not in stored_input
+    assert "ab123456" not in stored_input
+    assert "[CIN_1]" in stored_input
     assert "[PHONE_1]" in stored_input
     assert run.await_args.kwargs["query"] == stored_input
 

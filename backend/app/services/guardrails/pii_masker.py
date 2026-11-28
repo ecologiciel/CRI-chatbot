@@ -43,8 +43,8 @@ class PIIMaskResult:
 # Compiled regex patterns (module-level for performance)
 # ---------------------------------------------------------------------------
 
-# Moroccan CIN: 1-2 uppercase letters + 5-6 digits (e.g. AB123456, Z12345)
-_CIN_RE = re.compile(r"\b[A-Z]{1,2}\d{5,6}\b")
+# Moroccan CIN: 1-2 letters + 5-6 digits, regardless of input casing.
+_CIN_RE = re.compile(r"\b[A-Za-z]{1,2}\d{5,6}\b")
 
 # Moroccan IBAN: MA + 2 check digits + 24 alphanumeric (checked before phone)
 _IBAN_RE = re.compile(r"\bMA\d{2}[\s]?\d{4}[\s]?\d{4}[\s]?\d{4}[\s]?\d{4}[\s]?\d{4}[\s]?\d{4}\b")
@@ -52,7 +52,7 @@ _IBAN_RE = re.compile(r"\bMA\d{2}[\s]?\d{4}[\s]?\d{4}[\s]?\d{4}[\s]?\d{4}[\s]?\d
 # Moroccan geographic fixed and mobile numbers, with national or international
 # prefix. Special-service 08 numbers are intentionally not treated as personal.
 _PHONE_RE = re.compile(
-    r"(?<!\d)(?:(?:\+212|00212)[\s.-]?(?:\(0\)[\s.-]?)?|0)"
+    r"(?<!\d)(?:(?:\+212|00212|212)[\s.-]?(?:\(0\)[\s.-]?)?|0)"
     r"[14567][\s.-]?\d{2}[\s.-]?\d{2}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d)"
 )
 

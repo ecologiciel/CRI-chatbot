@@ -8,6 +8,12 @@ from app.services.guardrails.pii_masker import PIIMasker, PIIMaskResult
 class TestCINMasking:
     """Tests for Carte d'Identité Nationale masking."""
 
+    @pytest.mark.parametrize("identifier", ["ab123456", "Ab123456", "z12345"])
+    def test_masks_cin_with_mixed_case(self, identifier):
+        result = PIIMasker().mask(f"CIN : {identifier}")
+        assert result.masked_text == "CIN : [CIN_1]"
+        assert result.pii_found[0].original == identifier
+
     def test_masks_cin_standard(self):
         """Standard CIN (2 letters + 6 digits) is masked."""
         masker = PIIMasker()
@@ -58,6 +64,8 @@ class TestPhoneMasking:
             "05 22 12 34 56",
             "+212522123456",
             "00212 5 22 12 34 56",
+            "212612345678",
+            "212 6 12 34 56 78",
             "+212 (0)5 22 12 34 56",
             "0412345678",
         ],

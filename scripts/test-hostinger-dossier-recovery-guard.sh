@@ -13,7 +13,7 @@ printf '%s\n' invoked >> "$DEPLOY_DIR/invocations"
 SH
 export DEPLOY_DIR="$fixture/deploy" BACKUP_DIR="$fixture/backups"
 bash "$root/hostinger-dossier-recovery-guard.sh"
-[[ ! -e "$DEPLOY_DIR/invocations" ]]
+[[ -f "$BACKUP_DIR/.dossier-watchdog.heartbeat" && ! -e "$DEPLOY_DIR/invocations" ]]
 mkdir "$DEPLOY_DIR/.dossier-cutover"
 for state in completed rolled_back; do
   printf '%s\n' "$state" > "$DEPLOY_DIR/.dossier-cutover/state"

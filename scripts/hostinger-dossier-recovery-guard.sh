@@ -5,6 +5,9 @@ set -Eeuo pipefail
 umask 077
 DEPLOY_DIR=${DEPLOY_DIR:-/opt/chatbot-demo}
 BACKUP_DIR=${BACKUP_DIR:-/root/chatbot-backups}
+[[ -d "$BACKUP_DIR" && ! -L "$BACKUP_DIR" && ! -L "$BACKUP_DIR/.dossier-watchdog.heartbeat" ]] || { echo 'Unsafe watchdog heartbeat path' >&2; exit 1; }
+touch "$BACKUP_DIR/.dossier-watchdog.heartbeat"
+chmod 600 "$BACKUP_DIR/.dossier-watchdog.heartbeat"
 journal="$DEPLOY_DIR/.dossier-cutover"
 [[ -e "$journal" || -L "$journal" ]] || exit 0
 [[ -d "$journal" && ! -L "$journal" && -f "$journal/state" && ! -L "$journal/state" ]] || { echo 'Unsafe dossier cutover journal' >&2; exit 1; }

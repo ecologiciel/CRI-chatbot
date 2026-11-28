@@ -327,6 +327,87 @@ class TestDossierStats:
 
 class TestImportDossiers:
     @pytest.mark.asyncio
+    async def test_durable_import_disabled_fails_before_storage(self):
+        _setup_overrides()
+        try:
+            with (
+                patch("app.core.middleware.TenantResolver") as resolver,
+                patch(
+                    "app.api.v1.dossiers.get_settings",
+                    return_value=MagicMock(
+                        dossier_durable_import_enabled=False, notification_outbox_enabled=True
+                    ),
+                ),
+                patch(
+                    "app.api.v1.dossiers.upload_durable_import", new_callable=AsyncMock
+                ) as upload,
+            ):
+                resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.post(
+                        "/api/v1/dossiers/import-requests",
+                        files={"file": ("test.csv", b"a,b\n1,2")},
+                        headers={**_headers(), "Idempotency-Key": str(uuid.uuid4())},
+                    )
+                    assert response.status_code == 503
+                    upload.assert_not_awaited()
+        finally:
+            _clear_overrides()
+
+    @pytest.mark.asyncio
+    async def test_durable_import_requires_admin_and_idempotency_key(self):
+        _setup_overrides(role=AdminRole.supervisor.value)
+        try:
+            with patch("app.core.middleware.TenantResolver") as resolver:
+                resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.post(
+                        "/api/v1/dossiers/import-requests",
+                        files={"file": ("test.csv", b"a,b\n1,2")},
+                        headers={**_headers(), "Idempotency-Key": str(uuid.uuid4())},
+                    )
+                    assert response.status_code == 403
+                    _setup_overrides()
+                    response = await client.post(
+                        "/api/v1/dossiers/import-requests",
+                        files={"file": ("test.csv", b"a,b\n1,2")},
+                        headers=_headers(),
+                    )
+                    assert response.status_code == 422
+        finally:
+            _clear_overrides()
+
+    @pytest.mark.asyncio
+    async def test_durable_mode_disables_legacy_import(self):
+        _setup_overrides()
+        try:
+            with (
+                patch("app.core.middleware.TenantResolver") as resolver,
+                patch(
+                    "app.api.v1.dossiers.get_settings",
+                    return_value=MagicMock(dossier_durable_import_enabled=True),
+                ),
+                patch("app.api.v1.dossiers.get_minio") as minio,
+            ):
+                resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.post(
+                        "/api/v1/dossiers/import",
+                        files={"file": ("test.csv", b"a,b\n1,2")},
+                        headers=_headers(),
+                    )
+                    assert response.status_code == 409
+                    minio.assert_not_called()
+        finally:
+            _clear_overrides()
+
+    @pytest.mark.asyncio
     async def test_import_success_xlsx(self):
         """POST /dossiers/import with valid .xlsx returns 202."""
         _setup_overrides()

@@ -2,18 +2,20 @@
 
 import asyncio
 import hashlib
+import io
 import os
 import uuid
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.api.v1.dossiers import create_import_request, get_import_request
 from app.api.v1.notifications import (
     DurableNotificationRequest,
     NotificationReviewRequest,
@@ -99,6 +101,58 @@ async def _queue_durable_import(
     monkeypatch.setattr("app.workers.import_dossier.get_settings", lambda: settings)
     monkeypatch.setattr("app.services.dossier.import_service.get_settings", lambda: settings)
     return intent
+
+
+@pytest.mark.asyncio
+async def test_durable_import_api_replay_and_tenant_isolation(environment, monkeypatch):
+    sessions, _, tenant, _, actor, _, _, _, _ = environment
+    settings = get_settings().model_copy(
+        update={"notification_outbox_enabled": True, "dossier_durable_import_enabled": True}
+    )
+    monkeypatch.setattr("app.api.v1.dossiers.get_settings", lambda: settings)
+    monkeypatch.setattr("app.api.v1.dossiers.get_session_factory", lambda: sessions)
+    monkeypatch.setattr(
+        "app.services.dossier.import_intent.get_minio", lambda: MagicMock(put_object=AsyncMock())
+    )
+    payload = b"numero,statut\nfixture,valide\n"
+    monkeypatch.setattr(
+        "app.services.dossier.import_intent._read_stored_import", AsyncMock(return_value=payload)
+    )
+    admin = AdminTokenPayload(
+        sub=str(actor),
+        role="admin_tenant",
+        tenant_id=str(tenant.id),
+        exp=9999999999,
+        iat=0,
+        jti="test",
+        type="access",
+    )
+    key = uuid.uuid4()
+
+    async def send(contents):
+        return await create_import_request(
+            file=UploadFile(filename="test.csv", file=io.BytesIO(contents)),
+            request_key=key,
+            sync_config_id=None,
+            tenant=tenant,
+            admin=admin,
+        )
+
+    first = await send(payload)
+    assert first["state"] == "queued"
+    assert await send(payload) == first
+    with pytest.raises(HTTPException) as exc:
+        await send(b"autre")
+    assert exc.value.status_code == 409
+    state = await get_import_request(uuid.UUID(first["id"]), tenant, admin)
+    assert state["state"] == "queued"
+    assert "object_key" not in state and "file_sha256" not in state
+    other = TenantContext(
+        id=uuid.uuid4(), slug="otherfixture", name="Other", status="active", whatsapp_config=None
+    )
+    with pytest.raises(HTTPException) as exc:
+        await get_import_request(uuid.UUID(first["id"]), other, admin)
+    assert exc.value.status_code == 404
 
 
 @pytest.mark.asyncio

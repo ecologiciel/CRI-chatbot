@@ -15,11 +15,13 @@ from datetime import UTC, date, datetime
 from pathlib import PurePosixPath
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from app.core.arq import DOSSIER_IMPORT_HEARTBEAT, DOSSIER_IMPORT_QUEUE, get_arq_pool
+from app.core.config import get_settings
+from app.core.database import get_session_factory
 from app.core.exceptions import ResourceNotFoundError, ValidationError
 from app.core.minio import get_minio
 from app.core.rbac import require_role
@@ -27,6 +29,7 @@ from app.core.redis import get_redis
 from app.core.tenant import TenantContext, get_current_tenant
 from app.core.uploads import validate_upload_filename
 from app.models.dossier import Dossier
+from app.models.dossier_import_request import DossierImportRequest
 from app.models.enums import AdminRole, DossierStatut, SyncStatus
 from app.models.sync import SyncConfig, SyncLog
 from app.schemas.auth import AdminTokenPayload
@@ -42,6 +45,11 @@ from app.schemas.sync import (
     SyncConfigUpdate,
     SyncLogList,
     SyncLogRead,
+)
+from app.services.dossier.import_intent import (
+    ImportIntentConflictError,
+    ImportStorageVerificationError,
+    upload_durable_import,
 )
 from app.services.dossier.service import get_dossier_service
 
@@ -124,6 +132,8 @@ async def import_dossiers(
     Stores the file in MinIO and enqueues an ARQ worker task
     for background processing. Returns 202 Accepted.
     """
+    if get_settings().dossier_durable_import_enabled:
+        raise HTTPException(status_code=409, detail="Utilisez le parcours d'import sécurisé")
     log = logger.bind(tenant=tenant.slug, admin_id=admin.sub, filename=file.filename)
 
     # 1. Validate extension
@@ -186,6 +196,75 @@ async def import_dossiers(
     )
 
     return {"message": "Import accepté", "file_path": object_path}
+
+
+def _require_durable_import() -> None:
+    settings = get_settings()
+    if not settings.dossier_durable_import_enabled or not settings.notification_outbox_enabled:
+        raise HTTPException(status_code=503, detail="Service d'import sécurisé indisponible")
+
+
+@router.post("/import-requests", status_code=202)
+async def create_import_request(
+    file: UploadFile,
+    request_key: uuid.UUID = Header(alias="Idempotency-Key"),
+    sync_config_id: uuid.UUID | None = Query(default=None),
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
+) -> dict:
+    """Accept one stable request; repeat with the same key and file on uncertainty."""
+    _require_durable_import()
+    filename = validate_upload_filename(file.filename)
+    ext = PurePosixPath(filename).suffix.lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=422, detail="Format de fichier non pris en charge")
+    contents = await file.read(MAX_IMPORT_SIZE + 1)
+    if not contents or len(contents) > MAX_IMPORT_SIZE:
+        raise HTTPException(status_code=422, detail="Fichier vide ou supérieur à 10 Mo")
+    try:
+        result = await upload_durable_import(
+            tenant,
+            actor_id=uuid.UUID(admin.sub),
+            request_key=request_key,
+            extension=ext,
+            contents=contents,
+            sync_config_id=sync_config_id,
+        )
+    except ImportIntentConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ImportStorageVerificationError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Transfert non confirmé ; réessayez avec la même référence et le même fichier",
+        ) from exc
+    return {"id": str(result.id), "state": result.state}
+
+
+@router.get("/import-requests/{request_id}")
+async def get_import_request(
+    request_id: uuid.UUID,
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
+) -> dict:
+    """Return operational state without exposing storage keys or file contents."""
+    _require_durable_import()
+    async with get_session_factory()() as session:
+        request = await session.scalar(
+            select(DossierImportRequest).where(
+                DossierImportRequest.id == request_id,
+                DossierImportRequest.tenant_id == tenant.id,
+            )
+        )
+        if request is None:
+            raise HTTPException(status_code=404, detail="Demande introuvable")
+        return {
+            "id": str(request.id),
+            "state": request.state,
+            "outcome_code": request.outcome_code,
+            "sync_log_id": str(request.sync_log_id) if request.sync_log_id else None,
+            "created_at": request.created_at,
+            "updated_at": request.updated_at,
+        }
 
 
 # ---------------------------------------------------------------------------

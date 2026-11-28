@@ -30,6 +30,11 @@ done
 api=$("${c[@]}" ps -q backend)
 postgres=$("${c[@]}" ps -q postgres)
 [[ -n "$api" && -n "$postgres" && "$(docker inspect -f '{{.State.Health.Status}}' "$api")" == healthy && "$(docker inspect -f '{{.State.Health.Status}}' "$postgres")" == healthy ]] || exit 1
+docker inspect -f '{{json .Config.Env}}' "$api" | python3 -c '
+import json,sys
+env=dict(item.split("=",1) for item in json.load(sys.stdin) if "=" in item)
+for key in ("NOTIFICATION_OUTBOX_ENABLED","DOSSIER_DURABLE_IMPORT_ENABLED"):
+ if env.get(key,"false").lower() not in ("false","0","no","off"): raise SystemExit("Running API has durable features enabled")'
 revision=$("${c[@]}" exec -T postgres sh -c 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -Atqc "SELECT version_num FROM public.alembic_version"')
 [[ "$revision" == 0019d_reply ]] || { echo 'Unexpected database revision' >&2; exit 1; }
 docker image inspect "$CANDIDATE_BACKEND" >/dev/null

@@ -1,5 +1,6 @@
 import {
   useQuery,
+  useInfiniteQuery,
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -70,10 +71,14 @@ export function useEscalationStats() {
 
 export function useEscalationConversation(escalationId: string | null) {
   const api = useApiClient();
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: ["escalations", escalationId, "conversation"] as const,
-    queryFn: () =>
-      api.get<EscalationMessage[]>(`/escalations/${escalationId}/conversation`),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) =>
+      api.get<EscalationMessage[]>(`/escalations/${escalationId}/conversation`, {
+        before_id: pageParam ?? undefined,
+      }),
+    getNextPageParam: (page) => page.length === 50 ? page[0].id : undefined,
     enabled: !!escalationId,
     // Redis/WebSocket delivery is not durable; poll while the conversation is open.
     refetchInterval: 15_000,

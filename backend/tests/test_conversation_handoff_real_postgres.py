@@ -60,6 +60,15 @@ async def test_concurrent_creation_and_resuming_open_handoff():
             history_service = EscalationService(AsyncMock(), AsyncMock(), AsyncMock())
             recent = await history_service.get_conversation_messages(handoff, tenant, limit=50)
             assert [message.content for message in recent] == [str(i) for i in range(5, 55)]
+            older = await history_service.get_conversation_messages(
+                handoff, tenant, limit=50, before_id=recent[0].id
+            )
+            assert [message.content for message in older] == [str(i) for i in range(5)]
+            from app.core.exceptions import ResourceNotFoundError
+            with pytest.raises(ResourceNotFoundError):
+                await history_service.get_conversation_messages(
+                    conversation_id, tenant, before_id=recent[0].id
+                )
             entered, release = asyncio.Event(), asyncio.Event()
 
             async def send_with_lock():

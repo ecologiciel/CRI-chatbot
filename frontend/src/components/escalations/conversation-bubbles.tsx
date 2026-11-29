@@ -117,13 +117,22 @@ function MessageBubble({ message, senderType }: BubbleProps) {
 interface ConversationBubblesProps {
   messages: EscalationMessage[];
   escalation: Escalation;
+  hasMore: boolean;
+  loadingMore: boolean;
+  loadError: boolean;
+  onLoadMore: () => void;
 }
 
 export function ConversationBubbles({
   messages,
   escalation,
+  hasMore,
+  loadingMore,
+  loadError,
+  onLoadMore,
 }: ConversationBubblesProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const latestMessageId = messages.at(-1)?.id;
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -134,16 +143,17 @@ export function ConversationBubbles({
         viewport.scrollTop = viewport.scrollHeight;
       }
     }
-  }, [messages.length]);
+  }, [latestMessageId]);
 
   return (
     <ScrollArea ref={scrollRef} className="flex-1 px-4 py-3">
       <div className="space-y-1">
-        {messages.length >= 50 && (
-          <p className="pb-2 text-center text-xs text-muted-foreground">
-            Affichage limité aux 50 derniers messages de la conversation.
-          </p>
-        )}
+        {hasMore && <div className="pb-2 text-center">
+          <button type="button" className="text-xs underline" disabled={loadingMore} onClick={onLoadMore}>
+            {loadingMore ? "Chargement…" : "Voir les messages précédents"}
+          </button>
+          {loadError && <p className="text-xs text-destructive">Chargement impossible. Réessayez.</p>}
+        </div>}
         {messages.map((msg) => (
           <MessageBubble
             key={msg.id}

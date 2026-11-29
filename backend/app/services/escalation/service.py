@@ -23,7 +23,7 @@ import uuid
 from datetime import UTC, datetime
 
 import structlog
-from sqlalchemy import case, func, select, text, update
+from sqlalchemy import case, func, select, text, tuple_, update
 
 from app.core.config import get_settings
 from app.core.exceptions import EscalationConflictError, ResourceNotFoundError
@@ -990,6 +990,7 @@ class EscalationService:
         tenant: TenantContext,
         *,
         limit: int = 50,
+        before_id: uuid.UUID | None = None,
     ) -> list[Message]:
         """Fetch messages for a conversation (for escalation context view).
 
@@ -1002,11 +1003,18 @@ class EscalationService:
             The newest messages, returned in chronological order.
         """
         async with tenant.db_session() as session:
+            statement = select(Message).where(Message.conversation_id == conversation_id)
+            if before_id is not None:
+                cursor = (await session.execute(
+                    select(Message.timestamp, Message.id).where(
+                        Message.id == before_id, Message.conversation_id == conversation_id
+                    )
+                )).one_or_none()
+                if cursor is None:
+                    raise ResourceNotFoundError("Message de référence introuvable")
+                statement = statement.where(tuple_(Message.timestamp, Message.id) < tuple_(*cursor))
             result = await session.execute(
-                select(Message)
-                .where(Message.conversation_id == conversation_id)
-                .order_by(Message.timestamp.desc(), Message.id.desc())
-                .limit(limit),
+                statement.order_by(Message.timestamp.desc(), Message.id.desc()).limit(limit)
             )
             return list(reversed(result.scalars().all()))
 

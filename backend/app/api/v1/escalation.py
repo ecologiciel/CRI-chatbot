@@ -372,6 +372,7 @@ async def get_escalation_conversation(
     tenant: TenantContext = Depends(get_current_tenant),
     admin: AdminTokenPayload = Depends(require_role(*_ESCALATION_ROLES)),
     limit: int = Query(default=50, ge=1, le=200),
+    before_id: uuid.UUID | None = Query(default=None),
 ) -> list[MessageResponse]:
     """Fetch the conversation history linked to this escalation.
 
@@ -390,5 +391,6 @@ async def get_escalation_conversation(
         escalation.conversation_id,
         tenant,
         limit=limit,
+        before_id=before_id,
     )
     return [MessageResponse.model_validate(m) for m in messages]

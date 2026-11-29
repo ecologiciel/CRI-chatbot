@@ -39,7 +39,8 @@ interface EscalationDetailProps {
 
 export function EscalationDetail({ escalationId }: EscalationDetailProps) {
   const { data: escalation, isLoading, isError } = useEscalation(escalationId);
-  const { data: messages } = useEscalationConversation(escalationId);
+  const conversation = useEscalationConversation(escalationId);
+  const messages = conversation.data?.pages.slice().reverse().flat() ?? [];
   const assignMutation = useAssignEscalation();
   const [closeOpen, setCloseOpen] = useState(false);
 
@@ -139,9 +140,19 @@ export function EscalationDetail({ escalationId }: EscalationDetailProps) {
       <AiSummaryBanner summary={escalation.context_summary} />
 
       {/* Conversation bubbles */}
+      {conversation.isError && !conversation.data && (
+        <div role="alert" className="px-4 py-2 text-sm text-destructive">
+          Impossible de charger la conversation. Réessayez.
+          <button type="button" className="ml-2 underline" onClick={() => { void conversation.refetch(); }}>Réessayer</button>
+        </div>
+      )}
       <ConversationBubbles
-        messages={messages ?? []}
+        messages={messages}
         escalation={escalation}
+        hasMore={conversation.hasNextPage}
+        loadingMore={conversation.isFetchingNextPage}
+        loadError={conversation.isFetchNextPageError}
+        onLoadMore={() => { void conversation.fetchNextPage(); }}
       />
 
       <EscalationReplyArea escalationId={escalationId} active={isActive} />

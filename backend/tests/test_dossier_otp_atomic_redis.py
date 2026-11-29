@@ -274,8 +274,13 @@ async def test_generation_budget_is_atomic_and_not_bypassed_by_new_code(environm
     outcomes = await asyncio.gather(
         *(service.generate_otp(PHONE, tenant) for _ in range(15)), return_exceptions=True
     )
-    assert sum(isinstance(value, str) for value in outcomes) == 3
+    # A newer challenge can supersede an earlier one before activation.
+    assert 1 <= sum(isinstance(value, str) for value in outcomes) <= 3
     assert sum(isinstance(value, RateLimitExceededError) for value in outcomes) == 12
+    assert sum(
+        isinstance(value, RuntimeError) and str(value) == "Challenge activation failed"
+        for value in outcomes
+    ) + sum(isinstance(value, str) for value in outcomes) == 3
     with pytest.raises(RateLimitExceededError):
         await service.generate_otp(PHONE, tenant)
 

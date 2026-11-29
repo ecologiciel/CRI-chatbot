@@ -169,10 +169,10 @@ class FAQAgent:
         except Exception as exc:
             self._logger.error(
                 "faq_agent_error",
-                error=str(exc),
+                error_type=type(exc).__name__,
                 tenant=tenant.slug,
             )
-            updates["error"] = str(exc)
+            updates["error"] = "faq_agent: execution failed"
             updates["response"] = PromptTemplates.get_message(
                 "error_generic",
                 language,

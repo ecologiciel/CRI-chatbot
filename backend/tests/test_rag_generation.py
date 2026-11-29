@@ -626,3 +626,17 @@ async def test_nonfinite_chunk_score_fails_closed_even_with_finite_aggregate():
     assert response.confidence == 0.0
     assert response.model == "none"
     model.generate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_generation_failure_does_not_leak_content():
+    service, _, _, _ = _make_generation_service()
+    service._retrieval.retrieve.side_effect = RuntimeError("secret-citizen-content")
+    log = MagicMock()
+    service._logger = log
+    log.bind.return_value = log
+    with pytest.raises(GenerationError) as caught:
+        await service.generate(TEST_TENANT, GenerationRequest(query="Question", language="fr"))
+    assert "secret-citizen-content" not in str(caught.value)
+    assert caught.value.__suppress_context__
+    assert "secret-citizen-content" not in repr(log.error.call_args)

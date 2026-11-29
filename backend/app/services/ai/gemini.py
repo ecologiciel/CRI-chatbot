@@ -162,15 +162,16 @@ class GeminiService:
             self._logger.error(
                 "gemini_error",
                 trace_id=trace_id,
-                error=str(exc),
+                error_type=type(exc).__name__,
+                provider_status=exc.code if isinstance(exc, genai_errors.APIError) and isinstance(exc.code, int) else None,
                 latency_ms=round(latency_ms, 1),
                 tenant=tenant.slug,
             )
-            reason = "request timed out" if isinstance(exc, TimeoutError) else str(exc)
+            reason = "request timed out" if isinstance(exc, TimeoutError) else "provider unavailable"
             raise GeminiError(
                 message=f"Gemini generation failed: {reason}",
                 details={"model": self._model, "trace_id": trace_id},
-            ) from exc
+            ) from None
 
     @retry(
         retry=retry_if_exception(_is_retryable),

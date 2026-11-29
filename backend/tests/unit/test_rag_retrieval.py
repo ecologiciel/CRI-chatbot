@@ -306,3 +306,17 @@ async def test_citation_metadata_never_falls_back_to_vector_payload(tenant_conte
     assert chunk.metadata["page_numbers"] == []
     assert chunk.metadata["start_char"] is None
     assert chunk.metadata["summary"] == ""
+
+
+@pytest.mark.asyncio
+async def test_retrieval_failure_does_not_leak_content(tenant_context):
+    service, embedder, _ = _make_service()
+    embedder.embed_single.side_effect = RuntimeError("secret-citizen-content")
+    log = MagicMock()
+    service._logger = log
+    log.bind.return_value = log
+    with pytest.raises(RetrievalError) as caught:
+        await service.retrieve(tenant_context, "question")
+    assert "secret-citizen-content" not in str(caught.value)
+    assert caught.value.__suppress_context__
+    assert "secret-citizen-content" not in repr(log.error.call_args)

@@ -123,7 +123,7 @@ class TestRetrievalError:
         result = await agent.handle(state, tenant_context)
 
         assert result["error"] is not None
-        assert "Qdrant timeout" in result["error"]
+        assert result["error"] == "faq_agent: execution failed"
         assert result["confidence"] == 0.0
 
 

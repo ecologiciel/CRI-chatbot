@@ -264,3 +264,15 @@ async def test_no_pii_in_logs(gemini_service, mock_redis, capfd):
             assert "AB123456" not in call_str
             assert "0612345678" not in call_str
             assert "données sensibles" not in call_str
+
+
+@pytest.mark.asyncio
+async def test_provider_exception_does_not_leak_content(gemini_service):
+    service, _ = gemini_service
+    service._logger = MagicMock()
+    service._generate_with_retry = AsyncMock(side_effect=RuntimeError("secret-citizen-content"))
+    with pytest.raises(GeminiError) as caught:
+        await service.generate(GeminiRequest(contents="question"), TEST_TENANT)
+    assert "secret-citizen-content" not in str(caught.value)
+    assert caught.value.__suppress_context__
+    assert "secret-citizen-content" not in repr(service._logger.error.call_args)

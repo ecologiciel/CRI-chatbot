@@ -210,7 +210,7 @@ class TestFAQAgent:
 
         result = await agent.handle(state, TEST_TENANT)
 
-        assert result["error"] == "Qdrant connection failed"
+        assert result["error"] == "faq_agent: execution failed"
         expected_msg = PromptTemplates.get_message("error_generic", "fr")
         assert result["response"] == expected_msg
         assert result["confidence"] == 0.0

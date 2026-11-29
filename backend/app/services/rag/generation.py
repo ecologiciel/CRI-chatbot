@@ -288,13 +288,13 @@ class GenerationService:
             GENERATION_REQUESTS.labels(tenant=tenant.slug, status="error", language=language).inc()
             log.error(
                 "generation_error",
-                error=str(exc),
+                error_type=type(exc).__name__,
                 latency_ms=round(latency_ms, 1),
             )
             raise GenerationError(
-                message=f"RAG generation failed: {exc}",
+                message="RAG generation failed",
                 details={"trace_id": trace_id, "tenant": tenant.slug},
-            ) from exc
+            ) from None
 
     # ------------------------------------------------------------------
     # Private helpers

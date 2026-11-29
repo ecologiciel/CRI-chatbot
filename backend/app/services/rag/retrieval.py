@@ -426,12 +426,12 @@ class RetrievalService:
             RETRIEVAL_REQUESTS.labels(tenant=tenant.slug, status="error").inc()
             RETRIEVAL_LATENCY.labels(tenant=tenant.slug).observe(latency)
 
-            log.error("retrieval_failed", error=str(exc))
+            log.error("retrieval_failed", error_type=type(exc).__name__)
 
             raise RetrievalError(
-                message=f"Retrieval failed: {exc}",
+                message="Retrieval failed",
                 details={"tenant": tenant.slug, "query_length": len(query)},
-            ) from exc
+            ) from None
 
     def _build_qdrant_filter(
         self,

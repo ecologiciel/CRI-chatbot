@@ -110,6 +110,65 @@ async def test_atomic_session_verification_enforces_attempt_budget(environment):
 
 
 @pytest.mark.asyncio
+async def test_audit_failure_removes_generated_challenge(environment):
+    service, redis, tenant = environment
+    service._audit.side_effect = RuntimeError("audit unavailable")
+    with pytest.raises(RuntimeError, match="audit unavailable"):
+        await service.generate_otp(PHONE, tenant)
+    assert await redis.get(service._redis_key(tenant, "dossier_otp", PHONE)) is None
+
+
+@pytest.mark.asyncio
+async def test_audit_write_must_be_confirmed(environment, monkeypatch):
+    service, _, tenant = environment
+    service._audit = AtomicDossierOTPService._audit.__get__(service)
+    writer = SimpleNamespace(log_action=AsyncMock(return_value=False))
+    monkeypatch.setattr(otp_atomic, "get_audit_service", lambda: writer)
+    with pytest.raises(RuntimeError, match="OTP audit unavailable"):
+        await service.generate_otp(PHONE, tenant)
+    event = writer.log_action.await_args.args[0]
+    assert event.resource_id is None
+    assert event.details["tenant_id"] == str(tenant.id)
+    assert PHONE not in repr(event)
+
+
+@pytest.mark.asyncio
+async def test_audit_failure_removes_issued_session(environment):
+    service, redis, tenant = environment
+    code = await service.generate_otp(PHONE, tenant)
+    service._audit.side_effect = RuntimeError("audit unavailable")
+    with pytest.raises(RuntimeError, match="audit unavailable"):
+        await service.verify_and_create_session(PHONE, code, tenant)
+    assert await redis.get(service._redis_key(tenant, "dossier_session", PHONE)) is None
+    assert await redis.get(service._redis_key(tenant, "dossier_otp", PHONE)) is None
+
+
+@pytest.mark.asyncio
+async def test_failed_audit_does_not_delete_newer_identical_code(environment, monkeypatch):
+    service, _, tenant = environment
+    monkeypatch.setattr(otp_atomic.secrets, "randbelow", lambda _: 123456)
+    entered, resume = asyncio.Event(), asyncio.Event()
+    count = 0
+
+    async def audit(*args, **kwargs):
+        nonlocal count
+        count += 1
+        if count == 1:
+            entered.set()
+            await resume.wait()
+            raise RuntimeError("audit unavailable")
+
+    service._audit.side_effect = audit
+    first = asyncio.create_task(service.generate_otp(PHONE, tenant))
+    await entered.wait()
+    second_code = await service.generate_otp(PHONE, tenant)
+    resume.set()
+    with pytest.raises(RuntimeError, match="audit unavailable"):
+        await first
+    assert await service.verify_and_create_session(PHONE, second_code, tenant)
+
+
+@pytest.mark.asyncio
 async def test_concurrent_wrong_attempts_cannot_bruteforce_or_reuse(environment):
     service, _, tenant = environment
     code = await service.generate_otp(PHONE, tenant)

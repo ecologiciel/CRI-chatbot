@@ -17,6 +17,8 @@ from app.core.exceptions import RateLimitExceededError
 from app.core.metrics import OTP_ATTEMPTS, OTP_FAILURES, OTP_SUCCESS, RATE_LIMIT_TRIGGERED
 from app.core.redis import get_redis
 from app.core.tracking_identity import subject_key
+from app.schemas.audit import AuditLogCreate
+from app.services.audit.service import get_audit_service
 from app.services.dossier.otp import (
     ATTEMPT_WINDOW,
     MAX_OTP_ATTEMPTS,
@@ -61,7 +63,8 @@ if count then
   end
   if parsed >= tonumber(ARGV[2]) then redis.call('DEL', KEYS[1]); return 0 end
 end
-if stored == ARGV[1] then
+if string.sub(stored, 1, #ARGV[1] + 1) == ARGV[1] .. ':'
+   and string.len(stored) == #ARGV[1] + 33 then
   -- When requested, issue the session in the same atomic operation that
   -- consumes the challenge. Set before deleting so a failed write leaves
   -- no successful verification without a corresponding session.
@@ -90,9 +93,38 @@ redis.call('DEL', KEYS[1])
 return 1
 """
 
+_DELETE_CHALLENGE = """
+local stored = redis.call('GET', KEYS[1])
+if not stored or stored ~= ARGV[1] then return 0 end
+redis.call('DEL', KEYS[1])
+return 1
+"""
+
 
 class AtomicDossierOTPService(DossierOTPService):
     """One-time codes with atomic generation and verification budgets."""
+
+    async def _audit(self, tenant, action, phone, *, details=None):
+        """Fail closed when the durable audit write cannot be confirmed."""
+        accepted = await get_audit_service().log_action(
+            AuditLogCreate(
+                tenant_slug=tenant.slug,
+                user_id=None,
+                user_type="whatsapp_user",
+                action=action,
+                resource_type="dossier_otp",
+                resource_id=None,
+                details={
+                    **(details or {}),
+                    "tenant_id": str(tenant.id),
+                    "subject_ref": hashlib.sha256(
+                        self._redis_key(tenant, "audit_subject", phone).encode("ascii")
+                    ).hexdigest(),
+                },
+            )
+        )
+        if accepted is not True:
+            raise RuntimeError("OTP audit unavailable")
 
     @staticmethod
     def _redis_key(tenant, key_type, identifier):
@@ -125,6 +157,7 @@ class AtomicDossierOTPService(DossierOTPService):
     async def generate_otp(self, phone, tenant):
         code = f"{secrets.randbelow(1_000_000):06d}"
         digest = self._digest(phone, code, tenant)
+        challenge = digest + ":" + secrets.token_hex(16)
         redis = get_redis()
         result = await redis.eval(
             _GENERATE,
@@ -132,7 +165,7 @@ class AtomicDossierOTPService(DossierOTPService):
             self._redis_key(tenant, "dossier_otp", phone),
             self._redis_key(tenant, "dossier_otp_attempts", phone),
             self._redis_key(tenant, "dossier_otp_verify_attempts", phone),
-            digest,
+            challenge,
             MAX_OTP_ATTEMPTS,
             ATTEMPT_WINDOW,
             OTP_TTL,
@@ -142,7 +175,18 @@ class AtomicDossierOTPService(DossierOTPService):
             OTP_FAILURES.labels(tenant=tenant.slug).inc()
             RATE_LIMIT_TRIGGERED.labels(tenant=tenant.slug, level="otp").inc()
             raise RateLimitExceededError("OTP rate limit exceeded. Try again later.")
-        await self._audit(tenant, "otp_generate", phone)
+        try:
+            await self._audit(tenant, "otp_generate", phone)
+        except BaseException:
+            # Do not delete a newer challenge generated concurrently.
+            try:
+                await redis.eval(
+                    _DELETE_CHALLENGE, 1,
+                    self._redis_key(tenant, "dossier_otp", phone), challenge,
+                )
+            except Exception:
+                self._logger.warning("otp_challenge_cleanup_failed", tenant=tenant.slug)
+            raise
         return code
 
     async def verify_otp(self, phone, otp_code, tenant):
@@ -209,8 +253,18 @@ class AtomicDossierOTPService(DossierOTPService):
             await self._audit(tenant, "otp_verify_fail", phone, details={"reason": "invalid_or_expired"})
             return None
         OTP_SUCCESS.labels(tenant=tenant.slug).inc()
-        await self._audit(tenant, "otp_verify_success", phone)
-        await self._audit(tenant, "dossier_session_create", phone)
+        try:
+            await self._audit(tenant, "otp_verify_session_created", phone)
+        except BaseException:
+            # Never revoke a newer session from a concurrent successful flow.
+            try:
+                await get_redis().eval(
+                    _DELETE_SESSION, 1,
+                    self._redis_key(tenant, "dossier_session", phone), session_digest,
+                )
+            except Exception:
+                self._logger.warning("otp_session_cleanup_failed", tenant=tenant.slug)
+            raise
         return token
 
     async def validate_dossier_session(self, phone, session_token, tenant):

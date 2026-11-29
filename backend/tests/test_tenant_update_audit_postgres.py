@@ -94,7 +94,7 @@ async def test_tenant_update_and_audit_commit_or_rollback_together():
                 assert all(row.user_id == actor for row in rows)
                 assert await conn.scalar(text("SELECT status::text FROM public.tenants WHERE id=:id"), {"id": created.id}) == "active"
             async with engine.begin() as conn:
-                await conn.execute(text("CREATE TABLE public.admins (id uuid PRIMARY KEY, tenant_id uuid, is_active boolean)"))
+                await conn.execute(text("CREATE TABLE public.admins (id uuid PRIMARY KEY, tenant_id uuid, is_active boolean, updated_at timestamptz)"))
                 await conn.execute(text("ALTER TABLE public.tenants ADD CONSTRAINT reject_failed_marker CHECK (NOT public_config ? '_provisioning_failed')"))
             with pytest.raises(IntegrityError):
                 await provisioner._deactivate_failed_provisioning(created.id, data.slug)

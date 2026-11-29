@@ -151,8 +151,8 @@ class InputGuardService:
     Thread-safe, async-only. Created once at startup, shared across requests.
     """
 
-    def __init__(self) -> None:
-        self._gemini = get_gemini_service()
+    def __init__(self, *, local_only: bool = False) -> None:
+        self._gemini = None if local_only else get_gemini_service()
         self._logger = logger.bind(service="input_guard")
 
     async def check(
@@ -291,6 +291,8 @@ class InputGuardService:
         Returns:
             InputGuardResult with warn action if off-topic, None if on-topic.
         """
+        if self._gemini is None:
+            raise RuntimeError("Topic check unavailable in local-only mode")
         try:
             request = GeminiRequest(
                 contents=text,

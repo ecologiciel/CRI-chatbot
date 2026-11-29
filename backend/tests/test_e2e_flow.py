@@ -905,6 +905,36 @@ class TestQuota:
         assert mocks["conv_svc"].add_message.await_count == 1
 
     @pytest.mark.asyncio()
+    async def test_explicit_handoff_is_recorded_without_sending_when_quota_exhausted(self, handler_env):
+        from app.services.whatsapp.handler import HandlingOutcome
+
+        handler, mocks = handler_env
+        _, conversation, _ = _setup_happy_path(mocks)
+        mocks["session_mgr"].check_quota.return_value = _make_quota(is_exhausted=True)
+        handler._privacy_service = AsyncMock()
+        escalation = AsyncMock()
+        escalation.create_escalation.return_value = MagicMock(id=uuid.uuid4())
+        msg = _make_text_message(body="Je veux parler à un conseiller")
+        with patch("app.services.escalation.service.EscalationService", return_value=escalation):
+            outcome = await handler.handle_message(TEST_TENANT, msg, None, durable=True)
+        assert outcome == HandlingOutcome.uncertain
+        assert mocks["conv_svc"].add_message.await_count == 1
+        assert escalation.create_escalation.await_args.kwargs["conversation_id"] == conversation.id
+        assert escalation.create_escalation.await_args.kwargs["summarize"] is False
+        mocks["sender"].send_text.assert_not_awaited()
+
+    @pytest.mark.asyncio()
+    async def test_negated_handoff_does_not_create_escalation_when_quota_exhausted(self, handler_env):
+        handler, mocks = handler_env
+        _setup_happy_path(mocks)
+        mocks["session_mgr"].check_quota.return_value = _make_quota(is_exhausted=True)
+        escalation = AsyncMock()
+        msg = _make_text_message(body="Je ne veux pas parler à un conseiller")
+        with patch("app.services.escalation.service.EscalationService", return_value=escalation):
+            await handler.handle_message(TEST_TENANT, msg, None, durable=True)
+        escalation.create_escalation.assert_not_awaited()
+
+    @pytest.mark.asyncio()
     async def test_bot_quota_does_not_drop_message_for_human_handoff(self, handler_env):
         handler, mocks = handler_env
         _setup_happy_path(mocks)

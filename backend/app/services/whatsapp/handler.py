@@ -280,6 +280,24 @@ class MessageHandler:
             quota = await self._session_manager.check_quota(tenant)
             if quota.is_exhausted:
                 self._logger.warning("tenant_quota_exhausted", tenant=tenant.slug)
+                # The inbound message is already stored. A direct request for
+                # a human must remain visible even when automatic outbound
+                # capacity is exhausted. Do not send an acknowledgement here;
+                # retain the inbox event for review of the missing response.
+                from app.models.enums import EscalationTrigger
+                from app.services.audit.service import get_audit_service
+                from app.services.escalation.service import EscalationService
+                from app.services.guardrails.input_guard import InputGuardService
+                from app.services.orchestrator.intent import explicit_human_request
+
+                if (msg.type == "text" and content and explicit_human_request(content)
+                        and InputGuardService(local_only=True).check_local(content, tenant) is None):
+                    service = EscalationService(None, self._sender, get_audit_service())
+                    await service.create_escalation(
+                        conversation_id=conversation.id, trigger=EscalationTrigger.explicit_request,
+                        user_message=content, tenant=tenant, summarize=False,
+                    )
+                    return HandlingOutcome.uncertain
                 async with self._conversation_service.guard_bot_reply(tenant, conversation.id) as allowed:
                     if not allowed:
                         with contextlib.suppress(Exception):

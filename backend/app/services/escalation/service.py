@@ -135,7 +135,7 @@ class EscalationService:
 
     def __init__(
         self,
-        gemini: GeminiService,
+        gemini: GeminiService | None,
         sender: WhatsAppSenderService,
         audit: AuditService,
     ) -> None:
@@ -259,6 +259,8 @@ class EscalationService:
         trigger: EscalationTrigger,
         user_message: str | None,
         tenant: TenantContext,
+        *,
+        summarize: bool = True,
     ) -> Escalation:
         """Create a new escalation and update conversation status.
 
@@ -285,18 +287,19 @@ class EscalationService:
 
         # 1. Generate context summary (fire-and-forget on failure)
         context_summary = None
-        try:
-            context_summary = await self.generate_context_summary(
-                conversation_id,
-                tenant,
-            )
-        except Exception as exc:
-            self._logger.warning(
-                "context_summary_failed",
-                error=str(exc),
-                conversation_id=str(conversation_id),
-                tenant=tenant.slug,
-            )
+        if summarize:
+            try:
+                context_summary = await self.generate_context_summary(
+                    conversation_id,
+                    tenant,
+                )
+            except Exception as exc:
+                self._logger.warning(
+                    "context_summary_failed",
+                    error_type=type(exc).__name__,
+                    conversation_id=str(conversation_id),
+                    tenant=tenant.slug,
+                )
 
         # 2. Create escalation + 3. Update conversation status
         async with tenant.db_session() as session:
@@ -433,6 +436,8 @@ class EscalationService:
             "R\u00e9ponds en fran\u00e7ais."
         )
 
+        if self._gemini is None:
+            raise RuntimeError("Summary service unavailable")
         summary = await self._gemini.generate_simple(
             prompt=f"Conversation \u00e0 r\u00e9sumer :\n\n{transcript}",
             tenant=tenant,

@@ -225,6 +225,26 @@ class TestEscalationLifecycle:
         assert escalation.status == EscalationStatus.pending
 
     @pytest.mark.asyncio
+    async def test_create_escalation_can_skip_model_summary(self):
+        svc = _make_escalation_service()
+        svc.generate_context_summary = AsyncMock(side_effect=AssertionError("model must not run"))
+        session = AsyncMock()
+        session.add = MagicMock()
+        locked = MagicMock()
+        locked.scalar_one_or_none.return_value = MagicMock(status=ConversationStatus.active)
+        absent = MagicMock()
+        absent.scalar_one_or_none.return_value = None
+        session.execute.side_effect = [locked, absent]
+        with patch("app.services.escalation.service.get_redis", return_value=AsyncMock()):
+            result = await svc.create_escalation(
+                TEST_CONVERSATION_ID, EscalationTrigger.explicit_request, "conseiller",
+                _make_tenant_mock(session), summarize=False,
+            )
+        assert result.status == EscalationStatus.pending
+        svc.generate_context_summary.assert_not_awaited()
+        assert session.add.call_count == 2  # escalation and audit in same transaction
+
+    @pytest.mark.asyncio
     async def test_create_escalation_publishes_redis(self):
         """Creation d'escalade -> message publie sur Redis pub/sub."""
         svc = _make_escalation_service()

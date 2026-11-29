@@ -62,10 +62,18 @@ async def environment(monkeypatch):
         await redis.aclose()
 
 
+async def make_active_challenge(service, phone, tenant):
+    """Test-only stand-in for a provider acceptance."""
+    challenge = await service.issue_challenge(phone, tenant)
+    if not await service.activate_challenge(phone, tenant, challenge):
+        raise RuntimeError("Challenge activation failed")
+    return challenge.code
+
+
 @pytest.mark.asyncio
 async def test_concurrent_verification_consumes_code_once(environment):
     service, redis, tenant = environment
-    code = await service.generate_otp(PHONE, tenant)
+    code = await make_active_challenge(service, PHONE, tenant)
     stored = await redis.get(service._redis_key(tenant, "dossier_otp", PHONE))
     assert stored != code.encode()
     assert stored != hashlib.sha256(code.encode()).hexdigest().encode()
@@ -76,7 +84,9 @@ async def test_concurrent_verification_consumes_code_once(environment):
 @pytest.mark.asyncio
 async def test_legacy_session_creation_and_separate_verification_are_refused(environment):
     service, redis, tenant = environment
-    code = await service.generate_otp(PHONE, tenant)
+    with pytest.raises(RuntimeError, match="controlled challenge delivery"):
+        await service.generate_otp(PHONE, tenant)
+    code = await make_active_challenge(service, PHONE, tenant)
     with pytest.raises(RuntimeError, match="atomic verification"):
         await service.create_dossier_session(PHONE, tenant)
     with pytest.raises(RuntimeError, match="atomic verification"):
@@ -164,7 +174,7 @@ async def test_superseded_challenge_cannot_be_activated(environment):
 @pytest.mark.asyncio
 async def test_concurrent_verification_issues_one_usable_session(environment):
     service, redis, tenant = environment
-    code = await service.generate_otp(PHONE, tenant)
+    code = await make_active_challenge(service, PHONE, tenant)
     results = await asyncio.gather(
         *(service.verify_and_create_session(PHONE, code, tenant) for _ in range(30))
     )
@@ -179,7 +189,7 @@ async def test_concurrent_verification_issues_one_usable_session(environment):
 @pytest.mark.asyncio
 async def test_wrong_code_cannot_create_or_replace_a_session(environment):
     service, _, tenant = environment
-    code = await service.generate_otp(PHONE, tenant)
+    code = await make_active_challenge(service, PHONE, tenant)
     invalid = "000000" if code != "000000" else "999999"
     assert await service.verify_and_create_session(PHONE, invalid, tenant) is None
     token = await service.verify_and_create_session(PHONE, code, tenant)
@@ -191,7 +201,7 @@ async def test_wrong_code_cannot_create_or_replace_a_session(environment):
 @pytest.mark.asyncio
 async def test_atomic_session_verification_enforces_attempt_budget(environment):
     service, _, tenant = environment
-    code = await service.generate_otp(PHONE, tenant)
+    code = await make_active_challenge(service, PHONE, tenant)
     invalid = "000000" if code != "000000" else "999999"
     for _ in range(3):
         assert await service.verify_and_create_session(PHONE, invalid, tenant) is None
@@ -203,7 +213,7 @@ async def test_audit_failure_removes_generated_challenge(environment):
     service, redis, tenant = environment
     service._audit.side_effect = RuntimeError("audit unavailable")
     with pytest.raises(RuntimeError, match="audit unavailable"):
-        await service.generate_otp(PHONE, tenant)
+        await make_active_challenge(service, PHONE, tenant)
     assert await redis.get(service._redis_key(tenant, "dossier_otp", PHONE)) is None
 
 
@@ -214,7 +224,7 @@ async def test_audit_write_must_be_confirmed(environment, monkeypatch):
     writer = SimpleNamespace(log_action=AsyncMock(return_value=False))
     monkeypatch.setattr(otp_atomic, "get_audit_service", lambda: writer)
     with pytest.raises(RuntimeError, match="OTP audit unavailable"):
-        await service.generate_otp(PHONE, tenant)
+        await make_active_challenge(service, PHONE, tenant)
     event = writer.log_action.await_args.args[0]
     assert event.resource_id is None
     assert event.details["tenant_id"] == str(tenant.id)
@@ -224,7 +234,7 @@ async def test_audit_write_must_be_confirmed(environment, monkeypatch):
 @pytest.mark.asyncio
 async def test_audit_failure_removes_issued_session(environment):
     service, redis, tenant = environment
-    code = await service.generate_otp(PHONE, tenant)
+    code = await make_active_challenge(service, PHONE, tenant)
     service._audit.side_effect = RuntimeError("audit unavailable")
     with pytest.raises(RuntimeError, match="audit unavailable"):
         await service.verify_and_create_session(PHONE, code, tenant)
@@ -248,9 +258,9 @@ async def test_failed_audit_does_not_delete_newer_identical_code(environment, mo
             raise RuntimeError("audit unavailable")
 
     service._audit.side_effect = audit
-    first = asyncio.create_task(service.generate_otp(PHONE, tenant))
+    first = asyncio.create_task(make_active_challenge(service, PHONE, tenant))
     await entered.wait()
-    second_code = await service.generate_otp(PHONE, tenant)
+    second_code = await make_active_challenge(service, PHONE, tenant)
     resume.set()
     with pytest.raises(RuntimeError, match="audit unavailable"):
         await first
@@ -260,7 +270,7 @@ async def test_failed_audit_does_not_delete_newer_identical_code(environment, mo
 @pytest.mark.asyncio
 async def test_concurrent_wrong_attempts_cannot_bruteforce_or_reuse(environment):
     service, _, tenant = environment
-    code = await service.generate_otp(PHONE, tenant)
+    code = await make_active_challenge(service, PHONE, tenant)
     invalid = "000000" if code != "000000" else "999999"
     assert not any(
         await asyncio.gather(*(service.verify_and_create_session(PHONE, invalid, tenant) for _ in range(20)))
@@ -272,7 +282,7 @@ async def test_concurrent_wrong_attempts_cannot_bruteforce_or_reuse(environment)
 async def test_generation_budget_is_atomic_and_not_bypassed_by_new_code(environment):
     service, _, tenant = environment
     outcomes = await asyncio.gather(
-        *(service.generate_otp(PHONE, tenant) for _ in range(15)), return_exceptions=True
+        *(make_active_challenge(service, PHONE, tenant) for _ in range(15)), return_exceptions=True
     )
     # A newer challenge can supersede an earlier one before activation.
     assert 1 <= sum(isinstance(value, str) for value in outcomes) <= 3
@@ -282,19 +292,19 @@ async def test_generation_budget_is_atomic_and_not_bypassed_by_new_code(environm
         for value in outcomes
     ) + sum(isinstance(value, str) for value in outcomes) == 3
     with pytest.raises(RateLimitExceededError):
-        await service.generate_otp(PHONE, tenant)
+        await make_active_challenge(service, PHONE, tenant)
 
 
 @pytest.mark.asyncio
 async def test_expired_codes_and_missing_key_are_rejected(environment, monkeypatch):
     service, redis, tenant = environment
-    code = await service.generate_otp(PHONE, tenant)
+    code = await make_active_challenge(service, PHONE, tenant)
     await redis.pexpire(service._redis_key(tenant, "dossier_otp", PHONE), 20)
     await asyncio.sleep(0.05)
     assert await service.verify_and_create_session(PHONE, code, tenant) is None
     monkeypatch.setattr(otp_atomic, "get_settings", lambda: SimpleNamespace(kms_master_key=""))
     with pytest.raises(RuntimeError, match="OTP key unavailable"):
-        await service.generate_otp(PHONE, tenant)
+        await make_active_challenge(service, PHONE, tenant)
 
 
 @pytest.mark.asyncio
@@ -303,14 +313,14 @@ async def test_corrupt_or_persistent_budget_fails_closed(environment):
     budget = service._redis_key(tenant, "dossier_otp_attempts", PHONE)
     await redis.set(budget, "1")
     with pytest.raises(ResponseError, match="invalid OTP generation budget"):
-        await service.generate_otp(PHONE, tenant)
+        await make_active_challenge(service, PHONE, tenant)
     assert await redis.get(service._redis_key(tenant, "dossier_otp", PHONE)) is None
 
 
 @pytest.mark.asyncio
 async def test_code_is_bound_to_institution_id_even_if_slug_is_reused(environment):
     service, redis, tenant = environment
-    code = await service.generate_otp(PHONE, tenant)
+    code = await make_active_challenge(service, PHONE, tenant)
     replacement = TenantContext(
         id=uuid.uuid4(), slug=tenant.slug, name="Replacement", status="active", whatsapp_config=None
     )
@@ -318,7 +328,7 @@ async def test_code_is_bound_to_institution_id_even_if_slug_is_reused(environmen
         assert await service.verify_and_create_session(PHONE, code, replacement) is None
         assert await service.verify_and_create_session(PHONE, code, tenant) is not None
         assert await service.verify_and_create_session(
-            PHONE, await service.generate_otp(PHONE, replacement), replacement
+            PHONE, await make_active_challenge(service, PHONE, replacement), replacement
         )
     finally:
         await redis.delete(
@@ -332,7 +342,7 @@ async def test_code_is_bound_to_institution_id_even_if_slug_is_reused(environmen
 @pytest.mark.asyncio
 async def test_malformed_input_uses_attempt_budget_but_correct_code_can_still_work(environment):
     service, _, tenant = environment
-    code = await service.generate_otp(PHONE, tenant)
+    code = await make_active_challenge(service, PHONE, tenant)
     assert await service.verify_and_create_session(PHONE, "12", tenant) is None
     assert await service.verify_and_create_session(PHONE, "é" * 6, tenant) is None
     assert await service.verify_and_create_session(PHONE, code, tenant) is not None
@@ -341,7 +351,7 @@ async def test_malformed_input_uses_attempt_budget_but_correct_code_can_still_wo
 @pytest.mark.asyncio
 async def test_persistent_verification_counter_is_rejected(environment):
     service, redis, tenant = environment
-    code = await service.generate_otp(PHONE, tenant)
+    code = await make_active_challenge(service, PHONE, tenant)
     key = service._redis_key(tenant, "dossier_otp_verify_attempts", PHONE)
     await redis.set(key, "1")
     with pytest.raises(ResponseError, match="invalid OTP verification budget"):
@@ -361,11 +371,11 @@ async def test_tenant_and_phone_budgets_are_independent(environment):
     phone_b = "+212600000002"
     try:
         for _ in range(3):
-            await service.generate_otp(PHONE, tenant)
+            await make_active_challenge(service, PHONE, tenant)
         with pytest.raises(RateLimitExceededError):
-            await service.generate_otp(PHONE, tenant)
-        tenant_b_code = await service.generate_otp(PHONE, other)
-        phone_b_code = await service.generate_otp(phone_b, tenant)
+            await make_active_challenge(service, PHONE, tenant)
+        tenant_b_code = await make_active_challenge(service, PHONE, other)
+        phone_b_code = await make_active_challenge(service, phone_b, tenant)
         assert await service.verify_and_create_session(PHONE, tenant_b_code, other)
         assert await service.verify_and_create_session(phone_b, phone_b_code, tenant)
     finally:
@@ -380,14 +390,14 @@ async def test_tenant_and_phone_budgets_are_independent(environment):
 @pytest.mark.asyncio
 async def test_replaced_session_cannot_validate_and_token_is_not_stored(environment):
     service, redis, tenant = environment
-    first_code = await service.generate_otp(PHONE, tenant)
+    first_code = await make_active_challenge(service, PHONE, tenant)
     first = await service.verify_and_create_session(PHONE, first_code, tenant)
     key = service._redis_key(tenant, "dossier_session", PHONE)
     stored = await redis.get(key)
     assert first.encode() not in stored
     assert PHONE.encode() not in stored
     assert await service.validate_dossier_session(PHONE, first, tenant)
-    second_code = await service.generate_otp(PHONE, tenant)
+    second_code = await make_active_challenge(service, PHONE, tenant)
     second = await service.verify_and_create_session(PHONE, second_code, tenant)
     assert first != second
     await redis.expire(key, 10)
@@ -404,7 +414,7 @@ async def test_replaced_session_cannot_validate_and_token_is_not_stored(environm
 @pytest.mark.asyncio
 async def test_session_with_missing_expiration_is_rejected(environment):
     service, redis, tenant = environment
-    code = await service.generate_otp(PHONE, tenant)
+    code = await make_active_challenge(service, PHONE, tenant)
     token = await service.verify_and_create_session(PHONE, code, tenant)
     key = service._redis_key(tenant, "dossier_session", PHONE)
     await redis.persist(key)
@@ -433,11 +443,11 @@ def test_subject_keys_share_cluster_slot_without_exposing_phone():
 @pytest.mark.asyncio
 async def test_regeneration_does_not_reset_failed_verification_budget(environment):
     service, redis, tenant = environment
-    first = await service.generate_otp(PHONE, tenant)
+    first = await make_active_challenge(service, PHONE, tenant)
     invalid = "000000" if first != "000000" else "999999"
     for _ in range(3):
         assert not await service.verify_and_create_session(PHONE, invalid, tenant)
-    replacement = await service.generate_otp(PHONE, tenant)
+    replacement = await make_active_challenge(service, PHONE, tenant)
     assert not await service.verify_and_create_session(PHONE, replacement, tenant)
     key = service._redis_key(tenant, "dossier_otp_verify_attempts", PHONE)
     assert await redis.ttl(key) > 800

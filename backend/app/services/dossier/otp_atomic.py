@@ -171,10 +171,7 @@ class AtomicDossierOTPService(DossierOTPService):
         return "v1:" + hmac.new(key, message, hashlib.sha256).hexdigest()
 
     async def generate_otp(self, phone, tenant):
-        challenge = await self.issue_challenge(phone, tenant)
-        if not await self.activate_challenge(phone, tenant, challenge):
-            raise RuntimeError("Challenge activation failed")
-        return challenge.code
+        raise RuntimeError("Use the controlled challenge delivery flow")
 
     async def issue_challenge(self, phone, tenant):
         code = f"{secrets.randbelow(1_000_000):06d}"

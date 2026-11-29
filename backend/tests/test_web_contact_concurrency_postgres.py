@@ -25,14 +25,17 @@ async def test_concurrent_web_contact_creation_and_tenant_isolation():
     schemas = ["fixture_" + uuid.uuid4().hex[:10] for _ in range(2)]
     try:
         async with engine.begin() as conn:
+            await conn.execute(text("CREATE TYPE public.language AS ENUM ('fr', 'ar', 'en')"))
+            await conn.execute(text("CREATE TYPE public.optinstatus AS ENUM ('pending', 'opted_in', 'opted_out')"))
+            await conn.execute(text("CREATE TYPE public.contactsource AS ENUM ('web', 'whatsapp', 'import', 'manual')"))
             for schema in schemas:
                 await conn.execute(text(f"CREATE SCHEMA {schema}"))
                 await conn.execute(text(f"""CREATE TABLE {schema}.contacts (
                     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
                     phone varchar(20) NOT NULL UNIQUE, name varchar(255),
-                    language varchar NOT NULL, cin varchar(20),
-                    opt_in_status varchar NOT NULL, tags jsonb NOT NULL,
-                    source varchar NOT NULL, metadata jsonb,
+                    language public.language NOT NULL, cin varchar(20),
+                    opt_in_status public.optinstatus NOT NULL, tags jsonb NOT NULL,
+                    source public.contactsource NOT NULL, metadata jsonb,
                     created_at timestamptz NOT NULL DEFAULT now(),
                     updated_at timestamptz NOT NULL DEFAULT now()
                 )"""))

@@ -162,11 +162,11 @@ class EscalationHandler:
         except Exception as exc:
             self._logger.error(
                 "escalation_handler_error",
-                error=str(exc),
+                error_type=type(exc).__name__,
                 tenant=tenant.slug,
             )
             return {  # type: ignore[return-value]
-                "error": str(exc),
+                "error": "escalation_handler: execution failed",
                 "response": PromptTemplates.get_message("no_answer", language),
             }
 

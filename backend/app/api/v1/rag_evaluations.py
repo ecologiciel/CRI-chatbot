@@ -1,15 +1,13 @@
 """Admin APIs for non-blocking, tenant-scoped RAG evaluation monitoring."""
 
 import uuid
-from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select
 
 from app.core.rbac import require_role
 from app.core.tenant import TenantContext, get_current_tenant
-from app.models.enums import AdminRole, KBDocumentStatus
-from app.models.kb import KBDocument
+from app.models.enums import AdminRole
 from app.models.rag_evaluation import RAGEvaluationCase, RAGEvaluationRun
 from app.schemas.auth import AdminTokenPayload
 from app.schemas.rag_evaluation import (
@@ -18,6 +16,7 @@ from app.schemas.rag_evaluation import (
     RAGEvaluationRunResponse,
 )
 from app.services.rag.evaluation import get_rag_evaluation_service
+from app.services.rag.evaluation_documents import eligible_documents_query
 
 router = APIRouter(prefix="/kb/evaluations", tags=["rag-evaluations"])
 
@@ -41,15 +40,7 @@ async def create_case(
     async with tenant.db_session() as session:
         if expected:
             result = await session.execute(
-                select(KBDocument.id).where(
-                    KBDocument.id.in_(expected),
-                    KBDocument.status == KBDocumentStatus.indexed,
-                    KBDocument.validated_at.is_not(None),
-                    KBDocument.validated_by.is_not(None),
-                    KBDocument.active_index_version.is_not(None),
-                    (KBDocument.expires_at.is_(None))
-                    | (KBDocument.expires_at >= datetime.now(UTC).date()),
-                )
+                eligible_documents_query(expected)
             )
             if set(result.scalars()) != set(expected):
                 raise HTTPException(

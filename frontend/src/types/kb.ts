@@ -71,9 +71,10 @@ export interface RAGEvaluationCase {
 
 export interface RAGEvaluationCaseResult {
   case_id: string;
+  skipped_reason?: string;
   expected_document_rank: number | null;
   recall_evaluated: boolean;
   expects_abstention: boolean;
-  low_confidence: boolean;
+  low_confidence: boolean | null;
   retrieved_document_ids: string[];
 }

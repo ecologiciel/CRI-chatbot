@@ -13,6 +13,7 @@ from sqlalchemy import select
 from app.core.tenant import TenantContext
 from app.models.rag_evaluation import RAGEvaluationCase, RAGEvaluationRun
 from app.services.guardrails.pii_masker import get_pii_masker
+from app.services.rag.evaluation_documents import eligible_documents_query
 from app.services.rag.retrieval import get_retrieval_service
 
 
@@ -23,18 +24,45 @@ class RAGEvaluationService:
                 select(RAGEvaluationCase).where(RAGEvaluationCase.is_active.is_(True))
             )
             cases = list(result.scalars())
+            expected_by_case = {}
+            all_expected = set()
+            for case in cases:
+                try:
+                    expected = {uuid.UUID(str(value)) for value in (case.expected_document_ids or [])}
+                except (ValueError, TypeError, AttributeError):
+                    expected = None
+                expected_by_case[case.id] = expected
+                if expected:
+                    all_expected.update(expected)
+            eligible_ids = set()
+            if all_expected:
+                result = await session.execute(eligible_documents_query(all_expected))
+                eligible_ids = set(result.scalars())
 
         recall_at_3 = recall_at_5 = eligible_recall = citation_hits = abstention_hits = 0
         latencies: list[float] = []
         case_results: list[dict] = []
         for case in cases:
+            expected = expected_by_case[case.id]
+            if (expected is None or case.expects_abstention == bool(expected)
+                    or (expected and not expected.issubset(eligible_ids))):
+                case_results.append({
+                    "case_id": str(case.id),
+                    "skipped_reason": "invalid_or_unavailable_labels",
+                    "expected_document_rank": None,
+                    "recall_evaluated": False,
+                    "expects_abstention": case.expects_abstention,
+                    "low_confidence": None,
+                    "retrieved_document_ids": [],
+                })
+                continue
             safe_query = get_pii_masker().mask(case.query).masked_text
             start = time.monotonic()
             retrieval = await get_retrieval_service().retrieve(
                 tenant, safe_query, language=case.language, top_k=5, allow_language_fallback=True
             )
             latencies.append((time.monotonic() - start) * 1000)
-            expected_document_ids = {str(value) for value in (case.expected_document_ids or [])}
+            expected_document_ids = {str(value) for value in expected}
             first_expected_rank = next(
                 (
                     index
@@ -85,6 +113,7 @@ class RAGEvaluationService:
                 }
             )
         total = len(cases)
+        evaluated = len(latencies)
         sorted_latencies = sorted(latencies)
         metrics = {
             "source_recall_at_3": round(recall_at_3 / eligible_recall, 4)
@@ -96,11 +125,13 @@ class RAGEvaluationService:
             "recall_evaluated_cases": eligible_recall,
             # This counts cases with at least one retrieved passage whose
             # provenance metadata is complete. It does not inspect answers.
-            "citation_coverage": round(citation_hits / total, 4) if total else None,
+            "citation_coverage": round(citation_hits / evaluated, 4) if evaluated else None,
             "answer_citation_accuracy": None,
             # This measures the confidence threshold only. Generation may
             # still answer with a warning, so it is not observed abstention.
-            "confidence_abstention_proxy": round(abstention_hits / total, 4) if total else None,
+            "confidence_abstention_proxy": round(abstention_hits / evaluated, 4) if evaluated else None,
+            "evaluated_cases": evaluated,
+            "skipped_cases": total - evaluated,
             # Retain the legacy key for consumers, but never report a proxy as
             # observed answer behaviour. This evaluator does not generate.
             "abstention_accuracy": None,

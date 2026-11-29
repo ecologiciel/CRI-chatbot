@@ -101,6 +101,14 @@ async def test_recall_denominator_excludes_abstentions_and_missing_labels():
             expects_abstention=False,
             human_faithfulness=None,
         ),
+        SimpleNamespace(
+            id=uuid.uuid4(),
+            query="document supprimé",
+            language="fr",
+            expected_document_ids=[str(uuid.uuid4())],
+            expects_abstention=False,
+            human_faithfulness=None,
+        ),
     ]
 
     def chunk(doc_id, metadata=None):
@@ -126,23 +134,27 @@ async def test_recall_denominator_excludes_abstentions_and_missing_labels():
     )
     result = MagicMock()
     result.scalars.return_value = cases
+    eligible = MagicMock()
+    eligible.scalars.return_value = [uuid.UUID(target)]
     session = AsyncMock()
     session.__aenter__.return_value = session
-    session.execute.return_value = result
+    session.execute.side_effect = [result, eligible]
     session.add = MagicMock()
     tenant = MagicMock()
     tenant.db_session.return_value = session
     with patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever):
         run = await RAGEvaluationService().run(tenant, uuid.uuid4())
-    assert run.case_count == 4
+    assert run.case_count == 5
     assert run.metrics["recall_evaluated_cases"] == 2
     assert run.metrics["source_recall_at_3"] == 0
     assert run.metrics["source_recall_at_5"] == 0.5
     assert run.metrics["abstention_accuracy"] is None
     assert run.metrics["observed_abstention_cases"] == 0
     assert run.metrics["answer_citation_accuracy"] is None
-    assert run.metrics["confidence_abstention_proxy"] == 0.5
-    assert run.metrics["citation_coverage"] == 0.25
+    assert run.metrics["confidence_abstention_proxy"] == 0.6667
+    assert run.metrics["citation_coverage"] == 0.3333
+    assert run.metrics["evaluated_cases"] == 3
+    assert run.metrics["skipped_cases"] == 2
     assert run.metrics["human_faithfulness_reviewed"] == 1
     results = run.metrics["case_results"]
     assert results[0]["expected_document_rank"] == 4
@@ -153,6 +165,9 @@ async def test_recall_denominator_excludes_abstentions_and_missing_labels():
     assert results[2]["recall_evaluated"] is False
     assert results[2]["expects_abstention"] is True
     assert results[3]["recall_evaluated"] is False
+    assert results[3]["skipped_reason"] == "invalid_or_unavailable_labels"
+    assert results[4]["skipped_reason"] == "invalid_or_unavailable_labels"
+    assert retriever.retrieve.await_count == 3
     assert run.metrics["retrieval_latency_p95_ms"] >= run.metrics["retrieval_latency_p50_ms"] >= 0
     assert all(call.kwargs["top_k"] == 5 for call in retriever.retrieve.await_args_list)
 

@@ -190,39 +190,10 @@ class AtomicDossierOTPService(DossierOTPService):
         return code
 
     async def verify_otp(self, phone, otp_code, tenant):
-        # Invalid input consumes a verification attempt if a code is active;
-        # it can never match the fixed-format stored digest.
-        valid_format = isinstance(otp_code, str) and _CODE.fullmatch(otp_code)
-        digest = self._digest(phone, otp_code if valid_format else "invalid", tenant)
-        redis = get_redis()
-        result = await redis.eval(
-            _VERIFY,
-            2,
-            self._redis_key(tenant, "dossier_otp", phone),
-            self._redis_key(tenant, "dossier_otp_verify_attempts", phone),
-            digest,
-            MAX_OTP_ATTEMPTS,
-            ATTEMPT_WINDOW,
-        )
-        OTP_ATTEMPTS.labels(tenant=tenant.slug).inc()
-        if result == 1:
-            OTP_SUCCESS.labels(tenant=tenant.slug).inc()
-            await self._audit(tenant, "otp_verify_success", phone)
-            return True
-        OTP_FAILURES.labels(tenant=tenant.slug).inc()
-        await self._audit(
-            tenant, "otp_verify_fail", phone, details={"reason": "invalid_or_expired"}
-        )
-        return False
+        raise RuntimeError("Use atomic verification and session creation")
 
     async def create_dossier_session(self, phone, tenant):
-        token = secrets.token_hex(SESSION_TOKEN_BYTES)
-        digest = self._digest(phone, token, tenant, purpose=b"dossier-session-v1")
-        await get_redis().set(
-            self._redis_key(tenant, "dossier_session", phone), digest, ex=SESSION_TTL
-        )
-        await self._audit(tenant, "dossier_session_create", phone)
-        return token
+        raise RuntimeError("Use atomic verification and session creation")
 
     async def verify_and_create_session(self, phone, otp_code, tenant):
         """Consume a valid challenge and issue exactly one bound session.

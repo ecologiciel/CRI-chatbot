@@ -101,14 +101,16 @@ async def reply_mode(
     admin: AdminTokenPayload = Depends(require_role(*_ESCALATION_ROLES)),
 ) -> dict:
     """Report configuration only; this is not a worker or delivery check."""
-    enabled = get_settings().agent_reply_outbox_enabled
+    settings = get_settings()
+    enabled = settings.agent_reply_outbox_enabled
     seen = None
     if enabled:
         try:
             seen = bool(await get_redis().exists(HEARTBEAT_KEY))
         except Exception:
             seen = None
-    return {"durable": enabled, "worker_seen": seen}
+    return {"durable": enabled, "worker_seen": seen,
+            "legacy_available": not enabled and settings.environment != "production"}
 
 
 @router.get("/{escalation_id}", response_model=EscalationRead)

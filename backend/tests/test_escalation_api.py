@@ -6,6 +6,8 @@ No database required — uses mocks and pure logic tests.
 
 from __future__ import annotations
 
+import pytest
+
 # ---------------------------------------------------------------------------
 # 1. Import tests
 # ---------------------------------------------------------------------------
@@ -224,3 +226,19 @@ class TestMiddlewareExclusions:
         from app.core.audit_middleware import AUDIT_EXCLUDED_PREFIXES
 
         assert any(prefix.startswith("/ws") for prefix in AUDIT_EXCLUDED_PREFIXES)
+
+
+async def _mode_with(environment, enabled):
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from app.api.v1.escalation import reply_mode
+    settings = MagicMock(environment=environment, agent_reply_outbox_enabled=enabled)
+    with (patch("app.api.v1.escalation.get_settings", return_value=settings),
+          patch("app.api.v1.escalation.get_redis", return_value=AsyncMock())):
+        return await reply_mode(tenant=MagicMock(), admin=MagicMock())
+
+
+@pytest.mark.asyncio
+async def test_reply_mode_reflects_legacy_availability():
+    assert (await _mode_with("production", False))["legacy_available"] is False
+    assert (await _mode_with("development", False))["legacy_available"] is True
+    assert (await _mode_with("production", True))["legacy_available"] is False

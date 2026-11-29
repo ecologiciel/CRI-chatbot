@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { DurableReplyInput, LegacyReplyGuard } from "./durable-reply-input";
 
-type ReplyMode = { durable: boolean; worker_seen: boolean | null };
+type ReplyMode = { durable: boolean; worker_seen: boolean | null; legacy_available?: boolean };
 type ReplyEvent = {
   id: string;
   escalation_id: string;
@@ -107,5 +107,7 @@ export function EscalationReplyArea({ escalationId, active }: { escalationId: st
   if (!tenantId || !admin?.id || mode.isError) return <p role="alert" className="border-t p-3 text-sm">Mode de réponse indisponible. Actualisez avant d’envoyer un message.</p>;
   if (!mode.data) return <p className="border-t p-3 text-sm">Vérification du mode de réponse…</p>;
   if (mode.data.durable) return <RecoveryPanel key={`${tenantId}:${admin.id}:${escalationId}`} escalationId={escalationId} mode={mode.data} active={active} />;
-  return active ? <LegacyReplyGuard key={`${tenantId}:${admin.id}:${escalationId}`} escalationId={escalationId} /> : null;
+  if (!active) return null;
+  if (mode.data.legacy_available !== true) return <p role="alert" className="border-t p-3 text-sm">L’envoi de réponses est indisponible. Contactez un administrateur avant de répondre au citoyen.</p>;
+  return <LegacyReplyGuard key={`${tenantId}:${admin.id}:${escalationId}`} escalationId={escalationId} />;
 }

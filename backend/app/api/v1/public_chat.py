@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import secrets
+from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, Cookie, HTTPException, Response, status
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.core.database import get_session_factory
 from app.core.redis import get_redis
@@ -41,6 +44,37 @@ local count = redis.call('INCR', KEYS[1])
 if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
 return count
 """
+# Reserve a bounded number of database connections for in-flight demo turns.
+# PostgreSQL transaction locks work across all API processes and releases them
+# if the connection or transaction ends, unlike a time-limited Redis lease.
+_WEB_TURN_SLOTS = asyncio.Semaphore(5)
+_WEB_TURN_TIMEOUT_SECONDS = 90
+
+
+@asynccontextmanager
+async def _public_turn_guard(tenant: TenantContext, session_id: str):
+    try:
+        await asyncio.wait_for(_WEB_TURN_SLOTS.acquire(), timeout=0.1)
+    except TimeoutError:
+        raise HTTPException(status_code=503, detail="La démonstration est occupée. Réessayez dans un instant.") from None
+    try:
+        digest = hashlib.sha256(f"{tenant.id}:{session_id}".encode()).digest()
+        key = int.from_bytes(digest[:8], "big", signed=True)
+        factory = get_session_factory()
+        async with factory() as lock_session:
+            async with lock_session.begin():
+                locked = await lock_session.scalar(text("SELECT pg_catalog.pg_try_advisory_xact_lock(:key)"), {"key": key})
+                if not locked:
+                    raise HTTPException(status_code=409, detail="Une réponse est déjà en cours pour cette conversation.")
+                try:
+                    async with asyncio.timeout(_WEB_TURN_TIMEOUT_SECONDS):
+                        yield
+                except TimeoutError:
+                    raise HTTPException(status_code=504, detail="Le résultat n’a pas pu être confirmé. Vérifiez avant de réessayer.") from None
+    finally:
+        _WEB_TURN_SLOTS.release()
+
+
 DEFAULT_DISCLAIMER = (
     "Prototype de démonstration non officiel. Les réponses reposent sur une sélection "
     "de sources publiques et ne remplacent pas les informations officielles de l’institution."
@@ -145,6 +179,11 @@ async def send_message(
 
     await _check_rate_limit(tenant, demo_chat_session)
     await _check_shared_rate_limit(tenant, "message")
+    async with _public_turn_guard(tenant, demo_chat_session):
+        return await _process_public_message(tenant, tenant_record, payload, demo_chat_session)
+
+
+async def _process_public_message(tenant: TenantContext, tenant_record: Tenant, payload: PublicChatRequest, demo_chat_session: str) -> PublicChatResponse:
     language = Language(payload.language) if payload.language else Language.fr
     contacts = get_contact_service()
     conversations = get_conversation_service()

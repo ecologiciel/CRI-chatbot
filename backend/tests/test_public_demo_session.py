@@ -1,6 +1,7 @@
 """Public session identifies the institution selected for the demo."""
 
 import uuid
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -10,6 +11,17 @@ from fastapi import HTTPException, Response
 from app.api.v1.public_chat import create_session, send_message
 from app.core.tenant import TenantContext
 from app.schemas.public_chat import PublicChatRequest
+
+
+@asynccontextmanager
+async def _fake_turn_guard(*_args):
+    yield
+
+
+@pytest.fixture(autouse=True)
+def mock_turn_guard():
+    with patch("app.api.v1.public_chat._public_turn_guard", _fake_turn_guard):
+        yield
 
 
 @pytest.mark.asyncio

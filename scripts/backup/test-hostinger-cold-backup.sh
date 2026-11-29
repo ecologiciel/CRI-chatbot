@@ -112,6 +112,10 @@ grep -Fxq minio-fixture "$fixture/extracted/minio/marker"
 grep -Fxq qdrant-fixture "$fixture/extracted/qdrant/marker"
 grep -Fxq SECRET=fixture-only "$fixture/extracted/env.demo"
 test -f "$fixture/extracted/metadata/manifest.txt"
+[[ $(wc -l < "$fixture/extracted/metadata/runtime-images.tsv") -eq 5 ]]
+for service in postgres minio qdrant backend; do
+    grep -Eq "^${service}[[:space:]]+sha256:[a-f0-9]{64}$" "$fixture/extracted/metadata/runtime-images.tsv"
+done
 [[ $("${compose[@]}" ps --status running --services | wc -l) -eq 4 ]]
 
 # A production-like antivirus bind mount must be captured inside encryption.

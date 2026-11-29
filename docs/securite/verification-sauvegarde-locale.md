@@ -45,6 +45,12 @@ téléchargement et leur fraîcheur doivent être vérifiés après restauration
 archives plus anciennes ne contiennent pas ce fichier et nécessitent la
 configuration correspondant à leur version du dépôt.
 
+Les nouvelles archives contiennent aussi `metadata/runtime-images.tsv`, qui
+indique l'identifiant réel de l'image de chaque service actif au moment de la
+capture. Cet inventaire aide à identifier les versions utilisées, notamment
+quand l'API et les workers diffèrent. Il ne contient pas les images elles-mêmes :
+leur disponibilité et leur reconstruction restent à vérifier séparément.
+
 ## Copie actualisée
 
 La capture du 25 novembre à 23 h 54 UTC a également été transférée, contrôlée et restaurée en local le 26 novembre. Les services restaurés sont sains, les six documents ONSSA indexés sont présents, et un objet MinIO et son point Qdrant ont été vérifiés sur un échantillon. L’archive s’appelle `donnees-hostinger-20261125T235444Z.tar.gz.gpg` ; choisir ce nom avec `BACKUP_ARCHIVE_NAME` pour la contrôler. Les deux archives restent sur le même ordinateur et partagent le même trousseau : une copie indépendante et une récupération portable restent nécessaires.

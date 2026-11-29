@@ -174,6 +174,17 @@ for essential in postgres minio qdrant backend; do
         exit 1
     fi
 done
+# Actual image IDs may differ between the API and individual workers even
+# when their configured tags have since been changed.
+printf 'service\timage_id\n' > "$workdir/metadata/runtime-images.tsv"
+for service in "${running[@]}"; do
+    [[ "$service" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || { echo 'Invalid service name' >&2; exit 1; }
+    container=$("${COMPOSE[@]}" ps -q "$service")
+    [[ "$container" =~ ^[a-f0-9]{12,64}$ ]] || { echo "Invalid container for $service" >&2; exit 1; }
+    image_id=$(docker inspect -f '{{.Image}}' "$container")
+    [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "Invalid image ID for $service" >&2; exit 1; }
+    printf '%s\t%s\n' "$service" "$image_id" >> "$workdir/metadata/runtime-images.tsv"
+done
 {
     printf 'created_utc=%s\n' "$(date -u +%FT%TZ)"
     printf 'git_commit=%s\n' "$(git -C "$DEPLOY_DIR" rev-parse HEAD)"

@@ -621,7 +621,7 @@ class MessageHandler:
                 text = caption or None
             return (
                 text,
-                media_result.minio_path if media_result.success else None,
+                media_result.minio_path or None,
                 MessageType.image,
             )
 
@@ -633,7 +633,7 @@ class MessageHandler:
             )
             if media_result.success:
                 return media_result.extracted_text, media_result.minio_path, MessageType.audio
-            return None, None, MessageType.audio
+            return None, media_result.minio_path or None, MessageType.audio
 
         if msg.type == "interactive" and msg.interactive:
             reply = msg.interactive.button_reply or msg.interactive.list_reply

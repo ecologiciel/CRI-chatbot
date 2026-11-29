@@ -118,6 +118,8 @@ def _make_mock_gemini_response(text: str = "Image description text") -> MagicMoc
     """Create a mock Gemini multimodal response."""
     resp = MagicMock()
     resp.text = text
+    resp.candidates = [MagicMock(finish_reason=MagicMock(name="STOP"))]
+    resp.candidates[0].finish_reason.name = "STOP"
     usage = MagicMock()
     usage.prompt_token_count = 50
     usage.candidates_token_count = 30
@@ -478,7 +480,7 @@ class TestGeminiPrompts:
 class TestGeminiFailureGraceful:
     @pytest.mark.asyncio
     async def test_gemini_failure_graceful(self):
-        """Gemini exception → media still stored, success=True, extracted_text=''."""
+        """Gemini exception keeps stored media but reports analysis failure."""
         tenant = _make_tenant_context()
         handler = WhatsAppMediaHandler()
 
@@ -504,10 +506,10 @@ class TestGeminiFailureGraceful:
             result = await handler.process_media(tenant, "img_fail", "image/jpeg")
 
         # Media stored OK, but no text extracted
-        assert result.success is True
+        assert result.success is False
         assert result.extracted_text == ""
         assert result.minio_path != ""
-        assert result.analysis == "success"
+        assert result.analysis == "Analyse du média indisponible"
         assert "private-gemini-diagnostic" not in str(handler.logger.warning.call_args)
 
         # MinIO was still called
@@ -578,3 +580,36 @@ class TestMetaApiError:
         assert result.success is False
         assert "Erreur" in result.analysis
         mock_minio.put_object.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["MAX_TOKENS", "SAFETY", None])
+async def test_incomplete_media_analysis_is_not_reported_as_success(reason):
+    tenant = _make_tenant_context()
+    handler = WhatsAppMediaHandler()
+    response = _make_mock_gemini_response("partial sensitive text")
+    response.candidates = [] if reason is None else [MagicMock()]
+    if response.candidates:
+        response.candidates[0].finish_reason.name = reason
+    patches, _ = _patch_all(_make_mock_http_client(_make_url_response(), _make_binary_response()), _make_mock_minio(), _make_mock_settings(), response)
+    with patches[0], patches[1], patches[2], patches[3]:
+        result = await handler.process_media(tenant, "fixture", "image/jpeg")
+    assert result.success is False
+    assert result.extracted_text == ""
+    assert result.minio_path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("media_type", ["image", "audio"])
+async def test_failed_analysis_keeps_stored_media_reference(media_type):
+    from app.schemas.whatsapp import IncomingMessage
+    from app.services.whatsapp.handler import MessageHandler
+    from app.services.whatsapp.media import MediaResult
+    handler = object.__new__(MessageHandler)
+    handler._media_handler = MagicMock()
+    handler._media_handler.process_media = AsyncMock(return_value=MediaResult("", "bucket/stored", media_type, "unavailable", False))
+    content = {"id": "fixture", "mime_type": "image/jpeg" if media_type == "image" else "audio/ogg"}
+    msg = IncomingMessage.model_validate({"id": "wamid.fixture", "from": "123", "timestamp": "1", "type": media_type, media_type: content})
+    text, path, _ = await handler._extract_content(_make_tenant_context(), msg)
+    assert text is None
+    assert path == "bucket/stored"

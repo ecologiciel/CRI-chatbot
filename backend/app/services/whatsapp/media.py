@@ -193,6 +193,15 @@ class WhatsAppMediaHandler:
                 media_type,
             )
 
+            if not extracted_text.strip():
+                return MediaResult(
+                    extracted_text="",
+                    minio_path=minio_path,
+                    media_type=media_type,
+                    analysis="Analyse du média indisponible",
+                    success=False,
+                )
+
             self.logger.info(
                 "whatsapp_media_processed",
                 tenant_slug=tenant.slug,
@@ -379,6 +388,11 @@ class WhatsAppMediaHandler:
                 ],
             )
 
+            candidate = response.candidates[0] if response.candidates else None
+            finish_reason = getattr(candidate.finish_reason, "name", None) if candidate else None
+            if finish_reason != "STOP":
+                self.logger.warning("whatsapp_media_analysis_incomplete", media_type=media_type)
+                return ""
             return response.text or ""
 
         except Exception as exc:

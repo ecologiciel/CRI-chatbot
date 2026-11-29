@@ -130,6 +130,9 @@ class Settings(BaseSettings):
     )
 
     # --- Monitoring ---
+    alertmanager_webhook_secret: str = Field(
+        default="", description="Independent bearer secret for Alertmanager webhook; blank disables it"
+    )
     grafana_user: str = Field(default="admin")
     grafana_password: str = Field(default="admin")
 

@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import re
 import secrets
+from dataclasses import dataclass, field
 
 from app.core.config import get_settings
 from app.core.exceptions import RateLimitExceededError
@@ -31,6 +32,14 @@ from app.services.dossier.otp import (
 _PHONE = re.compile(r"\+[1-9][0-9]{6,14}\Z", re.ASCII)
 _CODE = re.compile(r"[0-9]{6}\Z", re.ASCII)
 _SESSION = re.compile(r"[0-9a-f]{64}\Z", re.ASCII)
+
+
+@dataclass(frozen=True, slots=True)
+class IssuedChallenge:
+    """Transient challenge: neither the code nor the handle belongs in logs."""
+
+    code: str = field(repr=False)
+    handle: str = field(repr=False)
 
 # Each script runs entirely within Redis. A generation budget is independent
 # of the verification budget; creating a new code cannot remove that budget.
@@ -155,6 +164,9 @@ class AtomicDossierOTPService(DossierOTPService):
         return "v1:" + hmac.new(key, message, hashlib.sha256).hexdigest()
 
     async def generate_otp(self, phone, tenant):
+        return (await self.issue_challenge(phone, tenant)).code
+
+    async def issue_challenge(self, phone, tenant):
         code = f"{secrets.randbelow(1_000_000):06d}"
         digest = self._digest(phone, code, tenant)
         challenge = digest + ":" + secrets.token_hex(16)
@@ -187,7 +199,21 @@ class AtomicDossierOTPService(DossierOTPService):
             except Exception:
                 self._logger.warning("otp_challenge_cleanup_failed", tenant=tenant.slug)
             raise
-        return code
+        return IssuedChallenge(code=code, handle=challenge)
+
+    async def cancel_challenge(self, phone, tenant, challenge):
+        """Revoke only the precise challenge issued by the caller."""
+        if not isinstance(challenge, IssuedChallenge):
+            raise ValueError("Invalid challenge")
+        digest = self._digest(phone, challenge.code, tenant)
+        if not re.fullmatch(re.escape(digest) + r":[0-9a-f]{32}", challenge.handle, re.ASCII):
+            raise ValueError("Invalid challenge")
+        removed = await get_redis().eval(
+            _DELETE_CHALLENGE, 1,
+            self._redis_key(tenant, "dossier_otp", phone), challenge.handle,
+        )
+        await self._audit(tenant, "otp_challenge_cancelled", phone, details={"removed": bool(removed)})
+        return removed == 1
 
     async def verify_otp(self, phone, otp_code, tenant):
         raise RuntimeError("Use atomic verification and session creation")

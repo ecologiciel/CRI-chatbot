@@ -19,6 +19,7 @@ from app.core.tenant import TenantContext
 from app.core.tracking_identity import subject_key
 from app.services.dossier import otp, otp_atomic
 from app.services.dossier.otp_atomic import AtomicDossierOTPService
+from app.services.dossier.tracking_delivery import TrackingDeliveryError, issue_and_deliver
 
 URL = os.getenv("TEST_ATOMIC_OTP_REDIS_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="requires disposable Redis")
@@ -82,6 +83,51 @@ async def test_legacy_session_creation_and_separate_verification_are_refused(env
         await service.verify_otp(PHONE, code, tenant)
     assert await redis.get(service._redis_key(tenant, "dossier_session", PHONE)) is None
     assert await service.verify_and_create_session(PHONE, code, tenant)
+
+
+@pytest.mark.asyncio
+async def test_delivery_returns_receipt_and_code_is_usable_once(environment):
+    service, _, tenant = environment
+    sent = []
+
+    async def send(actual_tenant, phone, code):
+        assert actual_tenant.id == tenant.id and phone == PHONE
+        sent.append(code)
+        return "provider-receipt"
+
+    assert await issue_and_deliver(service, tenant, PHONE, send) == "provider-receipt"
+    assert len(sent) == 1
+    assert await service.verify_and_create_session(PHONE, sent[0], tenant)
+    assert await service.verify_and_create_session(PHONE, sent[0], tenant) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ambiguous", [True, False])
+async def test_unconfirmed_delivery_revokes_code_and_does_not_leak_it(environment, ambiguous):
+    service, redis, tenant = environment
+    sent = []
+
+    async def send(actual_tenant, phone, code):
+        sent.append(code)
+        if ambiguous:
+            raise TimeoutError("secret-code=" + code)
+        return ""
+
+    with pytest.raises(TrackingDeliveryError) as error:
+        await issue_and_deliver(service, tenant, PHONE, send)
+    assert len(sent) == 1 and sent[0] not in str(error.value)
+    assert await redis.get(service._redis_key(tenant, "dossier_otp", PHONE)) is None
+    assert await service.verify_and_create_session(PHONE, sent[0], tenant) is None
+
+
+@pytest.mark.asyncio
+async def test_challenge_cancel_does_not_cancel_replacement(environment):
+    service, _, tenant = environment
+    first = await service.issue_challenge(PHONE, tenant)
+    second = await service.issue_challenge(PHONE, tenant)
+    assert first.code not in repr(first) and first.handle not in repr(first)
+    assert not await service.cancel_challenge(PHONE, tenant, first)
+    assert await service.verify_and_create_session(PHONE, second.code, tenant)
 
 
 @pytest.mark.asyncio

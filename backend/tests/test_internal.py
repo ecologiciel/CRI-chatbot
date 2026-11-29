@@ -183,7 +183,7 @@ class TestInternalAgentNode:
             return_value={"response": "Voici la reponse", "confidence": 0.9}
         )
         internal_svc._audit = AsyncMock()
-        internal_svc._audit.log_action = AsyncMock()
+        internal_svc._audit.log_action = AsyncMock(return_value=True)
 
         agent = InternalAgent(internal_svc)
         state = {
@@ -211,7 +211,7 @@ class TestInternalAgentNode:
         internal_svc = MagicMock()
         internal_svc.verify_whitelist = AsyncMock(return_value=False)
         internal_svc._audit = AsyncMock()
-        internal_svc._audit.log_action = AsyncMock()
+        internal_svc._audit.log_action = AsyncMock(return_value=True)
 
         agent = InternalAgent(internal_svc)
         state = {

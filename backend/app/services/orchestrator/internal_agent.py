@@ -93,8 +93,8 @@ class InternalAgent:
             is_whitelisted = await self._service.verify_whitelist(tenant, phone)
             updates["is_internal_user"] = is_whitelisted
 
-            # Step 2: Audit log (fire-and-forget)
-            await self._service._audit.log_action(
+            # Step 2: Audit must commit before internal information is accessed.
+            audit_confirmed = await self._service._audit.log_action(
                 AuditLogCreate(
                     tenant_slug=tenant.slug,
                     user_id=None,
@@ -107,6 +107,9 @@ class InternalAgent:
                     },
                 ),
             )
+
+            if audit_confirmed is not True:
+                raise RuntimeError("Internal access audit unavailable")
 
             # Step 3: Reject non-whitelisted users
             if not is_whitelisted:
@@ -168,10 +171,10 @@ class InternalAgent:
         except Exception as exc:
             self._logger.error(
                 "internal_agent_error",
-                error=str(exc),
+                error_type=type(exc).__name__,
                 tenant=tenant.slug,
             )
-            updates["error"] = str(exc)
+            updates["error"] = "internal_agent: execution failed"
             updates["response"] = PromptTemplates.get_message("no_answer", language)
             updates["confidence"] = 0.0
 

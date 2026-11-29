@@ -355,7 +355,7 @@ class TestInternalAgent:
         """Create InternalAgent with mocked service."""
         service = mock_service or AsyncMock(spec=InternalAgentService)
         service._audit = AsyncMock()
-        service._audit.log_action = AsyncMock()
+        service._audit.log_action = AsyncMock(return_value=True)
         return InternalAgent(internal_service=service), service
 
     @pytest.mark.asyncio
@@ -507,7 +507,7 @@ class TestInternalAgent:
 
         expected = PromptTemplates.get_message("no_answer", "fr")
         assert result["response"] == expected
-        assert result["error"] == "unexpected error"
+        assert result["error"] == "internal_agent: execution failed"
         assert result["confidence"] == 0.0
 
 
@@ -570,3 +570,37 @@ class TestImportsAndConstants:
 
         state = _make_state(intent="interne")
         assert Router.route(state) == "internal_agent"
+
+
+@pytest.mark.asyncio
+async def test_internal_access_fails_closed_when_audit_is_not_confirmed():
+    service = AsyncMock(spec=InternalAgentService)
+    service._audit = AsyncMock()
+    service._audit.log_action.return_value = False
+    service.verify_whitelist.return_value = True
+    agent = InternalAgent(service)
+    result = await agent.handle(_make_state(), TEST_TENANT)
+    assert result["response"] == PromptTemplates.get_message("no_answer", "fr")
+    assert result["error"] == "internal_agent: execution failed"
+    service.classify_sub_intent.assert_not_awaited()
+    service.search_faq.assert_not_awaited()
+    service.get_dashboard_stats.assert_not_awaited()
+    service.generate_report.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_internal_errors_and_unexpected_classifier_output_are_not_logged():
+    service, _, _, gemini, _ = _make_service()
+    service._logger = MagicMock()
+    gemini.generate_simple.return_value = "PRIVATE-DATA-123"
+    assert await service.classify_sub_intent("query", TEST_TENANT) == "faq"
+    assert "private-data-123" not in str(service._logger.info.call_args).lower()
+    gemini.generate_simple.side_effect = RuntimeError("PRIVATE-DATA-123")
+    assert await service.classify_sub_intent("query", TEST_TENANT) == "faq"
+    assert "PRIVATE-DATA-123" not in str(service._logger.error.call_args)
+    service.verify_whitelist = AsyncMock(side_effect=RuntimeError("PRIVATE-DATA-123"))
+    agent = InternalAgent(service)
+    agent._logger = MagicMock()
+    result = await agent.handle(_make_state(), TEST_TENANT)
+    assert "PRIVATE-DATA-123" not in str(result)
+    assert "PRIVATE-DATA-123" not in str(agent._logger.error.call_args)

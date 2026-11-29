@@ -140,7 +140,7 @@ class InternalAgentService:
         except Exception as exc:
             self._logger.error(
                 "whitelist_check_failed",
-                error=str(exc),
+                error_type=type(exc).__name__,
                 tenant=tenant.slug,
             )
             return False  # fail-closed
@@ -183,7 +183,6 @@ class InternalAgentService:
             if sub_intent not in _VALID_SUB_INTENTS:
                 self._logger.info(
                     "sub_intent_unknown_fallback",
-                    raw=sub_intent,
                     tenant=tenant.slug,
                 )
                 return "faq"
@@ -191,7 +190,7 @@ class InternalAgentService:
         except Exception as exc:
             self._logger.error(
                 "sub_intent_classification_failed",
-                error=str(exc),
+                error_type=type(exc).__name__,
                 tenant=tenant.slug,
             )
             return "faq"

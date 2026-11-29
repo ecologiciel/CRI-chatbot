@@ -182,7 +182,8 @@ async def respond_to_escalation(
 
     Returns the WhatsApp message ID (wamid).
     """
-    if get_settings().agent_reply_outbox_enabled:
+    settings = get_settings()
+    if settings.environment == "production" or settings.agent_reply_outbox_enabled:
         raise EscalationConflictError("Utilisez la file de réponses durables")
     svc = get_escalation_service()
 

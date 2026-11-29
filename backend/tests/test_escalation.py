@@ -589,3 +589,51 @@ class TestEscalationMessages:
         assert "fr" in ALREADY_ESCALATED_MESSAGES
         assert "ar" in ALREADY_ESCALATED_MESSAGES
         assert "en" in ALREADY_ESCALATED_MESSAGES
+
+
+@pytest.mark.asyncio
+async def test_production_rejects_direct_agent_reply_even_if_outbox_disabled():
+    from app.core.exceptions import EscalationConflictError
+    svc = _make_escalation_service()
+    tenant = MagicMock()
+    with patch("app.services.escalation.service.get_settings", return_value=MagicMock(environment="production", agent_reply_outbox_enabled=False)):
+        with pytest.raises(EscalationConflictError):
+            await svc.respond_via_whatsapp(TEST_ESCALATION_ID, "fixture", TEST_ADMIN_ID, tenant)
+    tenant.db_session.assert_not_called()
+    svc._sender.send_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_production_never_sends_untracked_closure_even_with_outbox_disabled():
+    svc = _make_escalation_service()
+    escalation = MagicMock(id=TEST_ESCALATION_ID, conversation_id=TEST_CONVERSATION_ID, status=EscalationStatus.in_progress)
+    session = AsyncMock()
+    result = MagicMock()
+    result.scalar_one.return_value = escalation
+    session.execute = AsyncMock(return_value=result)
+    tenant = _make_tenant_mock(session)
+    settings = MagicMock(environment="production", agent_reply_outbox_enabled=False)
+    with (patch("app.services.escalation.service.get_redis", return_value=AsyncMock()),
+          patch("app.services.escalation.service.get_settings", return_value=settings)):
+        await svc.close_escalation(TEST_ESCALATION_ID, "Resolu", TEST_ADMIN_ID, tenant)
+    svc._sender.send_text.assert_not_awaited()
+    assert escalation.status == EscalationStatus.resolved
+
+
+@pytest.mark.asyncio
+async def test_notification_failure_hides_sensitive_exception_content():
+    svc = _make_escalation_service()
+    svc._logger = MagicMock()
+    escalation = MagicMock(id=TEST_ESCALATION_ID, conversation_id=TEST_CONVERSATION_ID, status=EscalationStatus.in_progress)
+    session = AsyncMock()
+    result = MagicMock()
+    result.scalar_one.return_value = escalation
+    session.execute = AsyncMock(return_value=result)
+    tenant = _make_tenant_mock(session)
+    redis = AsyncMock()
+    redis.publish.side_effect = RuntimeError("PRIVATE-CONTENT-123")
+    with (patch("app.services.escalation.service.get_redis", return_value=redis),
+          patch("app.services.escalation.service.get_settings", return_value=MagicMock(environment="production", agent_reply_outbox_enabled=True))):
+        await svc.close_escalation(TEST_ESCALATION_ID, "Resolu", TEST_ADMIN_ID, tenant)
+    assert "PRIVATE-CONTENT-123" not in str(svc._logger.warning.call_args)
+    assert svc._logger.warning.call_args.kwargs["error_type"] == "RuntimeError"

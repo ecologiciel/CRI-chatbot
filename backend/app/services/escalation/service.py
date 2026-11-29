@@ -373,7 +373,7 @@ class EscalationService:
         except Exception as exc:
             self._logger.warning(
                 "escalation_redis_notify_failed",
-                error=str(exc),
+                error_type=type(exc).__name__,
                 tenant=tenant.slug,
             )
 
@@ -516,7 +516,7 @@ class EscalationService:
         except Exception as exc:
             self._logger.warning(
                 "escalation_redis_notify_failed",
-                error=str(exc),
+                error_type=type(exc).__name__,
                 tenant=tenant.slug,
             )
 
@@ -547,6 +547,10 @@ class EscalationService:
         Returns:
             WhatsApp message ID (wamid).
         """
+        settings = get_settings()
+        if settings.environment == "production" or settings.agent_reply_outbox_enabled:
+            raise EscalationConflictError("Utilisez la file de réponses durables")
+
         async with tenant.db_session() as session:
             result = await session.execute(
                 select(Escalation).where(Escalation.id == escalation_id).with_for_update(),
@@ -681,7 +685,8 @@ class EscalationService:
 
         # A direct provider call has no durable attempt record. In durable
         # mode the agent must send and verify the reply before closing.
-        if not get_settings().agent_reply_outbox_enabled:
+        settings = get_settings()
+        if settings.environment != "production" and not settings.agent_reply_outbox_enabled:
             try:
                 closure_msg = CLOSURE_MESSAGES.get(language, CLOSURE_MESSAGES["fr"])
                 async with tenant.db_session() as session:
@@ -716,7 +721,7 @@ class EscalationService:
         except Exception as exc:
             self._logger.warning(
                 "escalation_redis_notify_failed",
-                error=str(exc),
+                error_type=type(exc).__name__,
                 tenant=tenant.slug,
             )
 

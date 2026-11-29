@@ -29,6 +29,7 @@ export function DemoChat({ tenantSlug }: { tenantSlug: string }) {
   const [error, setError] = useState<string | null>(null);
   const [institution, setInstitution] = useState<string | null>(null);
   const started = useRef(false);
+  const sendInFlight = useRef(false);
   const sessionExpired = useRef(false);
 
   const startSession = useCallback(() => {
@@ -56,7 +57,9 @@ export function DemoChat({ tenantSlug }: { tenantSlug: string }) {
   async function send(event: FormEvent) {
     event.preventDefault();
     const message = input.trim();
-    if (!message || !ready || sending) return;
+    if (!message || !ready || sending || sendInFlight.current) return;
+    sendInFlight.current = true;
+    let rejectedBeforeProcessing = false;
 
     setInput("");
     setError(null);
@@ -71,20 +74,31 @@ export function DemoChat({ tenantSlug }: { tenantSlug: string }) {
       });
       if (!response.ok) {
         if (response.status === 401) {
+          rejectedBeforeProcessing = true;
           sessionExpired.current = true;
           setReady(false);
           throw new Error("Votre session a expiré. Démarrez une nouvelle conversation pour renvoyer votre question.");
         }
         const body = await response.json().catch(() => ({}));
-        throw new Error(body.detail || "La réponse n’a pas pu être générée.");
+        rejectedBeforeProcessing = response.status === 409 &&
+          body.detail === "Une réponse est déjà en cours pour cette conversation.";
+        if (rejectedBeforeProcessing) {
+          throw new Error(typeof body.detail === "string" ? body.detail : "La question n’a pas été traitée. Veuillez réessayer.");
+        }
+        throw new Error("Le résultat est inconnu : votre question a peut-être été enregistrée, mais aucune réponse n’a été reçue.");
       }
       const body = await response.json() as { answer: string; sources?: Source[]; disclaimer?: string };
       setMessages((current) => [...current, { role: "assistant", content: body.answer, sources: body.sources, disclaimer: body.disclaimer }]);
     } catch (reason) {
-      setMessages((current) => current.slice(0, -1));
-      setInput(message);
-      setError(reason instanceof Error ? reason.message : "Une erreur est survenue.");
+      if (rejectedBeforeProcessing) {
+        setMessages((current) => current.slice(0, -1));
+        setInput(message);
+        setError(reason instanceof Error ? reason.message : "La question n’a pas été traitée.");
+      } else {
+        setError("Le résultat est inconnu : votre question a peut-être été enregistrée, mais aucune réponse n’a été reçue.");
+      }
     } finally {
+      sendInFlight.current = false;
       setSending(false);
     }
   }

@@ -44,3 +44,44 @@ test('public chat shows the disclaimer and makes only safe source URLs clickable
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+test('public chat preserves uncertain submissions and restores confirmed rejections', async () => {
+  const built = await esbuild.build({ stdin: {
+    contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import {DemoChat} from './src/components/public/demo-chat'; createRoot(document.getElementById('root')).render(<DemoChat tenantSlug="fixture"/>);`,
+    resolveDir: path.join(__dirname, '..'), loader: 'tsx',
+  }, bundle: true, write: false, platform: 'browser', jsx: 'automatic' });
+  const javascript = built.outputFiles[0].text.replaceAll('</script', '<\\/script');
+  let count = 0;
+  const server = http.createServer((request, response) => {
+    if (request.url === '/') return response.end(`<div id="root"></div><script>${javascript}</script>`);
+    response.setHeader('content-type', 'application/json');
+    if (request.url.endsWith('/session')) return response.end(JSON.stringify({tenant_name:'Fixture'}));
+    if (request.url.endsWith('/messages')) {
+      count++;
+      if (count === 1) { response.statusCode = 409; return response.end(JSON.stringify({detail:'Une réponse est déjà en cours pour cette conversation.'})); }
+      response.statusCode = 504; return response.end(JSON.stringify({detail:'timeout'}));
+    }
+    response.statusCode = 404; response.end('{}');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({headless:true, ...(process.env.CHROME_PATH && {executablePath:process.env.CHROME_PATH})});
+    const page = await browser.newPage();
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    const question = page.getByLabel('Votre question');
+    await question.fill('Question en cours');
+    await page.getByRole('button', {name:'Envoyer'}).click();
+    await page.getByText('Une réponse est déjà en cours pour cette conversation.').waitFor();
+    assert.equal(await question.inputValue(), 'Question en cours');
+    await question.fill('Question incertaine');
+    await page.getByRole('button', {name:'Envoyer'}).click();
+    await page.getByText(/Le résultat est inconnu/).waitFor();
+    assert.equal(await question.inputValue(), '');
+    assert.equal(await page.getByText('Question incertaine', {exact:true}).count(), 1);
+    assert.equal(count, 2);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});

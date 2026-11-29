@@ -54,6 +54,9 @@ async def test_real_queries_keep_recent_and_nonweb_sessions():
     ids = [uuid.uuid4().hex for _ in range(18)]
     async with engine.begin() as connection:
         await connection.execute(text("ATTACH DATABASE ':memory:' AS public"))
+        await connection.execute(text("CREATE TABLE public.audit_logs (id TEXT PRIMARY KEY, tenant_slug TEXT, "
+                                      "user_id TEXT, user_type TEXT, action TEXT, resource_type TEXT, resource_id TEXT, "
+                                      "ip_address TEXT, user_agent TEXT, details JSON, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)"))
         await connection.execute(text("CREATE TABLE escalations (id TEXT PRIMARY KEY, conversation_id TEXT, status TEXT)"))
         await connection.execute(text("CREATE TABLE public.agent_reply_outbox_events "
                                       "(id TEXT PRIMARY KEY, tenant_id TEXT, conversation_id TEXT, state TEXT)"))
@@ -211,6 +214,7 @@ class TestPurgeTenantConversations:
     async def test_purge_deletes_old_ended_conversations(self):
         """Conversations terminated > 90 days ago are deleted."""
         session = AsyncMock()
+        session.add = MagicMock()
         session.commit = AsyncMock()
         # First batch: 5 deleted, second batch: 0 (done)
         session.execute = AsyncMock(
@@ -237,12 +241,13 @@ class TestPurgeTenantConversations:
             stats = await _purge_tenant_conversations(TEST_TENANT_SLUG, CUTOFF)
 
         assert stats["conversations_deleted"] == 5
-        mock_audit.log_action.assert_called_once()
+        session.add.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_purge_keeps_recent_conversations(self):
         """Conversations terminated < 90 days ago are NOT deleted."""
         session = AsyncMock()
+        session.add = MagicMock()
         session.commit = AsyncMock()
         # Nothing matches the cutoff
         session.execute = AsyncMock(
@@ -265,12 +270,13 @@ class TestPurgeTenantConversations:
 
         assert stats["conversations_deleted"] == 0
         # No audit log when nothing was deleted
-        mock_audit.log_action.assert_not_called()
+        session.add.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_purge_keeps_active_conversations(self):
         """A zero-result purge succeeds without creating an audit event."""
         session = AsyncMock()
+        session.add = MagicMock()
         session.commit = AsyncMock()
         session.execute = AsyncMock(
             return_value=_make_execute_result(0),
@@ -296,6 +302,7 @@ class TestPurgeTenantConversations:
     async def test_demo_purge_includes_unclosed_browser_conversations(self):
         """Demo tenants are allowed to expire an abandoned browser session."""
         session = AsyncMock()
+        session.add = MagicMock()
         session.commit = AsyncMock()
         session.execute = AsyncMock(
             side_effect=[
@@ -334,6 +341,7 @@ class TestPurgeTenantConversations:
         (conversations), not a separate messages delete.
         """
         session = AsyncMock()
+        session.add = MagicMock()
         session.commit = AsyncMock()
         session.execute = AsyncMock(
             side_effect=[
@@ -365,6 +373,7 @@ class TestPurgeTenantConversations:
     async def test_purge_audits_action(self):
         """Each purge is logged in the audit trail with correct fields."""
         session = AsyncMock()
+        session.add = MagicMock()
         session.commit = AsyncMock()
         session.execute = AsyncMock(
             side_effect=[
@@ -389,7 +398,7 @@ class TestPurgeTenantConversations:
             MockResolver.from_slug = AsyncMock(return_value=tenant)
             await _purge_tenant_conversations(TEST_TENANT_SLUG, CUTOFF)
 
-        audit_call = mock_audit.log_action.call_args[0][0]
+        audit_call = session.add.call_args[0][0]
         assert audit_call.tenant_slug == TEST_TENANT_SLUG
         assert audit_call.user_type == "system"
         assert audit_call.action == "delete"
@@ -402,6 +411,7 @@ class TestPurgeTenantConversations:
     async def test_purge_batch_processing(self):
         """Purge operates in batches — commit after each productive batch."""
         session = AsyncMock()
+        session.add = MagicMock()
         session.commit = AsyncMock()
         # 3 batches: 1000 + 500 + 0
         session.execute = AsyncMock(

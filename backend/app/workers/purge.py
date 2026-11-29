@@ -107,6 +107,7 @@ async def _purge_tenant_conversations(
     """
     from app.core.tenant import TenantResolver
     from app.models.agent_reply_outbox import AgentReplyOutboxEvent
+    from app.models.audit import AuditLog
     from app.models.contact import Contact
     from app.models.conversation import Conversation, Message
     from app.models.enums import ContactSource, EscalationStatus
@@ -195,8 +196,16 @@ async def _purge_tenant_conversations(
             )
             result = await session.execute(stmt)
             batch_deleted = result.rowcount
-            total_deleted += batch_deleted
+            if batch_deleted:
+                session.add(AuditLog(
+                    tenant_slug=slug, user_type="system", action="delete",
+                    resource_type="conversation",
+                    details={"reason": "cndp_retention_policy", "retention_days": retention_days,
+                             "cutoff_date": cutoff.isoformat(), "conversations_deleted": batch_deleted},
+                ))
+                await session.flush()
             await session.commit()
+            total_deleted += batch_deleted
             log.info(
                 "purge_batch",
                 batch_deleted=batch_deleted,
@@ -215,31 +224,16 @@ async def _purge_tenant_conversations(
             )
             .where(~select(Conversation.id).where(Conversation.contact_id == Contact.id).exists())
         )
-        await session.execute(orphaned_web_contacts)
+        contact_result = await session.execute(orphaned_web_contacts)
+        if contact_result.rowcount:
+            session.add(AuditLog(
+                tenant_slug=slug, user_type="system", action="delete",
+                resource_type="web_contact",
+                details={"reason": "cndp_retention_policy", "retention_days": retention_days,
+                         "cutoff_date": cutoff.isoformat(), "contacts_deleted": contact_result.rowcount},
+            ))
+            await session.flush()
         await session.commit()
-
-    # Audit trail (only if something was actually deleted)
-    if total_deleted > 0:
-        from app.schemas.audit import AuditLogCreate
-        from app.services.audit.service import get_audit_service
-
-        audit = get_audit_service()
-        await audit.log_action(
-            AuditLogCreate(
-                tenant_slug=slug,
-                user_id=None,
-                user_type="system",
-                action="delete",
-                resource_type="conversation",
-                resource_id=None,
-                details={
-                    "reason": "cndp_retention_policy",
-                    "retention_days": retention_days,
-                    "cutoff_date": cutoff.isoformat(),
-                    "conversations_deleted": total_deleted,
-                },
-            )
-        )
 
     log.info("purge_tenant_complete", conversations_deleted=total_deleted)
     return {"conversations_deleted": total_deleted}

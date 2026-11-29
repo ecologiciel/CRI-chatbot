@@ -328,6 +328,14 @@ async def update_tenant(
                 )
             setattr(tenant, field, value)
 
+        if update_data:
+            # Persist only field names, never credentials or configuration values.
+            # The audit record and tenant changes must commit or roll back together.
+            session.add(AuditLog(
+                tenant_slug=tenant.slug, user_id=uuid.UUID(admin.sub), user_type="admin",
+                action="tenant_update", resource_type="tenant", resource_id=str(tenant_id),
+                details={"fields": sorted(update_data)},
+            ))
         try:
             await session.commit()
         except IntegrityError as exc:

@@ -110,6 +110,7 @@ def _mock_session_factory(result_value=None, scalar_value=None, scalars_value=No
 
     mock_session.execute = AsyncMock(return_value=mock_result)
     mock_session.commit = AsyncMock()
+    mock_session.add = MagicMock()
     mock_session.refresh = AsyncMock()
 
     mock_factory = MagicMock(return_value=mock_session)
@@ -467,6 +468,7 @@ class TestUpdateTenantEndpoint:
         mock_result.scalar_one_or_none.return_value = tenant_orm
         mock_session.execute = AsyncMock(return_value=mock_result)
         mock_session.commit = AsyncMock()
+        mock_session.add = MagicMock()
         mock_session.refresh = AsyncMock()
         mock_factory = MagicMock(return_value=mock_session)
 

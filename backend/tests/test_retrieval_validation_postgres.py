@@ -55,6 +55,11 @@ async def test_only_currently_validated_documents_can_be_retrieved():
         assert await service._published_point_ids(tenant) == ["point-0"]
         assert set(await service._load_published_chunks(tenant, ["point-0", "point-1", "point-2"])) == {"point-0"}
         assert await service._lexical_point_ids(tenant, "preuve", "fr", 10) == ["point-0"]
+        async with engine.begin() as conn:
+            await conn.execute(text(f"UPDATE {schema}.kb_documents SET validated_at = NULL"))
+        assert await service._published_point_ids(tenant) == []
+        assert await service._load_published_chunks(tenant, ["point-0"]) == {}
+        assert await service._lexical_point_ids(tenant, "preuve", "fr", 10) == []
     finally:
         async with engine.begin() as conn:
             await conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))

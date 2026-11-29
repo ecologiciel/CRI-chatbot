@@ -121,16 +121,22 @@ class ContactService:
             if contact is not None:
                 return contact
 
-            contact = Contact(
-                phone=pseudo_phone,
-                language=language,
-                source=ContactSource.web,
-                opt_in_status=OptInStatus.pending,
-                tags=["demo-web"],
-                metadata_={"pseudonymous": True},
+            # Concurrent first messages may race to create the same session.
+            # The unique phone index chooses one winner; the other transaction
+            # reloads it after PostgreSQL has resolved the conflict.
+            statement = (
+                insert(Contact)
+                .values(phone=pseudo_phone, language=language, source=ContactSource.web,
+                        opt_in_status=OptInStatus.pending, tags=["demo-web"],
+                        metadata_={"pseudonymous": True})
+                .on_conflict_do_nothing(index_elements=[Contact.phone])
+                .returning(Contact)
             )
-            session.add(contact)
-            await session.flush()
+            contact = (await session.execute(statement)).scalar_one_or_none()
+            if contact is None:
+                return (await session.execute(
+                    select(Contact).where(Contact.phone == pseudo_phone)
+                )).scalar_one()
             self._logger.info("web_contact_created", tenant=tenant.slug, contact_id=str(contact.id))
             return contact
 

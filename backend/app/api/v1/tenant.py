@@ -23,6 +23,7 @@ from app.core.exceptions import (
     CRIEncryptionError,
     DuplicateResourceError,
     ResourceNotFoundError,
+    TenantLifecycleBusyError,
 )
 from app.core.minio import get_minio
 from app.core.qdrant import get_qdrant
@@ -307,8 +308,13 @@ async def update_tenant(
                 details={"tenant_id": str(tenant_id)},
             )
 
-        # Apply partial update
+        # Provisioning owns this record until all resources are created.
+        # In particular, a generic PATCH must not activate an incomplete tenant.
         update_data = data.model_dump(exclude_unset=True)
+        if tenant.status == TenantStatus.provisioning or update_data.get("status") == TenantStatus.provisioning:
+            raise TenantLifecycleBusyError("Institution en cours de création ; modification indisponible.")
+
+        # Apply partial update
         for field, value in update_data.items():
             # Convert WhatsAppConfig Pydantic model to dict for JSONB column
             if field == "whatsapp_config" and value is not None and hasattr(value, "model_dump"):

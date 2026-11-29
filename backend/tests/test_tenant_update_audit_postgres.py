@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.v1.tenant import update_tenant
-from app.core.exceptions import TenantProvisioningError
+from app.core.exceptions import TenantLifecycleBusyError, TenantProvisioningError
 from app.models.audit import AuditLog
 from app.models.tenant import Tenant
 from app.schemas.tenant import TenantCreate, TenantUpdate
@@ -64,7 +64,14 @@ async def test_tenant_update_and_audit_commit_or_rollback_together():
                 assert await conn.scalar(text("SELECT count(*) FROM public.tenants WHERE slug='fixturecreated'")) == 0
                 await conn.execute(text("ALTER TABLE public.audit_logs DROP CONSTRAINT reject_create"))
             created = await provisioner._create_tenant_record(data, actor_id=actor)
+            with patch("app.api.v1.tenant.get_session_factory", return_value=factory):
+                with pytest.raises(TenantLifecycleBusyError):
+                    await update_tenant(created.id, TenantUpdate(status="active", name="Bypass"), admin)
+                with pytest.raises(TenantLifecycleBusyError):
+                    await update_tenant(tenant_id, TenantUpdate(status="provisioning"), admin)
             async with engine.begin() as conn:
+                assert await conn.scalar(text("SELECT name FROM public.tenants WHERE id=:id"), {"id": created.id}) == "Created"
+                assert await conn.scalar(text("SELECT status::text FROM public.tenants WHERE id=:id"), {"id": created.id}) == "provisioning"
                 await conn.execute(text("UPDATE public.tenants SET status='inactive' WHERE id=:id"), {"id": created.id})
             with pytest.raises(TenantProvisioningError):
                 await provisioner._activate_tenant(created.id, slug=data.slug, actor_id=actor)

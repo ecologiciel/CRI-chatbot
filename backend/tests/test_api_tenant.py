@@ -453,6 +453,23 @@ class TestGetTenantEndpoint:
 
 class TestUpdateTenantEndpoint:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("current,requested", [("provisioning", "active"), ("active", "provisioning")])
+    async def test_provisioning_state_cannot_be_changed_by_patch(self, current, requested):
+        tenant_id = uuid.uuid4()
+        tenant_orm = _make_tenant_orm(id=tenant_id, status=TenantStatus(current))
+        app.dependency_overrides[get_current_admin] = lambda: _make_super_admin_payload()
+        factory, session = _mock_session_factory(result_value=tenant_orm)
+        try:
+            with patch("app.api.v1.tenant.get_session_factory", return_value=factory):
+                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                    response = await client.patch(f"/api/v1/tenants/{tenant_id}", json={"status": requested, "name": "Must not change"}, headers={"Authorization": "Bearer mock-token"})
+            assert response.status_code == 409
+            assert tenant_orm.name != "Must not change"
+            session.commit.assert_not_awaited()
+        finally:
+            app.dependency_overrides.pop(get_current_admin, None)
+
+    @pytest.mark.asyncio
     async def test_update_tenant_partial(self):
         """PATCH /tenants/{id} with partial data updates only provided fields."""
         tenant_id = uuid.uuid4()

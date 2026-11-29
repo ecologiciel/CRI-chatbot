@@ -61,7 +61,7 @@ export function WhatsAppChannelDialog({ tenant }: { tenant: TenantRecord }) {
       toast.success("Identifiants enregistrés. La connexion Meta reste à vérifier.");
     } catch (cause) {
       setError(cause instanceof ApiError && cause.status === 409
-        ? "Ce numéro est déjà associé à une autre institution."
+        ? "Ce numéro est déjà associé à une autre institution ou la création est encore en cours."
         : cause instanceof ApiError && cause.status === 422
           ? "Vérifiez les identifiants saisis."
           : "Enregistrement impossible. Vérifiez votre accès et réessayez.");
@@ -72,7 +72,7 @@ export function WhatsAppChannelDialog({ tenant }: { tenant: TenantRecord }) {
 
   return (
     <>
-      <Button variant="outline" size="sm" onClick={() => changeOpen(true)}>Configurer WhatsApp</Button>
+      <Button variant="outline" size="sm" disabled={tenant.status === "provisioning"} onClick={() => changeOpen(true)}>Configurer WhatsApp</Button>
       <Dialog open={open} onOpenChange={changeOpen}>
         <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>

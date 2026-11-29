@@ -10,11 +10,11 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.api.v1.tenant import update_tenant
+from app.api.v1.tenant import update_tenant, update_whatsapp_channel
 from app.core.exceptions import TenantLifecycleBusyError, TenantProvisioningError
 from app.models.audit import AuditLog
 from app.models.tenant import Tenant
-from app.schemas.tenant import TenantCreate, TenantUpdate
+from app.schemas.tenant import TenantCreate, TenantUpdate, WhatsAppChannelUpdate
 from app.services.tenant.provisioning import TenantProvisioningService
 
 URL = os.getenv("TEST_TENANT_AUDIT_DB_URL")
@@ -69,6 +69,9 @@ async def test_tenant_update_and_audit_commit_or_rollback_together():
                     await update_tenant(created.id, TenantUpdate(status="active", name="Bypass"), admin)
                 with pytest.raises(TenantLifecycleBusyError):
                     await update_tenant(tenant_id, TenantUpdate(status="provisioning"), admin)
+                with patch("app.api.v1.tenant.get_settings", return_value=SimpleNamespace(kms_master_key="ab" * 32)):
+                    with pytest.raises(TenantLifecycleBusyError):
+                        await update_whatsapp_channel(created.id, WhatsAppChannelUpdate(phone_number_id="123", access_token="secret", verify_token="secret", app_secret="secret"), admin)
             async with engine.begin() as conn:
                 assert await conn.scalar(text("SELECT name FROM public.tenants WHERE id=:id"), {"id": created.id}) == "Created"
                 assert await conn.scalar(text("SELECT status::text FROM public.tenants WHERE id=:id"), {"id": created.id}) == "provisioning"

@@ -258,6 +258,8 @@ async def update_whatsapp_channel(
         )).scalar_one_or_none()
         if tenant is None:
             raise ResourceNotFoundError("Institution introuvable")
+        if tenant.status == TenantStatus.provisioning:
+            raise TenantLifecycleBusyError("Institution en cours de création ; modification indisponible.")
         existing = await load_channel_config(
             tenant_id, tenant.whatsapp_config, cipher, session=session,
             require_encryption=settings.whatsapp_config_require_encryption is True,

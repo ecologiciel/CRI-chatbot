@@ -139,6 +139,11 @@ export function ConversationBubbles({
   return (
     <ScrollArea ref={scrollRef} className="flex-1 px-4 py-3">
       <div className="space-y-1">
+        {messages.length >= 50 && (
+          <p className="pb-2 text-center text-xs text-muted-foreground">
+            Affichage limité aux 50 derniers messages de la conversation.
+          </p>
+        )}
         {messages.map((msg) => (
           <MessageBubble
             key={msg.id}

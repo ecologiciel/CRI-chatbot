@@ -222,7 +222,7 @@ class AtomicDossierOTPService(DossierOTPService):
             _DELETE_CHALLENGE, 1,
             self._redis_key(tenant, "dossier_otp", phone), challenge.handle,
         )
-        await self._audit(tenant, "otp_challenge_cancelled", phone, details={"removed": bool(removed)})
+        await self._audit(tenant, "otp_cancel", phone, details={"removed": bool(removed)})
         return removed == 1
 
     async def activate_challenge(self, phone, tenant, challenge):
@@ -274,7 +274,7 @@ class AtomicDossierOTPService(DossierOTPService):
             return None
         OTP_SUCCESS.labels(tenant=tenant.slug).inc()
         try:
-            await self._audit(tenant, "otp_verify_session_created", phone)
+            await self._audit(tenant, "otp_session_created", phone)
         except BaseException:
             # Never revoke a newer session from a concurrent successful flow.
             try:

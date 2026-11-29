@@ -17,7 +17,10 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.tenant import TenantContext
+from app.services.audit import service as audit_service
 from app.services.crypto.kms import KMSService
+from app.services.dossier import otp_atomic
+from app.services.dossier.otp_atomic import AtomicDossierOTPService
 from app.services.orchestrator import secure_tracking_state as secure
 from app.services.orchestrator.secure_tracking_state import (
     SecureTrackingStateConflictError,
@@ -33,6 +36,44 @@ pytestmark = pytest.mark.skipif(
 )
 PHONE = "+212600000001"
 OTHER_PHONE = "+212600000002"
+
+
+@pytest.mark.asyncio
+async def test_tracking_challenge_audits_to_postgres_without_secret_data(environment, monkeypatch):
+    _, redis, tenant, _ = environment
+    sessions = secure.get_session_factory()
+    monkeypatch.setattr(otp_atomic, "get_redis", lambda: redis)
+    monkeypatch.setattr(
+        otp_atomic, "get_settings", lambda: SimpleNamespace(kms_master_key="6a" * 32)
+    )
+    monkeypatch.setattr(audit_service, "get_session_factory", lambda: sessions)
+    service = AtomicDossierOTPService()
+    keys = [service._redis_key(tenant, kind, PHONE) for kind in (
+        "dossier_otp", "dossier_otp_attempts", "dossier_otp_verify_attempts", "dossier_session"
+    )]
+    try:
+        challenge = await service.issue_challenge(PHONE, tenant)
+        assert await service.activate_challenge(PHONE, tenant, challenge)
+        token = await service.verify_and_create_session(PHONE, challenge.code, tenant)
+        assert token and await service.validate_dossier_session(PHONE, token, tenant)
+        other = await service.issue_challenge(PHONE, tenant)
+        assert await service.cancel_challenge(PHONE, tenant, other)
+        async with sessions() as session:
+            rows = (await session.execute(
+                text("SELECT action, resource_id, details FROM public.audit_logs "
+                     "WHERE tenant_slug=:slug AND resource_type='dossier_otp' ORDER BY created_at"),
+                {"slug": tenant.slug},
+            )).all()
+        assert [row.action for row in rows] == [
+            "otp_generate", "otp_session_created", "otp_generate", "otp_cancel"
+        ]
+        for row in rows:
+            assert row.resource_id is None
+            assert row.details["tenant_id"] == str(tenant.id)
+            assert len(row.details["subject_ref"]) == 64
+            assert PHONE not in repr(row) and challenge.code not in repr(row) and token not in repr(row)
+    finally:
+        await redis.delete(*keys)
 
 
 @pytest_asyncio.fixture

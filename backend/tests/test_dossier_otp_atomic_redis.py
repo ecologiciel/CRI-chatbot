@@ -73,6 +73,43 @@ async def test_concurrent_verification_consumes_code_once(environment):
 
 
 @pytest.mark.asyncio
+async def test_concurrent_verification_issues_one_usable_session(environment):
+    service, redis, tenant = environment
+    code = await service.generate_otp(PHONE, tenant)
+    results = await asyncio.gather(
+        *(service.verify_and_create_session(PHONE, code, tenant) for _ in range(30))
+    )
+    tokens = [token for token in results if token is not None]
+    assert len(tokens) == 1
+    assert await service.validate_dossier_session(PHONE, tokens[0], tenant)
+    stored = await redis.get(service._redis_key(tenant, "dossier_session", PHONE))
+    assert tokens[0].encode() not in stored
+    assert await service.verify_and_create_session(PHONE, code, tenant) is None
+
+
+@pytest.mark.asyncio
+async def test_wrong_code_cannot_create_or_replace_a_session(environment):
+    service, _, tenant = environment
+    code = await service.generate_otp(PHONE, tenant)
+    invalid = "000000" if code != "000000" else "999999"
+    assert await service.verify_and_create_session(PHONE, invalid, tenant) is None
+    token = await service.verify_and_create_session(PHONE, code, tenant)
+    assert token is not None
+    assert await service.verify_and_create_session(PHONE, invalid, tenant) is None
+    assert await service.validate_dossier_session(PHONE, token, tenant)
+
+
+@pytest.mark.asyncio
+async def test_atomic_session_verification_enforces_attempt_budget(environment):
+    service, _, tenant = environment
+    code = await service.generate_otp(PHONE, tenant)
+    invalid = "000000" if code != "000000" else "999999"
+    for _ in range(3):
+        assert await service.verify_and_create_session(PHONE, invalid, tenant) is None
+    assert await service.verify_and_create_session(PHONE, code, tenant) is None
+
+
+@pytest.mark.asyncio
 async def test_concurrent_wrong_attempts_cannot_bruteforce_or_reuse(environment):
     service, _, tenant = environment
     code = await service.generate_otp(PHONE, tenant)

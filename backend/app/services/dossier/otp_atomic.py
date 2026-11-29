@@ -62,6 +62,10 @@ if count then
   if parsed >= tonumber(ARGV[2]) then redis.call('DEL', KEYS[1]); return 0 end
 end
 if stored == ARGV[1] then
+  -- When requested, issue the session in the same atomic operation that
+  -- consumes the challenge. Set before deleting so a failed write leaves
+  -- no successful verification without a corresponding session.
+  if ARGV[4] then redis.call('SET', KEYS[3], ARGV[4], 'EX', ARGV[5]) end
   redis.call('DEL', KEYS[1], KEYS[2])
   return 1
 end
@@ -173,6 +177,39 @@ class AtomicDossierOTPService(DossierOTPService):
         await get_redis().set(
             self._redis_key(tenant, "dossier_session", phone), digest, ex=SESSION_TTL
         )
+        await self._audit(tenant, "dossier_session_create", phone)
+        return token
+
+    async def verify_and_create_session(self, phone, otp_code, tenant):
+        """Consume a valid challenge and issue exactly one bound session.
+
+        A caller must use this combined operation instead of calling
+        ``verify_otp`` and ``create_dossier_session`` separately. A missing,
+        invalid or already consumed code returns no token.
+        """
+        valid_format = isinstance(otp_code, str) and _CODE.fullmatch(otp_code)
+        digest = self._digest(phone, otp_code if valid_format else "invalid", tenant)
+        token = secrets.token_hex(SESSION_TOKEN_BYTES)
+        session_digest = self._digest(phone, token, tenant, purpose=b"dossier-session-v1")
+        result = await get_redis().eval(
+            _VERIFY,
+            3,
+            self._redis_key(tenant, "dossier_otp", phone),
+            self._redis_key(tenant, "dossier_otp_verify_attempts", phone),
+            self._redis_key(tenant, "dossier_session", phone),
+            digest,
+            MAX_OTP_ATTEMPTS,
+            ATTEMPT_WINDOW,
+            session_digest,
+            SESSION_TTL,
+        )
+        OTP_ATTEMPTS.labels(tenant=tenant.slug).inc()
+        if result != 1:
+            OTP_FAILURES.labels(tenant=tenant.slug).inc()
+            await self._audit(tenant, "otp_verify_fail", phone, details={"reason": "invalid_or_expired"})
+            return None
+        OTP_SUCCESS.labels(tenant=tenant.slug).inc()
+        await self._audit(tenant, "otp_verify_success", phone)
         await self._audit(tenant, "dossier_session_create", phone)
         return token
 

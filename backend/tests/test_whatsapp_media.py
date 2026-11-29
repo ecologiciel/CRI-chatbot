@@ -610,6 +610,7 @@ async def test_failed_analysis_keeps_stored_media_reference(media_type):
     handler._media_handler.process_media = AsyncMock(return_value=MediaResult("", "bucket/stored", media_type, "unavailable", False))
     content = {"id": "fixture", "mime_type": "image/jpeg" if media_type == "image" else "audio/ogg"}
     msg = IncomingMessage.model_validate({"id": "wamid.fixture", "from": "123", "timestamp": "1", "type": media_type, media_type: content})
-    text, path, _ = await handler._extract_content(_make_tenant_context(), msg)
+    text, path, _, unavailable = await handler._extract_content(_make_tenant_context(), msg)
     assert text is None
     assert path == "bucket/stored"
+    assert unavailable is True

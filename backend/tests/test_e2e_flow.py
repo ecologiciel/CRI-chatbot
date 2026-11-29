@@ -1072,3 +1072,22 @@ class TestContactLanguageUpdate:
             contact.id,
             Language.ar,
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,language", [("image", Language.fr), ("audio", Language.ar), ("image", Language.en)])
+async def test_unreadable_media_asks_for_text_without_generating_answer(handler_env, kind, language):
+    from app.services.whatsapp.handler import MEDIA_UNAVAILABLE_MESSAGES
+    from app.services.whatsapp.media import MediaResult
+    handler, mocks = handler_env
+    contact, _, _ = _setup_happy_path(mocks, contact=_make_mock_contact(language=language))
+    mocks["media"].process_media.return_value = MediaResult("", "bucket/stored", kind, "unavailable", False)
+    msg = _make_image_message() if kind == "image" else _make_audio_message()
+    with patch(RUN_CONV_PATH, new_callable=AsyncMock) as run:
+        await handler.handle_message(TEST_TENANT, msg, None)
+    run.assert_not_awaited()
+    mocks["sender"].send_text.assert_awaited_once_with(TEST_TENANT, TEST_PHONE, MEDIA_UNAVAILABLE_MESSAGES[language.value])
+    inbound = mocks["conv_svc"].add_message.await_args_list[0]
+    assert inbound.kwargs["media_url"] == "bucket/stored"
+    if kind == "image":
+        assert inbound.args[4] == "Mon document"

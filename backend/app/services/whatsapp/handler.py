@@ -55,6 +55,14 @@ FEEDBACK_BUTTON_MAP: dict[str, FeedbackRating] = {
     "feedback_unclear": FeedbackRating.question,
 }
 
+# Never imply that an unreadable attachment was understood, including when
+# a caption is present. The citizen may resend the question as text.
+MEDIA_UNAVAILABLE_MESSAGES = {
+    "fr": "Je n’ai pas pu lire votre image ou votre message audio. Veuillez envoyer votre question par écrit.",
+    "ar": "تعذر علي قراءة الصورة أو الرسالة الصوتية. يرجى إرسال سؤالك كتابةً.",
+    "en": "I could not read your image or audio message. Please send your question in writing.",
+}
+
 # ── Feedback acknowledgment message keys (per rating) ──
 FEEDBACK_ACK_KEYS: dict[FeedbackRating, str] = {
     FeedbackRating.positive: "feedback_ack_positive",
@@ -208,7 +216,7 @@ class MessageHandler:
                         uncertain = True
 
             # 6. Extract content from the message
-            content, media_url, msg_type = await self._extract_content(tenant, msg)
+            content, media_url, msg_type, media_unavailable = await self._extract_content(tenant, msg)
 
             # 6.5 STOP command opt-out (CNDP §9.9)
             if content and SegmentationService.is_stop_command(content):
@@ -352,17 +360,27 @@ class MessageHandler:
 
             from app.services.orchestrator.graph import run_conversation
 
-            result = await run_conversation(
-                tenant=tenant,
-                phone=phone,
-                query=content or "",
-                conversation_history=history,
-                incentive_state=incentive_state,
-                conversation_id=str(conversation.id),
-                tracking_state=tracking_state_str,
-                tracking_available=False,
-                defer_feedback=True,
-            )
+            if media_unavailable:
+                language = contact.language.value
+                result = {
+                    "response": MEDIA_UNAVAILABLE_MESSAGES.get(language, MEDIA_UNAVAILABLE_MESSAGES["fr"]),
+                    "intent": "media_unavailable",
+                    "language": language,
+                    "confidence": 0.0,
+                    "incentive_state": incentive_state or {},
+                }
+            else:
+                result = await run_conversation(
+                    tenant=tenant,
+                    phone=phone,
+                    query=content or "",
+                    conversation_history=history,
+                    incentive_state=incentive_state,
+                    conversation_id=str(conversation.id),
+                    tracking_state=tracking_state_str,
+                    tracking_available=False,
+                    defer_feedback=True,
+                )
             if result.get("error"):
                 uncertain = True
 
@@ -599,14 +617,14 @@ class MessageHandler:
         self,
         tenant: TenantContext,
         msg: IncomingMessage,
-    ) -> tuple[str | None, str | None, MessageType]:
+    ) -> tuple[str | None, str | None, MessageType, bool]:
         """Extract text content, media_url, and message type.
 
         Returns:
-            Tuple of (content_text, media_url_or_none, MessageType).
+            Tuple of (content, media URL, type, media analysis unavailable).
         """
         if msg.type == "text" and msg.text:
-            return msg.text.body, None, MessageType.text
+            return msg.text.body, None, MessageType.text, False
 
         if msg.type == "image" and msg.image:
             media_result = await self._media_handler.process_media(
@@ -623,6 +641,7 @@ class MessageHandler:
                 text,
                 media_result.minio_path or None,
                 MessageType.image,
+                not media_result.success,
             )
 
         if msg.type == "audio" and msg.audio:
@@ -632,20 +651,20 @@ class MessageHandler:
                 msg.audio.mime_type,
             )
             if media_result.success:
-                return media_result.extracted_text, media_result.minio_path, MessageType.audio
-            return None, media_result.minio_path or None, MessageType.audio
+                return media_result.extracted_text, media_result.minio_path, MessageType.audio, False
+            return None, media_result.minio_path or None, MessageType.audio, True
 
         if msg.type == "interactive" and msg.interactive:
             reply = msg.interactive.button_reply or msg.interactive.list_reply
             if reply:
-                return reply.title, None, MessageType.interactive
-            return None, None, MessageType.interactive
+                return reply.title, None, MessageType.interactive, False
+            return None, None, MessageType.interactive, False
 
         if msg.type == "button" and msg.button:
-            return msg.button.text, None, MessageType.interactive
+            return msg.button.text, None, MessageType.interactive, False
 
         # Unsupported message type — use type name as fallback
-        return msg.type, None, MessageType.text
+        return msg.type, None, MessageType.text, False
 
     # ── Feedback detection and handling ──
 

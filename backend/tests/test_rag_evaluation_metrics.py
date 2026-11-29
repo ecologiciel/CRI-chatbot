@@ -26,6 +26,46 @@ def test_historical_retrieval_proxy_is_not_reported_as_observed_abstention():
 
 
 @pytest.mark.asyncio
+async def test_new_evaluation_cases_require_consistent_labels_and_tenant_documents():
+    from fastapi import HTTPException
+
+    from app.api.v1.rag_evaluations import create_case
+    from app.schemas.rag_evaluation import RAGEvaluationCaseCreate
+
+    doc_id = uuid.uuid4()
+    tenant = MagicMock()
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    session.add = MagicMock()
+    tenant.db_session.return_value = session
+
+    for data in (
+        RAGEvaluationCaseCreate(query="question"),
+        RAGEvaluationCaseCreate(query="question", expects_abstention=True, expected_document_ids=[doc_id]),
+        RAGEvaluationCaseCreate(query="  ", expects_abstention=True),
+        RAGEvaluationCaseCreate(query="question", expected_document_ids=[doc_id, doc_id]),
+    ):
+        with pytest.raises(HTTPException) as error:
+            await create_case(data, tenant, MagicMock())
+        assert error.value.status_code == 422
+    session.add.assert_not_called()
+
+    result = MagicMock()
+    result.scalars.return_value = []
+    session.execute.return_value = result
+    data = RAGEvaluationCaseCreate(query="question", expected_document_ids=[doc_id])
+    with pytest.raises(HTTPException) as error:
+        await create_case(data, tenant, MagicMock())
+    assert error.value.status_code == 422
+    session.add.assert_not_called()
+
+    result.scalars.return_value = [doc_id]
+    case = await create_case(data, tenant, MagicMock())
+    assert case.expected_document_ids == [str(doc_id)]
+    session.add.assert_called_once_with(case)
+
+
+@pytest.mark.asyncio
 async def test_recall_denominator_excludes_abstentions_and_missing_labels():
     target = str(uuid.uuid4())
     cases = [

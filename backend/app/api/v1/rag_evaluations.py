@@ -1,13 +1,15 @@
 """Admin APIs for non-blocking, tenant-scoped RAG evaluation monitoring."""
 
 import uuid
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select
 
 from app.core.rbac import require_role
 from app.core.tenant import TenantContext, get_current_tenant
-from app.models.enums import AdminRole
+from app.models.enums import AdminRole, KBDocumentStatus
+from app.models.kb import KBDocument
 from app.models.rag_evaluation import RAGEvaluationCase, RAGEvaluationRun
 from app.schemas.auth import AdminTokenPayload
 from app.schemas.rag_evaluation import (
@@ -26,9 +28,36 @@ async def create_case(
     tenant: TenantContext = Depends(get_current_tenant),
     admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
 ) -> RAGEvaluationCase:
+    expected = data.expected_document_ids
+    if not data.query.strip():
+        raise HTTPException(status_code=422, detail="La question ne peut pas être vide.")
+    if len(expected) > 20 or len(expected) != len(set(expected)):
+        raise HTTPException(status_code=422, detail="Liste de documents attendus invalide.")
+    if data.expects_abstention == bool(expected):
+        raise HTTPException(
+            status_code=422,
+            detail="Indiquez des documents attendus ou une abstention, mais pas les deux.",
+        )
     async with tenant.db_session() as session:
+        if expected:
+            result = await session.execute(
+                select(KBDocument.id).where(
+                    KBDocument.id.in_(expected),
+                    KBDocument.status == KBDocumentStatus.indexed,
+                    KBDocument.validated_at.is_not(None),
+                    KBDocument.validated_by.is_not(None),
+                    KBDocument.active_index_version.is_not(None),
+                    (KBDocument.expires_at.is_(None))
+                    | (KBDocument.expires_at >= datetime.now(UTC).date()),
+                )
+            )
+            if set(result.scalars()) != set(expected):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Un document attendu est indisponible ou non publiable dans cette institution.",
+                )
         case = RAGEvaluationCase(
-            query=data.query,
+            query=data.query.strip(),
             language=data.language,
             expected_document_ids=[str(value) for value in data.expected_document_ids],
             expects_abstention=data.expects_abstention,

@@ -227,3 +227,16 @@ async def test_rejects_invalid_query_embedding(embedding_service, invalid):
     client.aio.models.embed_content = AsyncMock(return_value=result)
     with pytest.raises(EmbeddingError, match="invalid vector"):
         await service.embed_single("question", TEST_TENANT)
+
+
+@pytest.mark.asyncio
+async def test_provider_failure_does_not_leak_document_content(embedding_service):
+    import traceback
+
+    service, _ = embedding_service
+    service._embed_batch_internal = AsyncMock(side_effect=RuntimeError("private-document-content"))
+    service._logger = MagicMock()
+    with pytest.raises(EmbeddingError) as caught:
+        await service.embed(EmbeddingRequest(texts=["document"]), TEST_TENANT)
+    assert "private-document-content" not in "".join(traceback.format_exception(caught.value))
+    assert "private-document-content" not in repr(service._logger.error.call_args)

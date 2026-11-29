@@ -14,6 +14,7 @@ from numbers import Real
 
 import structlog
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 from prometheus_client import Counter, Histogram
 from tenacity import (
@@ -81,6 +82,14 @@ def _log_retry(retry_state: object) -> None:
     )
 
 
+class InvalidEmbeddingBatchError(ValueError):
+    """The provider returned a different number of vectors than requested."""
+
+
+class InvalidEmbeddingVectorError(ValueError):
+    """The provider returned a malformed vector."""
+
+
 class EmbeddingService:
     """Generate embeddings via Google Gemini Embedding.
 
@@ -137,7 +146,7 @@ class EmbeddingService:
         # by an extra vector and associate embeddings with the wrong documents.
         embeddings = result.embeddings
         if not isinstance(embeddings, list) or len(embeddings) != len(texts):
-            raise ValueError("Embedding provider returned an invalid batch count")
+            raise InvalidEmbeddingBatchError("Embedding provider returned an invalid batch count")
         vectors = []
         for embedding in embeddings:
             values = embedding.values
@@ -147,7 +156,7 @@ class EmbeddingService:
                 or not all(isinstance(value, Real) and not isinstance(value, bool)
                            and math.isfinite(value) for value in values)
             ):
-                raise ValueError("Embedding provider returned an invalid vector")
+                raise InvalidEmbeddingVectorError("Embedding provider returned an invalid vector")
             vectors.append(values)
 
         # Token count: use API metadata if available, else approximate
@@ -230,14 +239,18 @@ class EmbeddingService:
                 "embedding_error",
                 trace_id=request.trace_id,
                 model=self._model,
-                error=str(exc),
+                error_type=type(exc).__name__,
+                provider_status=exc.code if isinstance(exc, genai_errors.APIError) and isinstance(exc.code, int) else None,
                 latency_ms=round(latency_ms, 1),
                 tenant=tenant.slug,
             )
+            reason = ("invalid batch count" if isinstance(exc, InvalidEmbeddingBatchError)
+                      else "invalid vector" if isinstance(exc, InvalidEmbeddingVectorError)
+                      else "provider failure")
             raise EmbeddingError(
-                message=f"Embedding generation failed: {exc}",
+                message=f"Embedding generation failed: {reason}",
                 details={"model": self._model},
-            ) from exc
+            ) from None
 
     async def embed_single(
         self,

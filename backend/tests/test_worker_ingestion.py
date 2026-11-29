@@ -270,10 +270,12 @@ class TestReindexDocumentTask:
                 "app.workers.ingestion.extract_document",
                 side_effect=IngestionError("sensitive detail"),
             ),
-            pytest.raises(IngestionError),
+            pytest.raises(IngestionError) as caught,
         ):
             await reindex_document_task({}, "rabat", str(doc_id))
 
+        import traceback
+        assert "sensitive detail" not in "".join(traceback.format_exception(caught.value))
         assert document.status == KBDocumentStatus.error
         assert "sensitive detail" not in document.error_message
         service.reindex_document.assert_not_awaited()

@@ -283,9 +283,9 @@ class IngestionService:
             )
 
             raise IngestionError(
-                message=f"Ingestion failed for document {document_id}: {exc}",
+                message=f"Ingestion failed: {safe_ingestion_error(exc)}",
                 details={"document_id": str(document_id), "tenant": tenant.slug},
-            ) from exc
+            ) from None
 
     async def delete_document(
         self,
@@ -493,7 +493,7 @@ class IngestionService:
         except Exception as exc:
             self._logger.warning(
                 "metadata_enrichment_failed",
-                error=str(exc),
+                error_type=type(exc).__name__,
                 batch_size=len(batch),
                 tenant=tenant.slug,
             )

@@ -19,6 +19,7 @@ from arq.connections import RedisSettings
 from sqlalchemy import or_, select
 
 from app.core.config import get_settings
+from app.core.exceptions import IngestionError
 from app.core.ingestion_errors import MALWARE
 from app.models.enums import KBDocumentStatus
 from app.models.kb import KBDocument
@@ -172,14 +173,14 @@ async def ingest_document_task(
     except MalwareDetectedError:
         log.warning("ingestion_rejected_by_antivirus")
         await _mark_document_error(tenant_slug, doc_uuid, threat=True)
-        raise
+        raise MalwareDetectedError("Document refused by antivirus") from None
     except Exception as exc:
         duration = round(time.monotonic() - start, 1)
-        log.error("ingestion_failed", error=str(exc), duration_s=duration)
+        log.error("ingestion_failed", error_type=type(exc).__name__, duration_s=duration)
 
         await _mark_document_error(tenant_slug, doc_uuid)
 
-        raise
+        raise IngestionError("Document ingestion failed") from None
 
 
 async def reindex_document_task(
@@ -250,12 +251,12 @@ async def reindex_document_task(
     except MalwareDetectedError:
         log.warning("reindex_rejected_by_antivirus")
         await _mark_document_error(tenant_slug, doc_uuid, threat=True)
-        raise
+        raise MalwareDetectedError("Document refused by antivirus") from None
     except Exception as exc:
         duration = round(time.monotonic() - start, 1)
-        log.error("reindex_failed", error=str(exc), duration_s=duration)
+        log.error("reindex_failed", error_type=type(exc).__name__, duration_s=duration)
         await _mark_document_error(tenant_slug, doc_uuid)
-        raise
+        raise IngestionError("Document reindexing failed") from None
 
 
 async def _recover_tenant_documents(ctx: dict, tenant, cutoff: datetime) -> int:

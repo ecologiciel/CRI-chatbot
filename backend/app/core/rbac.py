@@ -56,7 +56,9 @@ async def get_current_admin(
     if credentials is None:
         raise AuthenticationError("Missing authentication token")
 
-    ip_address = request.client.host if request.client else None
+    if not request.client or not request.client.host:
+        raise AuthenticationError("Client address unavailable")
+    ip_address = request.client.host
 
     auth_service = AuthService()
     payload = await auth_service.verify_access_token(credentials.credentials, ip_address=ip_address)

@@ -37,7 +37,7 @@ async def test_account_cannot_switch_tenant(role, matching, allowed):
         type="access",
     )
     request = SimpleNamespace(
-        client=None, state=SimpleNamespace(tenant=SimpleNamespace(id=target_id))
+        client=SimpleNamespace(host="127.0.0.1"), state=SimpleNamespace(tenant=SimpleNamespace(id=target_id))
     )
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="test")
     session = AsyncMock()

@@ -43,9 +43,10 @@ async def login(data: LoginRequest, request: Request) -> AuthTokenResponse:
         AuthenticationError (401): Invalid credentials.
         AccountLockedError (429): Too many failed attempts.
     """
+    if not request.client or not request.client.host:
+        raise AuthenticationError("Client address unavailable")
     service = AuthService()
-    ip_address = request.client.host if request.client else None
-    return await service.login(data.email, data.password, ip_address=ip_address)
+    return await service.login(data.email, data.password, ip_address=request.client.host)
 
 
 @router.post("/refresh", response_model=AuthTokenResponse)
@@ -58,7 +59,7 @@ async def refresh_token(data: RefreshTokenRequest, request: Request) -> AuthToke
         AuthenticationError (401): Invalid, expired, or already-used token.
     """
     service = AuthService()
-    if not request.client:
+    if not request.client or not request.client.host:
         raise AuthenticationError("Client address unavailable")
     return await service.refresh_token(data.refresh_token, ip_address=request.client.host)
 

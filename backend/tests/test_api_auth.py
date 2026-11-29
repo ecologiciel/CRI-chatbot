@@ -345,3 +345,27 @@ class TestLogoutEndpoint:
             )
 
         assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_login_refuses_missing_client_address():
+    from fastapi import Request
+    from app.api.v1.auth import login
+    from app.schemas.auth import LoginRequest
+    request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "client": None})
+    with patch("app.api.v1.auth.AuthService") as service:
+        with pytest.raises(AuthenticationError):
+            await login(LoginRequest(email="admin@example.com", password="fixture"), request)
+    service.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_admin_access_refuses_missing_client_address():
+    from fastapi import Request
+    from fastapi.security import HTTPAuthorizationCredentials
+    request = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "client": None})
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="fixture")
+    with patch("app.core.rbac.AuthService") as service:
+        with pytest.raises(AuthenticationError):
+            await get_current_admin(request, credentials)
+    service.assert_not_called()

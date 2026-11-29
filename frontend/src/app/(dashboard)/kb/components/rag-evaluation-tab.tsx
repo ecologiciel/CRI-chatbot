@@ -59,7 +59,7 @@ export function RAGEvaluationTab() {
       {isLoading ? <p className="text-sm text-muted-foreground">Chargement…</p> : latest ? (
         <div className="grid gap-3 sm:grid-cols-3 text-sm">
           <Metric label="Rappel sources @5" value={percentage(latest.metrics.source_recall_at_5)} />
-          <Metric label="Cas avec provenance complète" value={percentage(latest.metrics.citation_coverage)} />
+          <Metric label="Cas avec au moins un passage à provenance complète" value={percentage(latest.metrics.citation_coverage)} />
           <Metric label="Accord du seuil de confiance" value={percentage(latest.metrics.confidence_abstention_proxy)} />
         </div>
       ) : <p className="text-sm text-muted-foreground">Aucune évaluation exécutée.</p>}

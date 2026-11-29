@@ -94,11 +94,17 @@ class RAGEvaluationService:
             if eligible_recall
             else None,
             "recall_evaluated_cases": eligible_recall,
+            # This counts cases with at least one retrieved passage whose
+            # provenance metadata is complete. It does not inspect answers.
             "citation_coverage": round(citation_hits / total, 4) if total else None,
+            "answer_citation_accuracy": None,
             # This measures the confidence threshold only. Generation may
             # still answer with a warning, so it is not observed abstention.
             "confidence_abstention_proxy": round(abstention_hits / total, 4) if total else None,
-            "abstention_accuracy": round(abstention_hits / total, 4) if total else None,
+            # Retain the legacy key for consumers, but never report a proxy as
+            # observed answer behaviour. This evaluator does not generate.
+            "abstention_accuracy": None,
+            "observed_abstention_cases": 0,
             "retrieval_latency_p50_ms": round(statistics.median(latencies), 1)
             if latencies
             else None,

@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class RAGEvaluationCaseCreate(BaseModel):
@@ -31,3 +31,14 @@ class RAGEvaluationRunResponse(BaseModel):
     metrics: dict
     triggered_by: uuid.UUID | None
     created_at: datetime
+
+    @field_validator("metrics")
+    @classmethod
+    def distinguish_proxy_from_observed_behavior(cls, metrics: dict) -> dict:
+        """Do not re-expose historical retrieval proxies as observed outcomes."""
+        cleaned = dict(metrics)
+        if cleaned.get("mode") == "monitoring_non_blocking":
+            cleaned["abstention_accuracy"] = None
+            cleaned["observed_abstention_cases"] = 0
+            cleaned["answer_citation_accuracy"] = None
+        return cleaned

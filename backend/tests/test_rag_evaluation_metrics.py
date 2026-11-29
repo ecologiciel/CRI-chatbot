@@ -1,12 +1,28 @@
 """Evaluation metrics must distinguish answerable and abstention cases."""
 
 import uuid
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.schemas.rag_evaluation import RAGEvaluationRunResponse
 from app.services.rag.evaluation import RAGEvaluationService
+
+
+def test_historical_retrieval_proxy_is_not_reported_as_observed_abstention():
+    legacy = {"mode": "monitoring_non_blocking", "abstention_accuracy": 0.9,
+              "confidence_abstention_proxy": 0.9}
+    run = RAGEvaluationRunResponse.model_validate({
+        "id": uuid.uuid4(), "case_count": 10, "metrics": legacy,
+        "triggered_by": None, "created_at": datetime.now(UTC),
+    })
+    assert run.metrics["abstention_accuracy"] is None
+    assert run.metrics["confidence_abstention_proxy"] == 0.9
+    assert run.metrics["observed_abstention_cases"] == 0
+    assert run.metrics["answer_citation_accuracy"] is None
+    assert legacy["abstention_accuracy"] == 0.9
 
 
 @pytest.mark.asyncio
@@ -82,7 +98,9 @@ async def test_recall_denominator_excludes_abstentions_and_missing_labels():
     assert run.metrics["recall_evaluated_cases"] == 2
     assert run.metrics["source_recall_at_3"] == 0
     assert run.metrics["source_recall_at_5"] == 0.5
-    assert run.metrics["abstention_accuracy"] == 0.5
+    assert run.metrics["abstention_accuracy"] is None
+    assert run.metrics["observed_abstention_cases"] == 0
+    assert run.metrics["answer_citation_accuracy"] is None
     assert run.metrics["confidence_abstention_proxy"] == 0.5
     assert run.metrics["citation_coverage"] == 0.25
     assert run.metrics["human_faithfulness_reviewed"] == 1

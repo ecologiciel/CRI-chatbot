@@ -13,6 +13,7 @@ import structlog
 from app.core.tenant import TenantContext
 from app.services.incitations.service import IncentivesService, get_incentives_service
 from app.services.orchestrator.state import ConversationState
+from app.services.whatsapp.outbound_fence import OutboundSupersededError
 
 logger = structlog.get_logger()
 
@@ -60,15 +61,17 @@ class IncentivesAgent:
             )
             return result
 
+        except OutboundSupersededError:
+            raise
         except Exception as exc:
             self._logger.error(
                 "incentives_agent_error",
-                error=str(exc),
+                error_type=type(exc).__name__,
                 tenant=tenant.slug,
             )
             language = state.get("language", "fr")
             fallback = _FALLBACK.get(language, _FALLBACK["fr"])
-            return {"response": fallback, "error": str(exc)}  # type: ignore[return-value]
+            return {"response": fallback, "error": "incentives: execution failed"}  # type: ignore[return-value]
 
 
 # ---------------------------------------------------------------------------

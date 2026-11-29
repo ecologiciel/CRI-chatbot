@@ -101,7 +101,7 @@ class TestIncentivesAgent:
         result = await agent.handle(state, TEST_TENANT)
 
         assert result["response"] == _FALLBACK["fr"]
-        assert result["error"] == "DB connection failed"
+        assert result["error"] == "incentives: execution failed"
 
     @pytest.mark.asyncio
     async def test_handle_error_returns_fallback_arabic(self):
@@ -117,7 +117,7 @@ class TestIncentivesAgent:
         result = await agent.handle(state, TEST_TENANT)
 
         assert result["response"] == _FALLBACK["ar"]
-        assert result["error"] == "Invalid category"
+        assert result["error"] == "incentives: execution failed"
 
     @pytest.mark.asyncio
     async def test_handle_error_defaults_to_french(self):
@@ -135,7 +135,7 @@ class TestIncentivesAgent:
         result = await agent.handle(state, TEST_TENANT)
 
         assert result["response"] == _FALLBACK["fr"]
-        assert result["error"] == "Unexpected"
+        assert result["error"] == "incentives: execution failed"
 
     @pytest.mark.asyncio
     async def test_handle_with_incentive_state(self):
@@ -157,3 +157,22 @@ class TestIncentivesAgent:
         # Verify the full state (including incentive_state) was passed
         call_state = service.handle.call_args[0][0]
         assert call_state["incentive_state"] == inc_state
+
+
+@pytest.mark.asyncio
+async def test_superseded_outbound_propagates():
+    from app.services.whatsapp.outbound_fence import OutboundSupersededError
+    agent, _ = _make_incentives_agent()
+    agent._incentives.handle.side_effect = OutboundSupersededError("fixture")
+    with pytest.raises(OutboundSupersededError):
+        await agent.handle(_make_state(), TEST_TENANT)
+
+
+@pytest.mark.asyncio
+async def test_service_error_omits_sensitive_diagnostics():
+    agent, _ = _make_incentives_agent()
+    agent._logger = __import__("unittest.mock", fromlist=["MagicMock"]).MagicMock()
+    agent._incentives.handle.side_effect = RuntimeError("private-message-123")
+    result = await agent.handle(_make_state(), TEST_TENANT)
+    assert "private-message-123" not in str(result)
+    assert "private-message-123" not in str(agent._logger.error.call_args)

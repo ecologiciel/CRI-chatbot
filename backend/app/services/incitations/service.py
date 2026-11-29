@@ -16,6 +16,7 @@ from app.core.tenant import TenantContext
 from app.models.incitation import IncentiveCategory, IncentiveItem
 from app.services.orchestrator.state import ConversationState
 from app.services.whatsapp.sender import WhatsAppSenderService
+from app.services.whatsapp.outbound_fence import OutboundSupersededError
 
 logger = structlog.get_logger()
 
@@ -131,14 +132,16 @@ class IncentivesService:
             updates["response"] = response
             updates["error"] = None
 
+        except OutboundSupersededError:
+            raise
         except Exception as exc:
             self._logger.error(
                 "incentives_error",
-                error=str(exc),
+                error_type=type(exc).__name__,
                 tenant=tenant.slug,
             )
             updates["response"] = self._t(language, "not_found")
-            updates["error"] = str(exc)
+            updates["error"] = "incentives: execution failed"
 
         return updates  # type: ignore[return-value]
 

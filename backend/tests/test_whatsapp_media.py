@@ -614,3 +614,14 @@ async def test_failed_analysis_keeps_stored_media_reference(media_type):
     assert text is None
     assert path == "bucket/stored"
     assert unavailable is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["image", "audio"])
+async def test_missing_media_metadata_is_unavailable(kind):
+    from app.schemas.whatsapp import IncomingMessage
+    from app.services.whatsapp.handler import MessageHandler
+    handler = object.__new__(MessageHandler)
+    msg = IncomingMessage.model_validate({"id": "wamid.fixture", "from": "123", "timestamp": "1", "type": kind})
+    text, path, _, unavailable = await handler._extract_content(_make_tenant_context(), msg)
+    assert text is None and path is None and unavailable is True

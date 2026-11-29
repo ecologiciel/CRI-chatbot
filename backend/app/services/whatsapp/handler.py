@@ -663,6 +663,12 @@ class MessageHandler:
         if msg.type == "button" and msg.button:
             return msg.button.text, None, MessageType.interactive, False
 
+        # Missing media metadata is also unreadable; do not send the literal
+        # word "image" or "audio" to the model as if it were a question.
+        if msg.type in {"image", "audio"}:
+            kind = MessageType.image if msg.type == "image" else MessageType.audio
+            return None, None, kind, True
+
         # Unsupported message type — use type name as fallback
         return msg.type, None, MessageType.text, False
 

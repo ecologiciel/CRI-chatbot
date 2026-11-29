@@ -167,7 +167,13 @@ async def receive_whatsapp_webhook(
     raw_body = bytes(body)
     signature = request.headers.get("X-Hub-Signature-256")
 
-    durable = get_settings().whatsapp_durable_inbox_enabled is True
+    settings = get_settings()
+    durable = settings.whatsapp_durable_inbox_enabled is True
+    # Legacy processing can acknowledge failures and cannot safely replay a batch.
+    # Never offer that path as a production delivery guarantee.
+    if settings.environment == "production" and not durable:
+        logger.error("whatsapp_legacy_intake_disabled_in_production")
+        return JSONResponse(status_code=503, content={"error": "Webhook intake unavailable"})
     try:
         if durable:
             from app.services.whatsapp.inbox_intake import persist_authenticated_webhook

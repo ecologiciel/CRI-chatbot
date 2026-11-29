@@ -205,6 +205,24 @@ class TestWebhookPost:
         processor.assert_awaited_once_with(b"{}", "signature")
 
     @pytest.mark.asyncio
+    async def test_production_rejects_legacy_intake_without_processing(self):
+        settings = MagicMock(
+            environment="production", whatsapp_tenant_webhook_enabled=False,
+            whatsapp_durable_inbox_enabled=False,
+            whatsapp_webhook_max_body_bytes=1_048_576,
+            webhook_proxy_shared_secret="",
+        )
+        processor = AsyncMock()
+        with (
+            patch("app.api.v1.webhook.get_settings", return_value=settings),
+            patch("app.api.v1.webhook.webhook_service.process_webhook", processor),
+        ):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.post("/api/v1/webhook/whatsapp", content=b"{}")
+        assert response.status_code == 503
+        processor.assert_not_awaited()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "failure, expected",
         [

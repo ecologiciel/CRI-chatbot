@@ -41,10 +41,11 @@ async def test_only_validated_current_documents_from_same_tenant_can_be_expected
 
     try:
         async with engine.begin() as conn:
+            await conn.execute(text("CREATE TYPE public.kbdocumentstatus AS ENUM ('indexed')"))
             for schema in schemas:
                 await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
                 await conn.execute(text(f'''CREATE TABLE "{schema}".kb_documents (
-                    id uuid PRIMARY KEY, status text NOT NULL, validated_at timestamptz,
+                    id uuid PRIMARY KEY, status public.kbdocumentstatus NOT NULL, validated_at timestamptz,
                     validated_by uuid, active_index_version integer, expires_at date
                 )'''))
                 await conn.execute(text(f'''CREATE TABLE "{schema}".rag_evaluation_cases (
@@ -77,4 +78,5 @@ async def test_only_validated_current_documents_from_same_tenant_can_be_expected
         async with engine.begin() as conn:
             for schema in schemas:
                 await conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+            await conn.execute(text("DROP TYPE IF EXISTS public.kbdocumentstatus"))
         await engine.dispose()

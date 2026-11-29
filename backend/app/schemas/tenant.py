@@ -25,6 +25,16 @@ _RESERVED_SLUGS = frozenset(
 )
 
 
+# Backend-owned safety marker. Clients cannot set or clear it.
+PROVISIONING_FAILURE_MARKER = "_provisioning_failed"
+
+
+def _validate_public_config(value: dict | None) -> dict:
+    if value is None or PROVISIONING_FAILURE_MARKER in value:
+        raise ValueError("Configuration publique invalide")
+    return value
+
+
 class WhatsAppConfig(BaseModel):
     """WhatsApp Business configuration for a tenant."""
 
@@ -68,6 +78,11 @@ class TenantCreate(BaseModel):
     max_contacts: int = Field(default=20_000, ge=100, le=1_000_000)
     max_messages_per_year: int = Field(default=100_000, ge=1000, le=10_000_000)
     max_admins: int = Field(default=10, ge=1, le=100)
+
+    @field_validator("public_config")
+    @classmethod
+    def validate_public_config(cls, value: dict) -> dict:
+        return _validate_public_config(value)
 
     @field_validator("slug")
     @classmethod
@@ -121,6 +136,11 @@ class TenantUpdate(BaseModel):
     max_contacts: int | None = Field(default=None, ge=100, le=1_000_000)
     max_messages_per_year: int | None = Field(default=None, ge=1000, le=10_000_000)
     max_admins: int | None = Field(default=None, ge=1, le=100)
+
+    @field_validator("public_config")
+    @classmethod
+    def validate_public_config(cls, value: dict | None) -> dict:
+        return _validate_public_config(value)
 
 
 class TenantResponse(BaseModel):

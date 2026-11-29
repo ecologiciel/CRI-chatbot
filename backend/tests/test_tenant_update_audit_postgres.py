@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
@@ -92,5 +93,28 @@ async def test_tenant_update_and_audit_commit_or_rollback_together():
                 assert [row.action for row in rows] == ["tenant_create", "tenant_activate"]
                 assert all(row.user_id == actor for row in rows)
                 assert await conn.scalar(text("SELECT status::text FROM public.tenants WHERE id=:id"), {"id": created.id}) == "active"
+            async with engine.begin() as conn:
+                await conn.execute(text("CREATE TABLE public.admins (id uuid PRIMARY KEY, tenant_id uuid, is_active boolean)"))
+                await conn.execute(text("ALTER TABLE public.tenants ADD CONSTRAINT reject_failed_marker CHECK (NOT public_config ? '_provisioning_failed')"))
+            with pytest.raises(IntegrityError):
+                await provisioner._deactivate_failed_provisioning(created.id, data.slug)
+            async with engine.begin() as conn:
+                assert await conn.scalar(text("SELECT status::text FROM public.tenants WHERE id=:id"), {"id": created.id}) == "active"
+                await conn.execute(text("ALTER TABLE public.tenants DROP CONSTRAINT reject_failed_marker"))
+            await provisioner._deactivate_failed_provisioning(created.id, data.slug)
+            with patch("app.api.v1.tenant.get_session_factory", return_value=factory):
+                await update_tenant(created.id, TenantUpdate(public_config={"web_enabled": True}), admin)
+                with pytest.raises(TenantLifecycleBusyError):
+                    await update_tenant(created.id, TenantUpdate(status="active"), admin)
+            async with engine.connect() as conn:
+                saved = (await conn.execute(text("SELECT status::text,public_config FROM public.tenants WHERE id=:id"), {"id": created.id})).one()
+                assert saved.status == "inactive"
+                assert saved.public_config == {"web_enabled": True, "_provisioning_failed": True}
+            with pytest.raises(ValidationError):
+                TenantUpdate(public_config={"_provisioning_failed": False})
+            with pytest.raises(ValidationError):
+                TenantUpdate(public_config=None)
+            with pytest.raises(ValidationError):
+                TenantCreate(name="Bad", slug="invalidmarker", region="Test", public_config={"_provisioning_failed": False})
     finally:
         await engine.dispose()

@@ -28,7 +28,7 @@ export function TenantsTable() {
           <TableCell className="font-medium">{tenant.name}</TableCell>
           <TableCell>{tenant.slug}</TableCell>
           <TableCell>{tenant.region}</TableCell>
-          <TableCell>{statusLabels[tenant.status] ?? tenant.status}</TableCell>
+          <TableCell>{statusLabels[tenant.status] ?? tenant.status}{Object.prototype.hasOwnProperty.call(tenant.public_config ?? {}, "_provisioning_failed") && <p className="text-sm text-destructive">Création incomplète : vérification technique requise</p>}</TableCell>
           <TableCell><div className="flex flex-wrap gap-2">
             <WhatsAppChannelDialog tenant={tenant} />
             <Button variant="outline" size="sm" disabled={tenant.status !== "active"} onClick={() => {
@@ -40,7 +40,7 @@ export function TenantsTable() {
             {tenant.status === "active" && tenant.public_config?.web_enabled === true && (
               <Button variant="outline" size="sm" asChild><a href={`/${tenant.slug}`} target="_blank" rel="noreferrer">Ouvrir le chatbot</a></Button>
             )}
-            <Button variant="ghost" size="sm" disabled={toggle.isPending || !["active", "inactive"].includes(tenant.status)} onClick={() => {
+            <Button variant="ghost" size="sm" disabled={toggle.isPending || !["active", "inactive"].includes(tenant.status) || (tenant.status === "inactive" && Object.prototype.hasOwnProperty.call(tenant.public_config ?? {}, "_provisioning_failed"))} onClick={() => {
               toggle.mutate({ id: tenant.id, active: tenant.status !== "active" }, {
                 onSuccess: () => toast.success("Statut mis à jour"),
                 onError: () => toast.error("Impossible de modifier le statut"),

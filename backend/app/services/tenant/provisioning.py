@@ -41,7 +41,7 @@ from app.models.notification_transition import NotificationTransition
 from app.models.tenant import Tenant
 from app.models.whatsapp_inbox import WhatsAppInboxEvent
 from app.models.whatsapp_status_inbox import WhatsAppStatusEvent
-from app.schemas.tenant import TenantCreate
+from app.schemas.tenant import PROVISIONING_FAILURE_MARKER, TenantCreate
 from app.services.crypto.kms import KMSService
 from app.services.crypto.versioned_envelope import VersionedEnvelopeService
 from app.services.whatsapp.config_envelope import seal_channel_config
@@ -672,6 +672,9 @@ class TenantProvisioningService:
             if tenant is None:
                 raise TenantProvisioningError("Tenant identity not found during deactivation")
             tenant.status = TenantStatus.inactive
+            # This backend-owned marker survives audit retention and prevents a
+            # partially compensated tenant from being activated by a generic edit.
+            tenant.public_config = {**(tenant.public_config or {}), PROVISIONING_FAILURE_MARKER: True}
             await session.execute(
                 update(Admin).where(Admin.tenant_id == tenant_id).values(is_active=False)
             )

@@ -34,6 +34,7 @@ from app.models.enums import AdminRole, TenantStatus
 from app.models.tenant import Tenant
 from app.schemas.auth import AdminTokenPayload
 from app.schemas.tenant import (
+    PROVISIONING_FAILURE_MARKER,
     TenantAdminResponse,
     TenantCreate,
     TenantList,
@@ -315,6 +316,14 @@ async def update_tenant(
         update_data = data.model_dump(exclude_unset=True)
         if tenant.status == TenantStatus.provisioning or update_data.get("status") == TenantStatus.provisioning:
             raise TenantLifecycleBusyError("Institution en cours de création ; modification indisponible.")
+        failed_provisioning = PROVISIONING_FAILURE_MARKER in (tenant.public_config or {})
+        if failed_provisioning and update_data.get("status") == TenantStatus.active:
+            raise TenantLifecycleBusyError("Création incomplète : une vérification technique est nécessaire avant activation.")
+        if failed_provisioning and "public_config" in update_data:
+            # Preserve the marker when replacing the public configuration.
+            update_data["public_config"] = {
+                **update_data["public_config"], PROVISIONING_FAILURE_MARKER: True,
+            }
 
         # Apply partial update
         for field, value in update_data.items():

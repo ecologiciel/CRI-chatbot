@@ -228,23 +228,29 @@ class GeminiService:
         usage = response.usage_metadata
         input_tokens = (usage.prompt_token_count or 0) if usage else 0
         output_tokens = (usage.candidates_token_count or 0) if usage else 0
-        content = response.text or ""
-        if not content.strip():
-            raise GeminiError("Gemini generation returned an empty response")
-        finish_reason = (
-            response.candidates[0].finish_reason.name
-            if response.candidates and response.candidates[0].finish_reason
-            else None
-        )
+        candidate = response.candidates[0] if response.candidates else None
+        finish_reason = getattr(candidate.finish_reason, "name", None) if candidate else None
 
-        # Prometheus metrics
-        GEMINI_REQUESTS.labels(tenant=tenant.slug, model=model, status="success").inc()
+        # Usage may be billable even if output was blocked or incomplete.
         GEMINI_TOKENS.labels(tenant=tenant.slug, model=model, direction="input").inc(input_tokens)
         GEMINI_TOKENS.labels(tenant=tenant.slug, model=model, direction="output").inc(output_tokens)
         GEMINI_LATENCY.labels(tenant=tenant.slug, model=model).observe(latency_ms / 1000)
-
-        # Cost tracking per tenant in Redis
         await self._track_cost(tenant, input_tokens, output_tokens)
+
+        # This is a non-streaming, text-only request. A missing or non-STOP
+        # reason can indicate truncation, safety filtering, or other failures;
+        # even non-empty text must not become an institutional answer.
+        if finish_reason != "STOP":
+            GEMINI_REQUESTS.labels(tenant=tenant.slug, model=model, status="incomplete").inc()
+            safe_reason = finish_reason if finish_reason in {"MAX_TOKENS", "SAFETY", "RECITATION", "SPII"} else "OTHER_OR_MISSING"
+            self._logger.warning("gemini_incomplete", tenant=tenant.slug, trace_id=trace_id,
+                                 model=model, finish_reason=safe_reason)
+            raise GeminiError("Gemini generation did not finish normally", details={"trace_id": trace_id})
+        content = response.text or ""
+        if not content.strip():
+            GEMINI_REQUESTS.labels(tenant=tenant.slug, model=model, status="empty").inc()
+            raise GeminiError("Gemini generation returned an empty response")
+        GEMINI_REQUESTS.labels(tenant=tenant.slug, model=model, status="success").inc()
 
         # Structured log — NO PII, NO prompt content, NO response text
         self._logger.info(

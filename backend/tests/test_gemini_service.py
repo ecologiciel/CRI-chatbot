@@ -276,3 +276,29 @@ async def test_provider_exception_does_not_leak_content(gemini_service):
     assert "secret-citizen-content" not in str(caught.value)
     assert caught.value.__suppress_context__
     assert "secret-citizen-content" not in repr(service._logger.error.call_args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["MAX_TOKENS", "SAFETY", "SPII", "OTHER", None])
+async def test_nonfinal_provider_output_is_rejected_even_when_text_exists(gemini_service, reason):
+    service, client = gemini_service
+    response = _make_mock_response(text="incomplete private text", finish_reason_name=reason)
+    if reason is None:
+        response.candidates[0].finish_reason = None
+    client.aio.models.generate_content = AsyncMock(return_value=response)
+    service._track_cost = AsyncMock()
+    with pytest.raises(GeminiError, match="did not finish normally") as caught:
+        await service.generate(GeminiRequest(contents="question"), TEST_TENANT)
+    assert "incomplete private text" not in str(caught.value)
+    service._track_cost.assert_awaited_once_with(TEST_TENANT, 10, 5)
+
+
+@pytest.mark.asyncio
+async def test_missing_candidate_is_not_accepted(gemini_service):
+    service, client = gemini_service
+    response = _make_mock_response(text="unverified")
+    response.candidates = []
+    client.aio.models.generate_content = AsyncMock(return_value=response)
+    service._track_cost = AsyncMock()
+    with pytest.raises(GeminiError, match="did not finish normally"):
+        await service.generate(GeminiRequest(contents="question"), TEST_TENANT)

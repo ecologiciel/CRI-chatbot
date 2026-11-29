@@ -17,6 +17,7 @@ from app.services.orchestrator.graph import (
     _reconstruct_tenant,
     _runtime_tenant,
     _serialize_tenant,
+    _wrap_simple_node,
     _wrap_tenant_node,
     build_conversation_graph,
     check_auto_escalation,
@@ -90,6 +91,37 @@ def test_tenant_cache_conversion_cannot_store_or_restore_credentials():
     data["whatsapp_config"] = {"access_token": "untrusted-secret"}
     assert TenantResolver._build_context_from_dict(data).whatsapp_config is None
     assert "synthetic-secret" not in repr(tenant)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tenant_node", [True, False])
+async def test_node_error_does_not_disclose_sensitive_exception(tenant_node):
+    secret = "synthetic-private-citizen-123456"
+
+    async def failed(*args):
+        raise ValueError(secret)
+
+    wrapper = _wrap_tenant_node(failed, "fixture") if tenant_node else _wrap_simple_node(failed, "fixture")
+    with patch("app.services.orchestrator.graph.logger") as log:
+        result = await wrapper(_make_state())
+    assert result["error"] == "fixture: execution failed"
+    assert secret not in repr(result)
+    assert secret not in repr(log.error.call_args)
+    assert log.error.call_args.kwargs["error_type"] == "ValueError"
+
+
+@pytest.mark.asyncio
+async def test_graph_error_does_not_disclose_sensitive_exception():
+    secret = "synthetic-private-citizen-123456"
+    graph = AsyncMock()
+    graph.ainvoke.side_effect = ValueError(secret)
+    with patch("app.services.orchestrator.graph.get_conversation_graph", return_value=graph), \
+         patch("app.services.orchestrator.graph.logger") as log:
+        result = await run_conversation(TEST_TENANT, "+212600000000", "fixture")
+    assert result["error"] == "conversation graph execution failed"
+    assert secret not in repr(result)
+    assert secret not in repr(log.error.call_args)
+    assert log.error.call_args.kwargs["error_type"] == "ValueError"
 
 
 def _make_state(**overrides) -> ConversationState:
@@ -527,7 +559,7 @@ class TestConversationGraph:
 
         # Node wrapper catches the error and returns a fallback response
         assert result["error"] is not None
-        assert "Qdrant connection failed" in result["error"]
+        assert result["error"] == "faq_agent: execution failed"
         expected_fallback = PromptTemplates.get_message("no_answer", "fr")
         assert result["response"] == expected_fallback
 

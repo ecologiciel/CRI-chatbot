@@ -113,12 +113,12 @@ def _wrap_tenant_node(
             logger.error(
                 "node_error",
                 node=node_name,
-                error=str(exc),
+                error_type=type(exc).__name__,
                 tenant=state.get("tenant_slug"),
             )
             language = state.get("language", "fr")
             return {  # type: ignore[return-value]
-                "error": f"{node_name}: {exc}",
+                "error": f"{node_name}: execution failed",
                 "response": PromptTemplates.get_message("no_answer", language),
             }
 
@@ -141,12 +141,12 @@ def _wrap_simple_node(
             logger.error(
                 "node_error",
                 node=node_name,
-                error=str(exc),
+                error_type=type(exc).__name__,
                 tenant=state.get("tenant_slug"),
             )
             language = state.get("language", "fr")
             return {  # type: ignore[return-value]
-                "error": f"{node_name}: {exc}",
+                "error": f"{node_name}: execution failed",
                 "response": PromptTemplates.get_message("no_answer", language),
             }
 
@@ -456,7 +456,7 @@ async def run_conversation(
     except Exception as exc:
         logger.error(
             "conversation_graph_error",
-            error=str(exc),
+            error_type=type(exc).__name__,
             tenant=tenant.slug,
             phone=phone[:6] + "***",
         )
@@ -468,7 +468,7 @@ async def run_conversation(
             "sources": [],
             "confidence": 0.0,
             "incentive_state": incentive_state or {},
-            "error": str(exc),
+            "error": "conversation graph execution failed",
         }
     finally:
         _runtime_tenant.reset(token)

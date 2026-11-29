@@ -140,6 +140,11 @@ export function EscalationDetail({ escalationId }: EscalationDetailProps) {
       <AiSummaryBanner summary={escalation.context_summary} />
 
       {/* Conversation bubbles */}
+      {conversation.isRefetching && !conversation.isFetchingNextPage && (
+        <p role="status" className="px-4 py-2 text-xs text-muted-foreground">
+          Actualisation de la conversation…
+        </p>
+      )}
       {conversation.isError && !conversation.isFetchNextPageError && (
         <div role="alert" className="px-4 py-2 text-sm text-destructive">
           {conversation.data

@@ -46,6 +46,7 @@ export function useEscalations(params?: EscalationsParams) {
       }),
     // Redis/WebSocket notifications are best-effort; refresh even if one is lost.
     refetchInterval: 30_000,
+    refetchOnWindowFocus: "always",
   });
 }
 
@@ -57,6 +58,7 @@ export function useEscalation(escalationId: string | null) {
     enabled: !!escalationId,
     // Keep the case status current after a missed event.
     refetchInterval: 15_000,
+    refetchOnWindowFocus: "always",
   });
 }
 
@@ -66,6 +68,7 @@ export function useEscalationStats() {
     queryKey: ["escalation-stats"] as const,
     queryFn: () => api.get<EscalationStatsData>("/escalations/stats"),
     refetchInterval: 30_000,
+    refetchOnWindowFocus: "always",
   });
 }
 
@@ -82,6 +85,7 @@ export function useEscalationConversation(escalationId: string | null) {
     enabled: !!escalationId,
     // Redis/WebSocket delivery is not durable; poll while the conversation is open.
     refetchInterval: 15_000,
+    refetchOnWindowFocus: "always",
   });
 }
 

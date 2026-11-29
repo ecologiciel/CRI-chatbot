@@ -22,6 +22,7 @@ from app.core.config import get_settings
 from app.core.exceptions import WhatsAppMediaError
 from app.core.minio import get_minio
 from app.core.tenant import TenantContext
+from app.services.antivirus import scan_document
 
 logger = structlog.get_logger()
 
@@ -177,6 +178,10 @@ class WhatsAppMediaHandler:
                     analysis=f"Fichier trop volumineux: {len(media_bytes)} octets (max {max_size})",
                     success=False,
                 )
+
+            # Reject malware and scanner failures before persisting the file
+            # or forwarding its bytes to an external analysis provider.
+            await scan_document(media_bytes)
 
             # 4. Store in MinIO
             minio_path = await self._upload_to_minio(

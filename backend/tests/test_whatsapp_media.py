@@ -625,3 +625,41 @@ async def test_missing_media_metadata_is_unavailable(kind):
     msg = IncomingMessage.model_validate({"id": "wamid.fixture", "from": "123", "timestamp": "1", "type": kind})
     text, path, _, unavailable = await handler._extract_content(_make_tenant_context(), msg)
     assert text is None and path is None and unavailable is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_name", ["MalwareDetectedError", "AntivirusUnavailableError"])
+async def test_media_scanner_failure_prevents_storage_and_provider_analysis(error_name):
+    from app.services import antivirus
+    handler = WhatsAppMediaHandler()
+    handler._download_media = AsyncMock(return_value=FAKE_IMAGE_BYTES)
+    handler._upload_to_minio = AsyncMock()
+    handler._analyze_with_gemini = AsyncMock()
+    error = getattr(antivirus, error_name)("private-scanner-details")
+    with patch("app.services.whatsapp.media.scan_document", new=AsyncMock(side_effect=error)) as scan:
+        result = await handler.process_media(_make_tenant_context(), "fixture", "image/jpeg")
+    scan.assert_awaited_once_with(FAKE_IMAGE_BYTES)
+    handler._upload_to_minio.assert_not_awaited()
+    handler._analyze_with_gemini.assert_not_awaited()
+    assert not result.success and not result.minio_path
+    assert "private-scanner-details" not in result.analysis
+
+
+@pytest.mark.asyncio
+async def test_media_scanned_before_storage_and_analysis():
+    handler = WhatsAppMediaHandler()
+    calls = []
+    async def scan(data):
+        calls.append("scan")
+    async def store(*args):
+        calls.append("store")
+        return "bucket/file"
+    async def analyze(*args):
+        calls.append("analyze")
+        return "fixture transcription"
+    handler._download_media = AsyncMock(return_value=FAKE_IMAGE_BYTES)
+    handler._upload_to_minio = store
+    handler._analyze_with_gemini = analyze
+    with patch("app.services.whatsapp.media.scan_document", side_effect=scan):
+        result = await handler.process_media(_make_tenant_context(), "fixture", "image/jpeg")
+    assert result.success and calls == ["scan", "store", "analyze"]

@@ -525,10 +525,19 @@ async def send_manual_notification(
     admin: AdminTokenPayload = Depends(require_role(*_WRITE_ROLES)),
 ) -> ManualNotificationResponse:
     """Manually send a notification to a contact."""
-    if get_settings().notification_outbox_enabled:
+    settings = get_settings()
+    if settings.notification_outbox_enabled:
         raise HTTPException(
             status_code=410,
             detail="Utilisez les demandes de notification durables",
+        )
+    if settings.is_production:
+        # A provider timeout can mean the message was accepted. The legacy
+        # direct send has no durable idempotency or review record, so allowing
+        # a retry risks duplicate or untraceable citizen communications.
+        raise HTTPException(
+            status_code=503,
+            detail="Envoi indisponible : activez les notifications durables",
         )
     log = logger.bind(
         tenant=tenant.slug,

@@ -51,8 +51,12 @@ async def test_real_queries_keep_recent_and_nonweb_sessions():
         dbapi_connection.create_function("jsonb_typeof", 1, jsonb_typeof)
 
     old, recent = CUTOFF - timedelta(days=2), CUTOFF + timedelta(days=2)
-    ids = [uuid.uuid4().hex for _ in range(14)]
+    ids = [uuid.uuid4().hex for _ in range(18)]
     async with engine.begin() as connection:
+        await connection.execute(text("ATTACH DATABASE ':memory:' AS public"))
+        await connection.execute(text("CREATE TABLE escalations (id TEXT PRIMARY KEY, conversation_id TEXT, status TEXT)"))
+        await connection.execute(text("CREATE TABLE public.agent_reply_outbox_events "
+                                      "(id TEXT PRIMARY KEY, tenant_id TEXT, conversation_id TEXT, state TEXT)"))
         await connection.execute(
             text(
                 "CREATE TABLE contacts (id TEXT PRIMARY KEY, source TEXT, created_at DATETIME, metadata JSON)"
@@ -95,8 +99,24 @@ async def test_real_queries_keep_recent_and_nonweb_sessions():
             text("INSERT INTO messages VALUES (:id, :conversation, :created)"),
             {"id": uuid.uuid4().hex, "conversation": ids[8], "created": recent},
         )
+        for contact, conversation in ((ids[14], ids[15]), (ids[16], ids[17])):
+            await connection.execute(
+                text("INSERT INTO contacts VALUES (:id, 'web', :created, :metadata)"),
+                {"id": contact, "created": old, "metadata": '{"pseudonymous": true}'},
+            )
+            await connection.execute(
+                text("INSERT INTO conversations VALUES (:id, :contact, :started, :ended)"),
+                {"id": conversation, "contact": contact, "started": old, "ended": old},
+            )
+        await connection.execute(text("INSERT INTO escalations VALUES (:id, :conversation, 'pending')"),
+                                 {"id": uuid.uuid4().hex, "conversation": ids[15]})
+        await connection.execute(
+            text("INSERT INTO public.agent_reply_outbox_events VALUES (:id, :tenant, :conversation, 'uncertain')"),
+            {"id": uuid.uuid4().hex, "tenant": TEST_TENANT_ID.hex, "conversation": ids[17]},
+        )
     factory = async_sessionmaker(engine, expire_on_commit=False)
     tenant = MagicMock()
+    tenant.id = TEST_TENANT_ID
     tenant.db_session = factory
     try:
         with (
@@ -114,8 +134,8 @@ async def test_real_queries_keep_recent_and_nonweb_sessions():
             )
             contacts = set((await connection.execute(text("SELECT id FROM contacts"))).scalars())
         assert result["conversations_deleted"] == 2
-        assert remaining == {ids[8], ids[9], ids[11], ids[12], ids[13]}
-        assert contacts == {ids[1], ids[2], ids[4], ids[5], ids[6]}
+        assert remaining == {ids[8], ids[9], ids[11], ids[12], ids[13], ids[15], ids[17]}
+        assert contacts == {ids[1], ids[2], ids[4], ids[5], ids[6], ids[14], ids[16]}
     finally:
         await engine.dispose()
 
@@ -151,6 +171,7 @@ def _make_execute_result(rowcount: int) -> MagicMock:
     """Create a mock CursorResult with a given rowcount."""
     result = MagicMock()
     result.rowcount = rowcount
+    result.scalars.return_value.all.return_value = [uuid.uuid4() for _ in range(rowcount)]
     return result
 
 
@@ -194,6 +215,7 @@ class TestPurgeTenantConversations:
         # First batch: 5 deleted, second batch: 0 (done)
         session.execute = AsyncMock(
             side_effect=[
+                _make_execute_result(5),
                 _make_execute_result(5),
                 _make_execute_result(0),
                 _make_execute_result(0),
@@ -278,6 +300,7 @@ class TestPurgeTenantConversations:
         session.execute = AsyncMock(
             side_effect=[
                 _make_execute_result(1),
+                _make_execute_result(1),
                 _make_execute_result(0),
                 _make_execute_result(0),
             ],
@@ -300,8 +323,8 @@ class TestPurgeTenantConversations:
             )
 
         assert stats["conversations_deleted"] == 1
-        # Two conversation batches plus orphaned web-contact cleanup.
-        assert session.execute.call_count == 3
+        # Selection, deletion, empty selection, orphaned-contact cleanup.
+        assert session.execute.call_count == 4
 
     @pytest.mark.asyncio
     async def test_purge_cascade_deletes_messages(self):
@@ -314,6 +337,7 @@ class TestPurgeTenantConversations:
         session.commit = AsyncMock()
         session.execute = AsyncMock(
             side_effect=[
+                _make_execute_result(3),
                 _make_execute_result(3),
                 _make_execute_result(0),
                 _make_execute_result(0),
@@ -335,7 +359,7 @@ class TestPurgeTenantConversations:
 
         assert stats["conversations_deleted"] == 3
         # Conversation batches and orphaned web-contact cleanup; no message delete.
-        assert session.execute.call_count == 3
+        assert session.execute.call_count == 4
 
     @pytest.mark.asyncio
     async def test_purge_audits_action(self):
@@ -344,6 +368,7 @@ class TestPurgeTenantConversations:
         session.commit = AsyncMock()
         session.execute = AsyncMock(
             side_effect=[
+                _make_execute_result(10),
                 _make_execute_result(10),
                 _make_execute_result(0),
                 _make_execute_result(0),
@@ -382,6 +407,8 @@ class TestPurgeTenantConversations:
         session.execute = AsyncMock(
             side_effect=[
                 _make_execute_result(BATCH_SIZE),
+                _make_execute_result(BATCH_SIZE),
+                _make_execute_result(500),
                 _make_execute_result(500),
                 _make_execute_result(0),
                 _make_execute_result(0),

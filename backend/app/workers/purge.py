@@ -106,9 +106,11 @@ async def _purge_tenant_conversations(
         Dict with ``conversations_deleted`` count.
     """
     from app.core.tenant import TenantResolver
+    from app.models.agent_reply_outbox import AgentReplyOutboxEvent
     from app.models.contact import Contact
     from app.models.conversation import Conversation, Message
-    from app.models.enums import ContactSource
+    from app.models.enums import ContactSource, EscalationStatus
+    from app.models.escalation import Escalation
 
     log = logger.bind(task="purge_conversations", tenant=slug)
 
@@ -156,14 +158,43 @@ async def _purge_tenant_conversations(
             )
             if not purge_active:
                 unclosed_expired = and_(unclosed_expired, web_contact)
-            subq = subq.where(or_(Conversation.ended_at < cutoff, unclosed_expired))
-            stmt = delete(Conversation).where(Conversation.id.in_(subq))
+            open_escalation = (
+                select(Escalation.id)
+                .where(
+                    Escalation.conversation_id == Conversation.id,
+                    Escalation.status.in_(
+                        [EscalationStatus.pending, EscalationStatus.assigned, EscalationStatus.in_progress]
+                    ),
+                )
+                .exists()
+            )
+            unresolved_reply = (
+                select(AgentReplyOutboxEvent.id)
+                .where(
+                    AgentReplyOutboxEvent.tenant_id == tenant.id,
+                    AgentReplyOutboxEvent.conversation_id == Conversation.id,
+                    AgentReplyOutboxEvent.state.in_(["pending", "processing", "uncertain", "follow_up"]),
+                )
+                .exists()
+            )
+            subq = subq.where(
+                or_(Conversation.ended_at < cutoff, unclosed_expired),
+                ~open_escalation,
+                ~unresolved_reply,
+            )
+            # Serialize against escalation creation and reply registration,
+            # which lock the conversation before committing new work. Recheck
+            # the guards in a fresh statement after obtaining these locks.
+            candidates = (await session.execute(
+                subq.with_for_update(of=Conversation, skip_locked=True)
+            )).scalars().all()
+            if not candidates:
+                break
+            stmt = delete(Conversation).where(
+                Conversation.id.in_(candidates), ~open_escalation, ~unresolved_reply
+            )
             result = await session.execute(stmt)
             batch_deleted = result.rowcount
-
-            if batch_deleted == 0:
-                break
-
             total_deleted += batch_deleted
             await session.commit()
             log.info(

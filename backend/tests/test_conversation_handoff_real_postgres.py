@@ -69,6 +69,30 @@ async def test_concurrent_creation_and_resuming_open_handoff():
                 await history_service.get_conversation_messages(
                     conversation_id, tenant, before_id=recent[0].id
                 )
+            # Equal timestamps need a stable UUID tie-breaker; a newly
+            # arriving message must not duplicate or hide an older page.
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text("INSERT INTO tenant_fixturehandoff.messages "
+                         "(id, conversation_id, direction, type, content, timestamp) "
+                         "VALUES (:id, :conversation, 'inbound', 'text', :content, now())"),
+                    [{"id": uuid.UUID(int=i), "conversation": newer, "content": str(i)}
+                     for i in range(1, 56)],
+                )
+            newest_page = await history_service.get_conversation_messages(newer, tenant, limit=10)
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text("INSERT INTO tenant_fixturehandoff.messages "
+                         "(id, conversation_id, direction, type, content, timestamp) "
+                         "VALUES (:id, :conversation, 'inbound', 'text', 'new', now() + interval '1 second')"),
+                    {"id": uuid.uuid4(), "conversation": newer},
+                )
+            next_page = await history_service.get_conversation_messages(
+                newer, tenant, limit=10, before_id=newest_page[0].id
+            )
+            assert [message.content for message in newest_page] == [str(i) for i in range(46, 56)]
+            assert [message.content for message in next_page] == [str(i) for i in range(36, 46)]
+            assert not {message.id for message in newest_page} & {message.id for message in next_page}
             entered, release = asyncio.Event(), asyncio.Event()
 
             async def send_with_lock():

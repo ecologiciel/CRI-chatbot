@@ -140,9 +140,11 @@ export function EscalationDetail({ escalationId }: EscalationDetailProps) {
       <AiSummaryBanner summary={escalation.context_summary} />
 
       {/* Conversation bubbles */}
-      {conversation.isError && !conversation.data && (
+      {conversation.isError && !conversation.isFetchNextPageError && (
         <div role="alert" className="px-4 py-2 text-sm text-destructive">
-          Impossible de charger la conversation. Réessayez.
+          {conversation.data
+            ? "La conversation affichée peut être incomplète ou ne plus être à jour."
+            : "Impossible de charger la conversation."}
           <button type="button" className="ml-2 underline" onClick={() => { void conversation.refetch(); }}>Réessayer</button>
         </div>
       )}

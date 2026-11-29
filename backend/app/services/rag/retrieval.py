@@ -121,6 +121,7 @@ class RetrievalService:
                 select(
                     KBChunk.qdrant_point_id,
                     KBChunk.content,
+                    KBChunk.chunk_index,
                     KBChunk.document_id,
                     KBChunk.metadata_.label("chunk_metadata"),
                     KBDocument.title,
@@ -150,6 +151,7 @@ class RetrievalService:
             str(row.qdrant_point_id): {
                 **(row.chunk_metadata or {}),
                 "content": row.content,
+                "chunk_index": row.chunk_index,
                 "document_id": str(row.document_id),
                 "title": row.title,
                 "source_authority": row.source_authority,
@@ -355,7 +357,9 @@ class RetrievalService:
                 source = authoritative.get(str(point.id))
                 if source is None:
                     continue
-                payload = {**(point.payload or {}), **source}
+                # Vector metadata may be stale or corrupted. Never use it as
+                # a fallback for citation location, enrichment or context.
+                payload = source
                 chunks.append(
                     RetrievedChunk(
                         chunk_id=str(point.id),

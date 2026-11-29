@@ -287,3 +287,22 @@ async def test_table_header_comes_only_from_authoritative_database(tenant_contex
     service._load_published_chunks.return_value["p1"].pop("table_header")
     result = await service.retrieve(tenant_context, "query")
     assert result.chunks[0].metadata["table_header"] is None
+
+
+@pytest.mark.asyncio
+async def test_citation_metadata_never_falls_back_to_vector_payload(tenant_context):
+    point = _make_qdrant_point("p1", 0.9, "forged content", doc_id="forged-doc")
+    point.payload.update(section_path=["forged section"], page_numbers=[42],
+                         start_char=999, summary="forged summary", title="forged title")
+    service, _, _ = _make_service(qdrant_results=[point])
+    service._load_published_chunks.return_value = {
+        "p1": {"content": "published text", "document_id": "published-doc", "title": "Published"}
+    }
+    result = await service.retrieve(tenant_context, "query")
+    chunk = result.chunks[0]
+    assert chunk.document_id == "published-doc" and chunk.content == "published text"
+    assert chunk.metadata["title"] == "Published"
+    assert chunk.metadata["section_path"] == []
+    assert chunk.metadata["page_numbers"] == []
+    assert chunk.metadata["start_char"] is None
+    assert chunk.metadata["summary"] == ""

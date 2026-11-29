@@ -92,6 +92,7 @@ def _mock_session_factory(existing_tenant=None):
 
     # For the slug check query: scalar_one_or_none
     mock_result = MagicMock()
+    mock_result.rowcount = 1
     if existing_tenant:
         mock_result.scalar_one_or_none.return_value = existing_tenant
     else:
@@ -137,7 +138,7 @@ class TestProvisionTenantSuccess:
         factory, session = _mock_session_factory()
         with patch("app.services.tenant.provisioning.get_session_factory", return_value=factory):
             await TenantProvisioningService()._create_tenant_record(data)
-        tenant = session.add.call_args.args[0]
+        tenant = next(call.args[0] for call in session.add.call_args_list if isinstance(call.args[0], Tenant))
         assert tenant.whatsapp_config["phone_number_id"] == "123456789"
         assert isinstance(tenant.whatsapp_config, dict)
 

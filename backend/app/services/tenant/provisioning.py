@@ -202,7 +202,7 @@ class TenantProvisioningService:
     def __init__(self) -> None:
         self.logger = logger.bind(service="tenant_provisioning")
 
-    async def provision_tenant(self, data: TenantCreate) -> Tenant:
+    async def provision_tenant(self, data: TenantCreate, *, actor_id: uuid.UUID | None = None) -> Tenant:
         """Full provisioning pipeline with automatic rollback.
 
         Steps: DB record → PG schema → Qdrant collection →
@@ -232,7 +232,7 @@ class TenantProvisioningService:
 
         try:
             # Step 1: Create tenant record (status=provisioning)
-            tenant = await self._create_tenant_record(data)
+            tenant = await self._create_tenant_record(data, actor_id=actor_id)
             log.info("step_completed", step="db_record", tenant_id=str(tenant.id))
 
             # Step 2: Clone PostgreSQL schema from tenant_template
@@ -275,7 +275,7 @@ class TenantProvisioningService:
                 log.info("step_completed", step="kms_key")
 
             # Step 7: Activate tenant
-            await self._activate_tenant(tenant.id)
+            await self._activate_tenant(tenant.id, slug=tenant.slug, actor_id=actor_id)
             log.info("tenant_provisioned", tenant_id=str(tenant.id))
 
             # Refresh tenant object with active status
@@ -469,7 +469,7 @@ class TenantProvisioningService:
 
     # ── Private step methods ──
 
-    async def _create_tenant_record(self, data: TenantCreate) -> Tenant:
+    async def _create_tenant_record(self, data: TenantCreate, *, actor_id: uuid.UUID | None = None) -> Tenant:
         """Insert tenant row in public.tenants with status=provisioning."""
         factory = get_session_factory()
         settings = get_settings()
@@ -486,6 +486,7 @@ class TenantProvisioningService:
                 raise DuplicateTenantError(data.slug)
 
             tenant = Tenant(
+                id=uuid.uuid4(),
                 name=data.name,
                 slug=data.slug,
                 region=data.region,
@@ -525,6 +526,13 @@ class TenantProvisioningService:
                     tenant.whatsapp_config = await seal_channel_config(
                         tenant.id, config, cipher, session=session,
                     )
+                # Record the initiating actor without storing configuration values.
+                session.add(AuditLog(
+                    tenant_slug=data.slug, user_id=actor_id,
+                    user_type="admin" if actor_id is not None else "system",
+                    action="tenant_create", resource_type="tenant", resource_id=str(tenant.id),
+                    details={"phase": "provisioning"},
+                ))
                 await session.commit()
             except IntegrityError as exc:
                 await session.rollback()
@@ -532,7 +540,9 @@ class TenantProvisioningService:
                     raise DuplicateResourceError(
                         "Cet identifiant WhatsApp est déjà attribué à une institution."
                     ) from exc
-                raise DuplicateTenantError(data.slug) from exc
+                if any(name in str(exc.orig) for name in ("ix_tenants_slug", "tenants_slug_key")):
+                    raise DuplicateTenantError(data.slug) from exc
+                raise
 
             await session.refresh(tenant)
             return tenant
@@ -624,13 +634,26 @@ class TenantProvisioningService:
         if not bucket_exists:
             await minio.make_bucket(bucket_name)
 
-    async def _activate_tenant(self, tenant_id: uuid.UUID) -> None:
-        """Update tenant status from provisioning to active."""
+    async def _activate_tenant(
+        self, tenant_id: uuid.UUID, *, slug: str, actor_id: uuid.UUID | None = None,
+    ) -> None:
+        """Activate only an unchanged provisioning record, with atomic audit."""
         factory = get_session_factory()
         async with factory() as session:
-            await session.execute(
-                update(Tenant).where(Tenant.id == tenant_id).values(status=TenantStatus.active)
+            result = await session.execute(
+                update(Tenant).where(
+                    Tenant.id == tenant_id, Tenant.slug == slug,
+                    Tenant.status == TenantStatus.provisioning,
+                ).values(status=TenantStatus.active)
             )
+            if result.rowcount != 1:
+                raise TenantProvisioningError("Activation impossible : institution modifiée")
+            session.add(AuditLog(
+                tenant_slug=slug, user_id=actor_id,
+                user_type="admin" if actor_id is not None else "system",
+                action="tenant_activate", resource_type="tenant", resource_id=str(tenant_id),
+                details={"phase": "active"},
+            ))
             await session.commit()
 
     # ── Rollback helpers ──

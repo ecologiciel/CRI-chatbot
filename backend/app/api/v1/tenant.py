@@ -79,7 +79,7 @@ async def create_tenant(
         TenantProvisioningError (500): Pipeline failure.
     """
     service = TenantProvisioningService()
-    tenant = await service.provision_tenant(data)
+    tenant = await service.provision_tenant(data, actor_id=uuid.UUID(admin.sub))
 
     logger.info(
         "tenant_created_via_api",

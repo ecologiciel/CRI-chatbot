@@ -11,9 +11,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.v1.tenant import update_tenant
+from app.core.exceptions import TenantProvisioningError
 from app.models.audit import AuditLog
 from app.models.tenant import Tenant
-from app.schemas.tenant import TenantUpdate
+from app.schemas.tenant import TenantCreate, TenantUpdate
+from app.services.tenant.provisioning import TenantProvisioningService
 
 URL = os.getenv("TEST_TENANT_AUDIT_DB_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="requires disposable PostgreSQL")
@@ -48,5 +50,37 @@ async def test_tenant_update_and_audit_commit_or_rollback_together():
             assert audit.tenant_slug == "fixturetenant" and audit.user_id == actor
             assert audit.action == "tenant_update"
             assert audit.details == {"fields": ["name", "public_config"]}
+        # Creation and activation both require their corresponding audit row.
+        provisioner = TenantProvisioningService()
+        data = TenantCreate(name="Created", slug="fixturecreated", region="Test")
+        settings = SimpleNamespace(whatsapp_config_require_encryption=False, kms_master_key="")
+        with (patch("app.services.tenant.provisioning.get_session_factory", return_value=factory),
+              patch("app.services.tenant.provisioning.get_settings", return_value=settings)):
+            async with engine.begin() as conn:
+                await conn.execute(text("ALTER TABLE public.audit_logs ADD CONSTRAINT reject_create CHECK (action <> 'tenant_create')"))
+            with pytest.raises(IntegrityError):
+                await provisioner._create_tenant_record(data, actor_id=actor)
+            async with engine.begin() as conn:
+                assert await conn.scalar(text("SELECT count(*) FROM public.tenants WHERE slug='fixturecreated'")) == 0
+                await conn.execute(text("ALTER TABLE public.audit_logs DROP CONSTRAINT reject_create"))
+            created = await provisioner._create_tenant_record(data, actor_id=actor)
+            async with engine.begin() as conn:
+                await conn.execute(text("UPDATE public.tenants SET status='inactive' WHERE id=:id"), {"id": created.id})
+            with pytest.raises(TenantProvisioningError):
+                await provisioner._activate_tenant(created.id, slug=data.slug, actor_id=actor)
+            async with engine.begin() as conn:
+                await conn.execute(text("UPDATE public.tenants SET status='provisioning' WHERE id=:id"), {"id": created.id})
+                await conn.execute(text("ALTER TABLE public.audit_logs ADD CONSTRAINT reject_activate CHECK (action <> 'tenant_activate')"))
+            with pytest.raises(IntegrityError):
+                await provisioner._activate_tenant(created.id, slug=data.slug, actor_id=actor)
+            async with engine.begin() as conn:
+                assert await conn.scalar(text("SELECT status::text FROM public.tenants WHERE id=:id"), {"id": created.id}) == "provisioning"
+                await conn.execute(text("ALTER TABLE public.audit_logs DROP CONSTRAINT reject_activate"))
+            await provisioner._activate_tenant(created.id, slug=data.slug, actor_id=actor)
+            async with engine.connect() as conn:
+                rows = (await conn.execute(text("SELECT action,user_id,details FROM public.audit_logs WHERE tenant_slug='fixturecreated' ORDER BY created_at"))).all()
+                assert [row.action for row in rows] == ["tenant_create", "tenant_activate"]
+                assert all(row.user_id == actor for row in rows)
+                assert await conn.scalar(text("SELECT status::text FROM public.tenants WHERE id=:id"), {"id": created.id}) == "active"
     finally:
         await engine.dispose()

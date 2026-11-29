@@ -93,6 +93,8 @@ class RetrievalService:
                 .join(KBDocument, KBDocument.id == KBChunk.document_id)
                 .where(
                     KBChunk.index_version == KBDocument.active_index_version,
+                    KBDocument.validated_at.is_not(None),
+                    KBDocument.validated_by.is_not(None),
                     KBChunk.qdrant_point_id.is_not(None),
                     KBDocument.status.not_in(
                         [
@@ -136,6 +138,8 @@ class RetrievalService:
                 .where(
                     KBChunk.qdrant_point_id.in_(point_ids),
                     KBChunk.index_version == KBDocument.active_index_version,
+                    KBDocument.validated_at.is_not(None),
+                    KBDocument.validated_by.is_not(None),
                     KBDocument.status.not_in(
                         [
                             KBDocumentStatus.pending_validation,
@@ -184,6 +188,8 @@ class RetrievalService:
             .join(KBDocument, KBDocument.id == KBChunk.document_id)
             .where(
                 KBChunk.index_version == KBDocument.active_index_version,
+                KBDocument.validated_at.is_not(None),
+                KBDocument.validated_by.is_not(None),
                 KBChunk.qdrant_point_id.is_not(None),
                 KBDocument.status.not_in(
                     [

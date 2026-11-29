@@ -32,6 +32,7 @@ def _make_state(**overrides) -> ConversationState:
     """Create a minimal ConversationState for testing."""
     state: ConversationState = {
         "tenant_slug": "rabat",
+        "channel": "whatsapp",
         "phone": "+212600000000",
         "language": "fr",
         "intent": "interne",
@@ -604,3 +605,23 @@ async def test_internal_errors_and_unexpected_classifier_output_are_not_logged()
     result = await agent.handle(_make_state(), TEST_TENANT)
     assert "PRIVATE-DATA-123" not in str(result)
     assert "PRIVATE-DATA-123" not in str(agent._logger.error.call_args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["web", "email", "", None])
+async def test_other_channels_never_grant_internal_access(channel):
+    service = AsyncMock(spec=InternalAgentService)
+    service._audit = AsyncMock()
+    service._audit.log_action.return_value = True
+    service.verify_whitelist.return_value = True
+    agent = InternalAgent(service)
+    result = await agent.handle(_make_state(channel=channel), TEST_TENANT)
+    assert result["is_internal_user"] is False
+    assert result["response"] == REFUSAL_MESSAGES["fr"]
+    service.verify_whitelist.assert_not_awaited()
+    service.classify_sub_intent.assert_not_awaited()
+    service.search_faq.assert_not_awaited()
+    service.get_dashboard_stats.assert_not_awaited()
+    service.generate_report.assert_not_awaited()
+    assert service._audit.log_action.call_args[0][0].details["is_whitelisted"] is False
+

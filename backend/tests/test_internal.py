@@ -187,6 +187,7 @@ class TestInternalAgentNode:
 
         agent = InternalAgent(internal_svc)
         state = {
+            "channel": "whatsapp",
             "phone": TEST_PHONE,
             "language": "fr",
             "query": "Comment creer une entreprise ?",
@@ -215,6 +216,7 @@ class TestInternalAgentNode:
 
         agent = InternalAgent(internal_svc)
         state = {
+            "channel": "whatsapp",
             "phone": TEST_PHONE,
             "language": "fr",
             "query": "test",

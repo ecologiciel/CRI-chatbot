@@ -127,7 +127,38 @@ async def test_challenge_cancel_does_not_cancel_replacement(environment):
     second = await service.issue_challenge(PHONE, tenant)
     assert first.code not in repr(first) and first.handle not in repr(first)
     assert not await service.cancel_challenge(PHONE, tenant, first)
+    assert await service.activate_challenge(PHONE, tenant, second)
     assert await service.verify_and_create_session(PHONE, second.code, tenant)
+
+
+@pytest.mark.asyncio
+async def test_code_cannot_be_verified_before_provider_accepts(environment):
+    service, _, tenant = environment
+    entered, resume = asyncio.Event(), asyncio.Event()
+    sent = []
+
+    async def send(actual_tenant, phone, code):
+        sent.append(code)
+        entered.set()
+        await resume.wait()
+        return "provider-receipt"
+
+    delivery = asyncio.create_task(issue_and_deliver(service, tenant, PHONE, send))
+    await entered.wait()
+    assert await service.verify_and_create_session(PHONE, sent[0], tenant) is None
+    resume.set()
+    assert await delivery == "provider-receipt"
+    assert await service.verify_and_create_session(PHONE, sent[0], tenant)
+
+
+@pytest.mark.asyncio
+async def test_superseded_challenge_cannot_be_activated(environment):
+    service, _, tenant = environment
+    first = await service.issue_challenge(PHONE, tenant)
+    second = await service.issue_challenge(PHONE, tenant)
+    assert not await service.activate_challenge(PHONE, tenant, first)
+    assert await service.activate_challenge(PHONE, tenant, second)
+    assert not await service.activate_challenge(PHONE, tenant, second)
 
 
 @pytest.mark.asyncio

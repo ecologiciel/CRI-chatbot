@@ -37,6 +37,8 @@ async def issue_and_deliver(
         receipt = await send(tenant, phone, challenge.code)
         if not isinstance(receipt, str) or not receipt.strip():
             raise TrackingDeliveryError("Challenge delivery was not confirmed")
+        if not await otp.activate_challenge(phone, tenant, challenge):
+            raise TrackingDeliveryError("Challenge activation failed")
         return receipt
     except BaseException as exc:
         try:

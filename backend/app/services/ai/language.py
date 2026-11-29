@@ -282,7 +282,6 @@ class LanguageDetectionService:
 
             self.logger.warning(
                 "gemini_language_unexpected",
-                result=detected,
                 tenant=tenant.slug,
             )
             return None
@@ -290,7 +289,7 @@ class LanguageDetectionService:
         except Exception as exc:
             self.logger.warning(
                 "gemini_language_failed",
-                error=str(exc),
+                error_type=type(exc).__name__,
                 tenant=tenant.slug,
             )
             return None

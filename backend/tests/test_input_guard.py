@@ -168,3 +168,14 @@ class TestInputGuardTopic:
         # Fail-open: input allowed despite Gemini failure
         assert result.is_safe is True
         assert result.action == "allow"
+
+
+@pytest.mark.asyncio
+async def test_topic_error_does_not_log_exception_content():
+    gemini = _make_mock_gemini()
+    gemini.generate.side_effect = RuntimeError("private-citizen-message")
+    with patch("app.services.guardrails.input_guard.get_gemini_service", return_value=gemini):
+        service = InputGuardService()
+        service._logger = MagicMock()
+        assert await service._check_topic("question", TEST_TENANT, "fr") is None
+        assert "private-citizen-message" not in repr(service._logger.warning.call_args)

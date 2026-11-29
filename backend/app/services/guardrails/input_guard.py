@@ -315,7 +315,7 @@ class InputGuardService:
             # Fail-open: if Gemini is down, skip topic check
             self._logger.warning(
                 "topic_check_failed",
-                error=str(exc),
+                error_type=type(exc).__name__,
                 tenant=tenant.slug,
             )
             return None

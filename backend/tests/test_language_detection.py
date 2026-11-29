@@ -6,7 +6,7 @@ Gemini fallback, and default French behavior.
 
 import os
 import uuid
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -228,3 +228,16 @@ class TestHeuristicEdgeCases:
             result = await service.detect(text, TEST_TENANT)
 
         assert result.language in {Language.fr, Language.ar, Language.en}
+
+
+@pytest.mark.asyncio
+async def test_language_fallback_logs_neither_generated_text_nor_exception():
+    service = LanguageDetectionService()
+    service.logger = MagicMock()
+    gemini = MagicMock()
+    gemini.generate_simple = AsyncMock(return_value="private-citizen-message")
+    with patch("app.services.ai.gemini.get_gemini_service", return_value=gemini):
+        assert await service._gemini_detect("ambiguous", TEST_TENANT) is None
+        gemini.generate_simple.side_effect = RuntimeError("private-citizen-message")
+        assert await service._gemini_detect("ambiguous", TEST_TENANT) is None
+    assert "private-citizen-message" not in repr(service.logger.warning.call_args_list)

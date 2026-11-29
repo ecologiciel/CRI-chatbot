@@ -151,7 +151,6 @@ class IngestionService:
         log = self._logger.bind(
             tenant=tenant.slug,
             document_id=str(document_id),
-            title=title,
         )
 
         try:
@@ -167,7 +166,7 @@ class IngestionService:
 
             # 3. Dedup check
             if await self._is_duplicate(tenant, document_id, content_hash):
-                log.info("ingestion_skipped_duplicate", content_hash=content_hash)
+                log.info("ingestion_skipped_duplicate")
                 raise DuplicateResourceError(
                     "Un document au contenu identique est déjà indexé ; "
                     "ce document n'a pas été indexé."

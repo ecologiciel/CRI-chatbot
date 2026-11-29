@@ -999,16 +999,16 @@ class EscalationService:
             limit: Max messages to return.
 
         Returns:
-            List of Message objects ordered by timestamp ascending.
+            The newest messages, returned in chronological order.
         """
         async with tenant.db_session() as session:
             result = await session.execute(
                 select(Message)
                 .where(Message.conversation_id == conversation_id)
-                .order_by(Message.timestamp.asc())
+                .order_by(Message.timestamp.desc(), Message.id.desc())
                 .limit(limit),
             )
-            return list(result.scalars().all())
+            return list(reversed(result.scalars().all()))
 
 
 # ---------------------------------------------------------------------------

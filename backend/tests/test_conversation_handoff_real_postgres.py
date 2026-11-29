@@ -46,6 +46,20 @@ async def test_concurrent_creation_and_resuming_open_handoff():
             conversations = await asyncio.gather(*(service.get_or_create(tenant, first) for _ in range(8)))
             assert len({row.id for row in conversations}) == 1
             conversation_id = conversations[0].id
+            # The agent must see the newest citizen messages, even when a
+            # conversation is longer than the bounded history view.
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text("INSERT INTO tenant_fixturehandoff.messages "
+                         "(id, conversation_id, direction, type, content, timestamp) "
+                         "VALUES (:id, :conversation, 'inbound', 'text', :content, "
+                         "now() + (:offset * interval '1 second'))"),
+                    [{"id": uuid.uuid4(), "conversation": handoff, "content": str(i), "offset": i}
+                     for i in range(55)],
+                )
+            history_service = EscalationService(AsyncMock(), AsyncMock(), AsyncMock())
+            recent = await history_service.get_conversation_messages(handoff, tenant, limit=50)
+            assert [message.content for message in recent] == [str(i) for i in range(5, 55)]
             entered, release = asyncio.Event(), asyncio.Event()
 
             async def send_with_lock():

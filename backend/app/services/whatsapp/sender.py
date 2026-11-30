@@ -225,22 +225,25 @@ class WhatsAppSenderService:
                 response.raise_for_status()
                 data: dict[str, Any] = response.json()
         except httpx.HTTPStatusError as exc:
-            error_body = exc.response.json() if exc.response else {}
-            meta_error = error_body.get("error", {})
+            # Provider text can echo credentials, phone numbers or message
+            # content, and this exception can reach API responses and logs.
+            try:
+                body = exc.response.json()
+                error = body.get("error") if isinstance(body, dict) else None
+                code = error.get("code") if isinstance(error, dict) else None
+                code = code if type(code) is int and 0 <= code <= 2_147_483_647 else None
+            except (ValueError, TypeError):
+                code = None
             raise WhatsAppSendError(
-                f"Meta API error {exc.response.status_code}: {meta_error.get('message', 'Unknown')}",
-                details={
-                    "status_code": exc.response.status_code,
-                    "meta_error_code": meta_error.get("code"),
-                    "meta_error_message": meta_error.get("message"),
-                    "tenant_slug": tenant.slug,
-                },
-            ) from exc
-        except httpx.TimeoutException as exc:
+                f"Meta API error {exc.response.status_code}",
+                details={"status_code": exc.response.status_code,
+                         "meta_error_code": code, "tenant_slug": tenant.slug},
+            ) from None
+        except httpx.TimeoutException:
             raise WhatsAppSendError(
                 "Meta API request timed out",
                 details={"tenant_slug": tenant.slug, "timeout": TIMEOUT},
-            ) from exc
+            ) from None
 
         logger.info(
             "whatsapp_message_sent",

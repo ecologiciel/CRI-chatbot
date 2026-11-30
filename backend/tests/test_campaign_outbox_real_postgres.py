@@ -223,7 +223,7 @@ async def test_registration_is_idempotent_and_checks_consent(database, monkeypat
         for table in ("campaigns", "campaign_recipients", "contacts"):
             await session.execute(
                 text(
-                    f'CREATE TABLE "{schema}"."{table}" (LIKE public."{table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)'
+                    f'CREATE TABLE "{schema}"."{table}" (LIKE tenant_template."{table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)'
                 )
             )
         await session.execute(

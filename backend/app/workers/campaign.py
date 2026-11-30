@@ -335,12 +335,13 @@ async def _send_single_recipient(
         return True
 
     except Exception as exc:
-        log.error("campaign_send_failed", error=str(exc))
+        # Provider exceptions can contain recipient details or credentials.
+        log.error("campaign_send_failed", error_type=type(exc).__name__)
         await _update_recipient_status(
             tenant,
             recipient.id,
             RecipientStatus.failed,
-            error_message=str(exc)[:500],
+            error_message="Campaign send failed; provider result requires review",
         )
         return False
 

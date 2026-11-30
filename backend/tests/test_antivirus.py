@@ -87,6 +87,7 @@ async def test_unavailable_scanner_blocks_and_disabled_scanner_skips():
         with pytest.raises(AntivirusUnavailableError):
             await scan_document(b"data")
     settings.antivirus_enabled = False
+    settings.environment = "development"
     with (
         patch("app.services.antivirus.get_settings", return_value=settings),
         patch("asyncio.open_connection") as connect,
@@ -157,3 +158,14 @@ async def test_stale_signatures_block_scanning():
     finally:
         server.close()
         await server.wait_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("environment", ["production", "Production", " production "])
+async def test_disabled_scanner_is_rejected_in_production(environment):
+    settings = SimpleNamespace(antivirus_enabled=False, environment=environment)
+    with (patch("app.services.antivirus.get_settings", return_value=settings),
+          patch("asyncio.open_connection") as connect):
+        with pytest.raises(AntivirusUnavailableError):
+            await scan_document(b"fixture")
+        connect.assert_not_called()

@@ -61,6 +61,8 @@ async def scan_document(data: bytes) -> None:
     """Scan bytes with clamd INSTREAM; when enabled, anything but OK fails closed."""
     settings = get_settings()
     if not settings.antivirus_enabled:
+        if settings.environment.strip().lower() == "production":
+            raise AntivirusUnavailableError("Antivirus is required in production")
         return
     writer = None
     try:

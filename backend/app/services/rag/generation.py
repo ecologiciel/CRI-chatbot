@@ -180,7 +180,9 @@ class GenerationService:
                 confidence = min(confidence, self._compute_chunks_confidence(selected_chunks))
                 is_confident = is_confident and confidence >= request.confidence_threshold
             chunks = selected_chunks
-            if not math.isfinite(confidence) or any(not math.isfinite(chunk.score) for chunk in chunks):
+            if not math.isfinite(confidence) or any(
+                not math.isfinite(chunk.score) for chunk in chunks
+            ):
                 confidence = 0.0
                 is_confident = False
             GENERATION_CONFIDENCE.labels(tenant=tenant.slug).observe(confidence)
@@ -317,6 +319,9 @@ class GenerationService:
                 score=c.score,
                 metadata={
                     **c.metadata,
+                    "title": self._anonymize_text(c.metadata["title"])
+                    if isinstance(c.metadata.get("title"), str)
+                    else "Document",
                     "table_header": self._anonymize_text(c.metadata["table_header"])
                     if isinstance(c.metadata.get("table_header"), str)
                     else None,
@@ -328,7 +333,12 @@ class GenerationService:
     def _anonymize_history(self, history: list[ConversationTurn]) -> list[ConversationTurn]:
         """Return a PII-safe copy of locally retained conversation history."""
         return [
-            ConversationTurn(role=turn.role, content=self._anonymize_text(turn.content))
+            ConversationTurn(
+                role=turn.role
+                if isinstance(turn.role, str) and turn.role in {"user", "assistant"}
+                else "user",
+                content=self._anonymize_text(turn.content),
+            )
             for turn in history
         ]
 

@@ -454,6 +454,26 @@ class TestAnonymization:
 
 
 class TestPromptTemplates:
+    @pytest.mark.asyncio
+    async def test_document_title_and_unknown_history_role_are_not_sent_raw(self):
+        chunks = [RetrievedChunk(
+            chunk_id="c1", document_id="d1", content="Texte public.", score=0.9,
+            metadata={"title": "Dossier info@example.com +212612345678"},
+        )]
+        service, _, mock_gemini, _ = _make_generation_service()
+        request = GenerationRequest(
+            query="Que dit le document ?", language="fr", chunks=chunks,
+            conversation_history=[{"role": "secret@example.com", "content": "Bonjour"}],
+        )
+        response = await service.generate(TEST_TENANT, request)
+        prompt = mock_gemini.generate.call_args.args[0].contents
+        assert "info@example.com" not in prompt
+        assert "+212612345678" not in prompt
+        assert "secret@example.com" not in prompt
+        assert "[EMAIL_1]" in prompt and "[PHONE_1]" in prompt
+        assert "Utilisateur: Bonjour" in prompt
+        assert response.sources[0]["title"] == "Dossier info@example.com +212612345678"
+
     def test_system_prompt_french_contains_rules(self):
         """French system prompt contains institutional rules and vouvoiement."""
         prompt = PromptTemplates.get_system_prompt("fr")

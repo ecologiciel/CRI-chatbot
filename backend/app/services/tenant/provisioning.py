@@ -34,6 +34,7 @@ from app.core.tenant_lifecycle import protect_removal
 from app.models.admin import Admin
 from app.models.agent_reply_outbox import AgentReplyOutboxEvent
 from app.models.audit import AuditLog
+from app.models.campaign_outbox import CampaignOutboxEvent
 from app.models.dossier_import_request import DossierImportRequest
 from app.models.enums import TenantStatus
 from app.models.notification_outbox import NotificationOutboxEvent
@@ -361,6 +362,7 @@ class TenantProvisioningService:
                     exists().where(WhatsAppStatusEvent.tenant_id == tenant_id),
                     exists().where(AgentReplyOutboxEvent.tenant_id == tenant_id),
                     exists().where(NotificationOutboxEvent.tenant_id == tenant_id),
+                    exists().where(CampaignOutboxEvent.tenant_id == tenant_id),
                     exists().where(NotificationTransition.tenant_id == tenant_id),
                     exists().where(DossierImportRequest.tenant_id == tenant_id),
                 )))

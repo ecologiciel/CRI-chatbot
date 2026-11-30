@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.sql.expression import Select
 from sqlalchemy.types import Text as SAText
 
+from app.core.config import get_settings
 from app.core.exceptions import (
     ResourceNotFoundError,
     ValidationError,
@@ -43,6 +44,12 @@ logger = structlog.get_logger()
 QUOTA_WARNING_THRESHOLD = 0.80
 QUOTA_CRITICAL_THRESHOLD = 0.95
 DEFAULT_NAME_FALLBACK = "Investisseur"
+
+
+def ensure_campaign_delivery_available() -> None:
+    """The legacy worker cannot safely recover uncertain provider sends."""
+    if get_settings().environment.strip().lower() == "production":
+        raise ValidationError("L’envoi et la programmation de campagnes sont indisponibles.")
 
 
 class CampaignService:
@@ -338,6 +345,7 @@ class CampaignService:
             ValidationError: Campaign not in launchable status.
             WhatsAppQuotaExhaustedError: Annual quota insufficient.
         """
+        ensure_campaign_delivery_available()
         async with tenant.db_session() as session:
             campaign = await self._load_campaign(session, campaign_id)
 
@@ -469,6 +477,7 @@ class CampaignService:
         Raises:
             ValidationError: Campaign is not in paused status.
         """
+        ensure_campaign_delivery_available()
         async with tenant.db_session() as session:
             campaign = await self._load_campaign(session, campaign_id)
 

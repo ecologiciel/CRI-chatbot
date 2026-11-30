@@ -32,6 +32,7 @@ from app.schemas.campaign import (
     RecipientRead,
 )
 from app.services.campaign import get_campaign_service
+from app.services.campaign.service import ensure_campaign_delivery_available
 from app.services.campaign.templates import approved_templates
 
 logger = structlog.get_logger()
@@ -174,6 +175,7 @@ async def schedule_campaign(
     admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
 ) -> CampaignRead:
     """Schedule a draft campaign for future sending. 400 if not draft."""
+    ensure_campaign_delivery_available()
     service = get_campaign_service()
     campaign = await service.get_campaign(tenant, campaign_id)
 

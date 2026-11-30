@@ -94,6 +94,10 @@ async def send_campaign_task(
     Returns:
         Dict with ``sent``, ``failed``, ``paused`` keys.
     """
+    # Production delivery requires a durable, reconciled campaign outbox.
+    if get_settings().environment.strip().lower() == "production":
+        raise RuntimeError("Campaign delivery unavailable in production")
+
     from app.core.redis import get_redis
     from app.core.tenant import TenantResolver
     from app.services.campaign.service import get_campaign_service

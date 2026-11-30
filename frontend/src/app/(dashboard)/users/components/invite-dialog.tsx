@@ -105,7 +105,7 @@ export function InviteDialog({ open, onOpenChange }: InviteDialogProps) {
             <Input
               id="email"
               type="email"
-              placeholder="admin@cri.ma"
+              placeholder="vous@institution.ma"
               {...register("email")}
             />
             {errors.email && (

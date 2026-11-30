@@ -80,8 +80,15 @@ export function DemoChat({ tenantSlug }: { tenantSlug: string }) {
           throw new Error("Votre session a expiré. Démarrez une nouvelle conversation pour renvoyer votre question.");
         }
         const body = await response.json().catch(() => ({}));
-        rejectedBeforeProcessing = response.status === 409 &&
-          body.detail === "Une réponse est déjà en cours pour cette conversation.";
+        // Only these exact API responses are known to occur before the
+        // message is persisted. Other failures may have an unknown outcome.
+        rejectedBeforeProcessing =
+          (response.status === 409 && body.detail === "Une réponse est déjà en cours pour cette conversation.") ||
+          (response.status === 429 && [
+            "Veuillez patienter une minute avant d’envoyer un nouveau message.",
+            "La démonstration est très sollicitée. Réessayez dans une minute.",
+          ].includes(body.detail)) ||
+          (response.status === 503 && body.detail === "La démonstration est occupée. Réessayez dans un instant.");
         if (rejectedBeforeProcessing) {
           throw new Error(typeof body.detail === "string" ? body.detail : "La question n’a pas été traitée. Veuillez réessayer.");
         }

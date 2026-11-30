@@ -59,6 +59,10 @@ test('public chat preserves uncertain submissions and restores confirmed rejecti
     if (request.url.endsWith('/messages')) {
       count++;
       if (count === 1) { response.statusCode = 409; return response.end(JSON.stringify({detail:'Une réponse est déjà en cours pour cette conversation.'})); }
+      if (count === 2) { response.statusCode = 429; return response.end(JSON.stringify({detail:'Veuillez patienter une minute avant d’envoyer un nouveau message.'})); }
+      if (count === 3) { response.statusCode = 429; return response.end(JSON.stringify({detail:'La démonstration est très sollicitée. Réessayez dans une minute.'})); }
+      if (count === 4) { response.statusCode = 503; return response.end(JSON.stringify({detail:'La démonstration est occupée. Réessayez dans un instant.'})); }
+      if (count === 5) { response.statusCode = 429; return response.end(JSON.stringify({detail:'unknown upstream rate limit'})); }
       response.statusCode = 504; return response.end(JSON.stringify({detail:'timeout'}));
     }
     response.statusCode = 404; response.end('{}');
@@ -74,12 +78,30 @@ test('public chat preserves uncertain submissions and restores confirmed rejecti
     await page.getByRole('button', {name:'Envoyer'}).click();
     await page.getByText('Une réponse est déjà en cours pour cette conversation.').waitFor();
     assert.equal(await question.inputValue(), 'Question en cours');
+    await question.fill('Question limitée');
+    await page.getByRole('button', {name:'Envoyer'}).click();
+    await page.getByText('Veuillez patienter une minute avant d’envoyer un nouveau message.').waitFor();
+    assert.equal(await question.inputValue(), 'Question limitée');
+    assert.equal(await page.getByText('Question limitée', {exact:true}).count(), 0);
+    await question.fill('Question globale');
+    await page.getByRole('button', {name:'Envoyer'}).click();
+    await page.getByText('La démonstration est très sollicitée. Réessayez dans une minute.').waitFor();
+    assert.equal(await question.inputValue(), 'Question globale');
+    await question.fill('Question en attente');
+    await page.getByRole('button', {name:'Envoyer'}).click();
+    await page.getByText('La démonstration est occupée. Réessayez dans un instant.').waitFor();
+    assert.equal(await question.inputValue(), 'Question en attente');
     await question.fill('Question incertaine');
     await page.getByRole('button', {name:'Envoyer'}).click();
     await page.getByText(/Le résultat est inconnu/).waitFor();
     assert.equal(await question.inputValue(), '');
     assert.equal(await page.getByText('Question incertaine', {exact:true}).count(), 1);
-    assert.equal(count, 2);
+    await question.fill('Question expirée');
+    await page.getByRole('button', {name:'Envoyer'}).click();
+    await page.getByText(/Le résultat est inconnu/).waitFor();
+    assert.equal(await question.inputValue(), '');
+    assert.equal(await page.getByText('Question expirée', {exact:true}).count(), 1);
+    assert.equal(count, 6);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));

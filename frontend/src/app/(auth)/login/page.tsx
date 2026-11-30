@@ -98,7 +98,7 @@ export default function LoginPage() {
             <Input
               id="email"
               type="email"
-              placeholder="admin@cri-rsk.ma"
+              placeholder="vous@institution.ma"
               autoComplete="email"
               {...register("email")}
             />

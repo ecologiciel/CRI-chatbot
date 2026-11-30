@@ -37,7 +37,7 @@ class CampaignOutboxEvent(UUIDMixin, Base):
             name="ck_campaign_outbox_lease",
         ),
         CheckConstraint(
-            "state <> 'accepted' OR (provider_message_id IS NOT NULL AND length(provider_message_id) > 0)",
+            "state <> 'accepted' OR (provider_message_id IS NOT NULL AND length(provider_message_id) > 0 AND dispatch_started_at IS NOT NULL)",
             name="ck_campaign_outbox_accepted",
         ),
         Index(
@@ -60,6 +60,7 @@ class CampaignOutboxEvent(UUIDMixin, Base):
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     lease_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dispatch_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     provider_message_id: Mapped[str | None] = mapped_column(String(255))
     outcome_code: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(

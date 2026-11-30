@@ -100,6 +100,27 @@ async def finish_campaign_event(
     await session.flush()
 
 
+async def reserve_campaign_dispatch(session: AsyncSession, claim: CampaignClaim) -> None:
+    """Consume the dispatch right once; commit this before any provider call."""
+    event_id = (
+        await session.execute(
+            update(Event)
+            .where(
+                Event.id == claim.id,
+                Event.tenant_id == claim.tenant_id,
+                Event.state == "processing",
+                Event.lease_token == claim.token,
+                Event.lease_until > func.clock_timestamp(),
+                Event.dispatch_started_at.is_(None),
+            )
+            .values(dispatch_started_at=func.clock_timestamp(), updated_at=func.clock_timestamp())
+            .returning(Event.id)
+        )
+    ).scalar_one_or_none()
+    if event_id is None:
+        raise CampaignLeaseLostError("Campaign attempt already consumed or lease unavailable")
+
+
 async def quarantine_expired_campaign_events(session: AsyncSession, *, limit: int = 100) -> int:
     if not 1 <= limit <= 500:
         raise ValueError("Invalid quarantine batch size")

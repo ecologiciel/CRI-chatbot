@@ -13,10 +13,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models.campaign_outbox import CampaignOutboxEvent
 from app.services.campaign_outbox import (
+    CampaignClaim,
     CampaignLeaseLostError,
     claim_next_campaign_event,
     finish_campaign_event,
     quarantine_expired_campaign_events,
+    reserve_campaign_dispatch,
 )
 
 URL = os.getenv("TEST_CAMPAIGN_OUTBOX_DB_URL")
@@ -127,3 +129,31 @@ async def test_one_contact_per_campaign_is_enforced(database):
         with pytest.raises(IntegrityError):
             await session.commit()
         await session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_acceptance_is_tenant_bound_and_rolls_back_with_audit(database):
+    sessions, tenant = database
+    event = await insert_event(sessions, tenant)
+    async with sessions() as session, session.begin():
+        claim = await claim_next_campaign_event(session)
+    async with sessions() as session, session.begin():
+        await reserve_campaign_dispatch(session, claim)
+    async with sessions() as session, session.begin():
+        with pytest.raises(CampaignLeaseLostError):
+            await reserve_campaign_dispatch(session, claim)
+    forged = CampaignClaim(claim.id, uuid.uuid4(), claim.token)
+    async with sessions() as session, session.begin():
+        with pytest.raises(CampaignLeaseLostError):
+            await finish_campaign_event(session, forged, provider_message_id="fixture-id")
+    async with sessions() as session:
+        await finish_campaign_event(session, claim, provider_message_id="fixture-id")
+        await session.rollback()
+    async with sessions() as session, session.begin():
+        stored = await session.get(CampaignOutboxEvent, event.id)
+        assert stored.state == "processing"
+        await finish_campaign_event(session, claim, provider_message_id="fixture-id")
+    async with sessions() as session:
+        stored = await session.get(CampaignOutboxEvent, event.id)
+        assert stored.state == "accepted"
+        assert stored.provider_message_id == "fixture-id"

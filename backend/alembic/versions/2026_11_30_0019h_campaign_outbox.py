@@ -38,6 +38,7 @@ def upgrade() -> None:
         sa.Column("attempts", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("lease_token", postgresql.UUID(as_uuid=True)),
         sa.Column("lease_until", sa.DateTime(timezone=True)),
+        sa.Column("dispatch_started_at", sa.DateTime(timezone=True)),
         sa.Column("provider_message_id", sa.String(255)),
         sa.Column("outcome_code", sa.String(64)),
         sa.Column(
@@ -59,7 +60,7 @@ def upgrade() -> None:
             name="ck_campaign_outbox_lease",
         ),
         sa.CheckConstraint(
-            "state <> 'accepted' OR (provider_message_id IS NOT NULL AND length(provider_message_id) > 0)",
+            "state <> 'accepted' OR (provider_message_id IS NOT NULL AND length(provider_message_id) > 0 AND dispatch_started_at IS NOT NULL)",
             name="ck_campaign_outbox_accepted",
         ),
         schema="public",

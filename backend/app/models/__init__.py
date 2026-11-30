@@ -10,6 +10,7 @@ from app.models.agent_reply_outbox import AgentReplyOutboxEvent
 from app.models.audit import AuditLog
 from app.models.base import TimestampMixin, UUIDMixin
 from app.models.campaign import Campaign, CampaignRecipient
+from app.models.campaign_outbox import CampaignOutboxEvent
 from app.models.contact import Contact
 from app.models.conversation import Conversation, Message
 from app.models.dossier import Dossier, DossierHistory
@@ -62,6 +63,7 @@ __all__ = [
     "AuditLog",
     "Campaign",
     "CampaignRecipient",
+    "CampaignOutboxEvent",
     "Contact",
     "Conversation",
     "Dossier",

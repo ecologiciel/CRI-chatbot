@@ -111,6 +111,23 @@ async def test_node_error_does_not_disclose_sensitive_exception(tenant_node):
 
 
 @pytest.mark.asyncio
+async def test_failed_intent_detection_blocks_faq_and_preserves_arabic():
+    from app.services.orchestrator.router import Router
+    from app.services.orchestrator.simple_nodes import BlockedResponseNode
+
+    async def failed(state, tenant):
+        raise RuntimeError("provider unavailable")
+
+    state = _make_state(query="ما هي مدة صلاحية الشهادة؟", language="fr", is_safe=True)
+    updates = await _wrap_tenant_node(failed, "intent_detector")(state)
+    state.update(updates)
+    assert state["language"] == "ar"
+    assert Router.route(state) == "blocked_response"
+    result = await BlockedResponseNode().handle(state)
+    assert result["response"] == PromptTemplates.get_message("error_generic", "ar")
+
+
+@pytest.mark.asyncio
 async def test_graph_error_does_not_disclose_sensitive_exception():
     secret = "synthetic-private-citizen-123456"
     graph = AsyncMock()

@@ -117,6 +117,27 @@ def _wrap_tenant_node(
                 tenant=state.get("tenant_slug"),
             )
             language = state.get("language", "fr")
+            if node_name == "intent_detector":
+                # A failed node cannot return its partially computed language.
+                # Detect it locally and fail closed instead of routing an empty
+                # intent to the FAQ with an unverified input guard.
+                from app.services.ai.language import get_language_service
+
+                try:
+                    local_language = await get_language_service().detect(
+                        state.get("query", ""), tenant, local_only=True
+                    )
+                    language = local_language.language.value
+                except Exception:
+                    pass
+                message = PromptTemplates.get_message("error_generic", language)
+                return {  # type: ignore[return-value]
+                    "error": f"{node_name}: execution failed",
+                    "language": language,
+                    "is_safe": False,
+                    "guard_message": message,
+                    "response": message,
+                }
             return {  # type: ignore[return-value]
                 "error": f"{node_name}: execution failed",
                 "response": PromptTemplates.get_message("no_answer", language),

@@ -21,6 +21,10 @@ from app.services.campaign_outbox import (
     quarantine_expired_campaign_events,
     reserve_campaign_dispatch,
 )
+from app.services.campaign_registration import (
+    CampaignRegistrationConflictError,
+    register_campaign_recipient,
+)
 from app.services.campaign_review import CampaignReviewConflictError, review_campaign_event
 
 URL = os.getenv("TEST_CAMPAIGN_OUTBOX_DB_URL")
@@ -204,3 +208,69 @@ async def test_uncertain_review_does_not_requeue(database, monkeypatch):
             1,
             "confirmed_not_sent",
         )
+
+
+@pytest.mark.asyncio
+async def test_registration_is_idempotent_and_checks_consent(database, monkeypatch):
+    sessions, tenant = database
+    admin, campaign, recipient, contact = (uuid.uuid4() for _ in range(4))
+    async with sessions() as session, session.begin():
+        slug = await session.scalar(
+            text("SELECT slug FROM public.tenants WHERE id=:id"), {"id": tenant}
+        )
+        schema = "tenant_" + slug
+        await session.execute(text(f'CREATE SCHEMA "{schema}"'))
+        for table in ("campaigns", "campaign_recipients", "contacts"):
+            await session.execute(
+                text(
+                    f'CREATE TABLE "{schema}"."{table}" (LIKE public."{table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)'
+                )
+            )
+        await session.execute(
+            text(
+                "INSERT INTO public.admins (id,email,password_hash,full_name,role,tenant_id,is_active) VALUES (:id,:email,'fixture','Fixture','admin_tenant',:tenant,true)"
+            ),
+            {"id": admin, "email": f"{admin.hex}@fixture.test", "tenant": tenant},
+        )
+        await session.execute(
+            text(
+                f"INSERT INTO \"{schema}\".contacts (id,phone,opt_in_status) VALUES (:id,'+212600000001','opted_in')"
+            ),
+            {"id": contact},
+        )
+        await session.execute(
+            text(
+                f"INSERT INTO \"{schema}\".campaigns (id,name,template_id,template_name,status,created_by) VALUES (:id,'Fixture','fixture','fixture','sending',:actor)"
+            ),
+            {"id": campaign, "actor": admin},
+        )
+        await session.execute(
+            text(
+                f"INSERT INTO \"{schema}\".campaign_recipients (id,campaign_id,contact_id,status) VALUES (:id,:campaign,:contact,'pending')"
+            ),
+            {"id": recipient, "campaign": campaign, "contact": contact},
+        )
+    try:
+        monkeypatch.setattr(
+            "app.services.campaign_registration.get_session_factory", lambda: sessions
+        )
+        context = TenantContext(
+            id=tenant, slug=slug, name="Fixture", status="active", whatsapp_config=None
+        )
+        first = await register_campaign_recipient(
+            context, campaign_id=campaign, recipient_id=recipient
+        )
+        assert (
+            await register_campaign_recipient(context, campaign_id=campaign, recipient_id=recipient)
+            == first
+        )
+        async with sessions() as session, session.begin():
+            await session.execute(
+                text(f"UPDATE \"{schema}\".contacts SET opt_in_status='opted_out' WHERE id=:id"),
+                {"id": contact},
+            )
+        with pytest.raises(CampaignRegistrationConflictError):
+            await register_campaign_recipient(context, campaign_id=campaign, recipient_id=recipient)
+    finally:
+        async with sessions() as session, session.begin():
+            await session.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))

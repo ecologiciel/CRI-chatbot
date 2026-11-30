@@ -41,6 +41,9 @@ def upgrade() -> None:
         sa.Column("dispatch_started_at", sa.DateTime(timezone=True)),
         sa.Column("provider_message_id", sa.String(255)),
         sa.Column("outcome_code", sa.String(64)),
+        sa.Column("review_decision", sa.String(32)),
+        sa.Column("reviewed_by", postgresql.UUID(as_uuid=True)),
+        sa.Column("reviewed_at", sa.DateTime(timezone=True)),
         sa.Column(
             "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
         ),
@@ -48,11 +51,11 @@ def upgrade() -> None:
             "updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
         ),
         sa.CheckConstraint(
-            "state IN ('pending','processing','accepted','uncertain','canceled')",
+            "state IN ('pending','processing','accepted','uncertain','follow_up','resolved','canceled')",
             name="ck_campaign_outbox_state",
         ),
         sa.CheckConstraint(
-            "attempts IN (0,1) AND (state <> 'pending' OR attempts = 0) AND (state NOT IN ('processing','accepted','uncertain') OR attempts = 1)",
+            "attempts IN (0,1) AND (state <> 'pending' OR attempts = 0) AND (state NOT IN ('processing','accepted','uncertain','follow_up','resolved') OR attempts = 1)",
             name="ck_campaign_outbox_attempts",
         ),
         sa.CheckConstraint(
@@ -62,6 +65,10 @@ def upgrade() -> None:
         sa.CheckConstraint(
             "state <> 'accepted' OR (provider_message_id IS NOT NULL AND length(provider_message_id) > 0 AND dispatch_started_at IS NOT NULL)",
             name="ck_campaign_outbox_accepted",
+        ),
+        sa.CheckConstraint(
+            "(state = 'resolved' AND review_decision IN ('confirmed_delivered','confirmed_not_sent','unknown_no_retry') AND review_decision IS NOT NULL AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL) OR (state <> 'resolved' AND review_decision IS NULL AND reviewed_by IS NULL AND reviewed_at IS NULL)",
+            name="ck_campaign_outbox_review",
         ),
         schema="public",
     )

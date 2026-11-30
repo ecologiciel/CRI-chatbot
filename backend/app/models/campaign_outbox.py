@@ -25,11 +25,11 @@ class CampaignOutboxEvent(UUIDMixin, Base):
     __tablename__ = "campaign_outbox_events"
     __table_args__ = (
         CheckConstraint(
-            "state IN ('pending','processing','accepted','uncertain','canceled')",
+            "state IN ('pending','processing','accepted','uncertain','follow_up','resolved','canceled')",
             name="ck_campaign_outbox_state",
         ),
         CheckConstraint(
-            "attempts IN (0,1) AND (state <> 'pending' OR attempts = 0) AND (state NOT IN ('processing','accepted','uncertain') OR attempts = 1)",
+            "attempts IN (0,1) AND (state <> 'pending' OR attempts = 0) AND (state NOT IN ('processing','accepted','uncertain','follow_up','resolved') OR attempts = 1)",
             name="ck_campaign_outbox_attempts",
         ),
         CheckConstraint(
@@ -39,6 +39,10 @@ class CampaignOutboxEvent(UUIDMixin, Base):
         CheckConstraint(
             "state <> 'accepted' OR (provider_message_id IS NOT NULL AND length(provider_message_id) > 0 AND dispatch_started_at IS NOT NULL)",
             name="ck_campaign_outbox_accepted",
+        ),
+        CheckConstraint(
+            "(state = 'resolved' AND review_decision IN ('confirmed_delivered','confirmed_not_sent','unknown_no_retry') AND review_decision IS NOT NULL AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL) OR (state <> 'resolved' AND review_decision IS NULL AND reviewed_by IS NULL AND reviewed_at IS NULL)",
+            name="ck_campaign_outbox_review",
         ),
         Index(
             "uq_campaign_outbox_recipient", "tenant_id", "campaign_id", "recipient_id", unique=True
@@ -63,6 +67,9 @@ class CampaignOutboxEvent(UUIDMixin, Base):
     dispatch_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     provider_message_id: Mapped[str | None] = mapped_column(String(255))
     outcome_code: Mapped[str | None] = mapped_column(String(64))
+    review_decision: Mapped[str | None] = mapped_column(String(32))
+    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

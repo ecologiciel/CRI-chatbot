@@ -11,6 +11,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.core.tenant import TenantContext
 from app.models.campaign_outbox import CampaignOutboxEvent
 from app.services.campaign_outbox import (
     CampaignClaim,
@@ -20,6 +21,7 @@ from app.services.campaign_outbox import (
     quarantine_expired_campaign_events,
     reserve_campaign_dispatch,
 )
+from app.services.campaign_review import CampaignReviewConflictError, review_campaign_event
 
 URL = os.getenv("TEST_CAMPAIGN_OUTBOX_DB_URL")
 pytestmark = pytest.mark.skipif(
@@ -54,6 +56,9 @@ async def database():
             await conn.execute(
                 text("DELETE FROM public.campaign_outbox_events WHERE tenant_id=:tenant"),
                 {"tenant": tenant},
+            )
+            await conn.execute(
+                text("DELETE FROM public.admins WHERE tenant_id=:tenant"), {"tenant": tenant}
             )
             await conn.execute(
                 text("DELETE FROM public.tenants WHERE id=:tenant"), {"tenant": tenant}
@@ -157,3 +162,45 @@ async def test_acceptance_is_tenant_bound_and_rolls_back_with_audit(database):
         stored = await session.get(CampaignOutboxEvent, event.id)
         assert stored.state == "accepted"
         assert stored.provider_message_id == "fixture-id"
+
+
+@pytest.mark.asyncio
+async def test_uncertain_review_does_not_requeue(database, monkeypatch):
+    sessions, tenant = database
+    event = await insert_event(sessions, tenant)
+    reviewer = uuid.uuid4()
+    async with sessions() as session, session.begin():
+        slug = await session.scalar(
+            text("SELECT slug FROM public.tenants WHERE id=:id"), {"id": tenant}
+        )
+        await session.execute(
+            text(
+                "INSERT INTO public.admins (id,email,password_hash,full_name,role,tenant_id,is_active) VALUES (:id,:email,'fixture','Fixture','admin_tenant',:tenant,true)"
+            ),
+            {"id": reviewer, "email": f"{reviewer.hex}@fixture.test", "tenant": tenant},
+        )
+        claim = await claim_next_campaign_event(session)
+    async with sessions() as session, session.begin():
+        await finish_campaign_event(session, claim)
+    monkeypatch.setattr("app.services.campaign_review.get_session_factory", lambda: sessions)
+    context = TenantContext(
+        id=tenant, slug=slug, name="Fixture", status="active", whatsapp_config=None
+    )
+    with pytest.raises(CampaignReviewConflictError):
+        await review_campaign_event(
+            context, event.id, uuid.uuid4(), action="resolve", decision="confirmed_not_sent"
+        )
+    assert (
+        await review_campaign_event(
+            context, event.id, reviewer, action="resolve", decision="confirmed_not_sent"
+        )
+        == "resolved"
+    )
+    async with sessions() as session, session.begin():
+        assert await claim_next_campaign_event(session) is None
+        stored = await session.get(CampaignOutboxEvent, event.id)
+        assert (stored.state, stored.attempts, stored.review_decision) == (
+            "resolved",
+            1,
+            "confirmed_not_sent",
+        )

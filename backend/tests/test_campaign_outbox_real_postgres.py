@@ -265,6 +265,13 @@ async def test_registration_is_idempotent_and_checks_consent(database, monkeypat
             == first
         )
         async with sessions() as session, session.begin():
+            count = await session.scalar(
+                text(
+                    "SELECT count(*) FROM public.audit_logs WHERE tenant_slug=:slug AND action='campaign_queued' AND resource_id=:id"
+                ),
+                {"slug": slug, "id": str(first)},
+            )
+            assert count == 1
             await session.execute(
                 text(f"UPDATE \"{schema}\".contacts SET opt_in_status='opted_out' WHERE id=:id"),
                 {"id": contact},

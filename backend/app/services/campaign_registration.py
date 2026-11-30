@@ -8,6 +8,7 @@ from sqlalchemy.dialects.postgresql import insert
 from app.core.database import get_session_factory, set_tenant_search_path
 from app.core.tenant import TenantContext
 from app.core.tenant_lifecycle import lock_active_tenant
+from app.models.audit import AuditLog
 from app.models.campaign import Campaign, CampaignRecipient
 from app.models.campaign_outbox import CampaignOutboxEvent
 from app.models.contact import Contact
@@ -82,5 +83,15 @@ async def register_campaign_recipient(
             if event is None or event.contact_id != recipient.contact_id:
                 raise CampaignRegistrationConflictError("Recipient identity changed")
             event_id = event.id
+        else:
+            session.add(
+                AuditLog(
+                    tenant_slug=tenant.slug,
+                    user_type="system",
+                    action="campaign_queued",
+                    resource_type="campaign_request",
+                    resource_id=str(event_id),
+                )
+            )
         await session.commit()
         return event_id

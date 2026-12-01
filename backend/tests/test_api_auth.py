@@ -300,6 +300,22 @@ class TestMeEndpoint:
 
 class TestLogoutEndpoint:
     @pytest.mark.asyncio
+    async def test_logout_rejects_another_accounts_refresh_token(self):
+        payload = _make_token_payload()
+        app.dependency_overrides[get_current_admin] = lambda: payload
+        try:
+            with patch("app.api.v1.auth.JWTManager.verify_token", return_value={
+                "type": "refresh", "jti": str(uuid.uuid4()), "sub": str(uuid.uuid4())
+            }), patch("app.api.v1.auth.AuthService") as mock_service:
+                mock_service.return_value.logout = AsyncMock()
+                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                    response = await client.post("/api/v1/auth/logout", json={"refresh_token": "synthetic"})
+                assert response.status_code == 401
+                mock_service.return_value.logout.assert_not_awaited()
+        finally:
+            app.dependency_overrides.pop(get_current_admin, None)
+
+    @pytest.mark.asyncio
     async def test_logout_success(self):
         """POST /auth/logout with valid tokens returns 204."""
         payload = _make_token_payload()

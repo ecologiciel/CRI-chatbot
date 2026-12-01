@@ -114,6 +114,8 @@ async def logout(
     payload = JWTManager.verify_token(data.refresh_token)
     if payload.get("type") != "refresh":
         raise AuthenticationError("Invalid token type: expected refresh token")
+    if payload.get("sub") != admin.sub:
+        raise AuthenticationError("Refresh token does not belong to this account")
 
     jti = payload.get("jti")
     if not jti:

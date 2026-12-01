@@ -24,6 +24,13 @@
       "answerable": true
     },
     {
+      "id": "phyto-pepinieres-01",
+      "question": "Quel est l'objectif du contrôle sanitaire des pépinières ?",
+      "expected_document": "controles-phytosanitaires-operatifs.md",
+      "expected_passage": "éviter la propagation des\n  organismes nuisibles provenant des produits végétaux destinés à la plantation",
+      "answerable": true
+    },
+    {
       "id": "export-dossier-01",
       "question": "Comment démarrer une demande de certification sanitaire à l'exportation ?",
       "expected_document": "certification-export-produits-vegetaux.md",

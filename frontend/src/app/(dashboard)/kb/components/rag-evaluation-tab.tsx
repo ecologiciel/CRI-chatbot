@@ -56,8 +56,14 @@ export function RAGEvaluationTab() {
           {runEvaluation.isPending ? <Loader2 className="h-4 w-4 me-2 animate-spin" /> : <Play className="h-4 w-4 me-2" />} Lancer
         </Button>
       </div>
-      {latest && typeof latest.metrics.skipped_cases === "number" && latest.metrics.skipped_cases > 0 && (
+      {latest && typeof latest.metrics.invalid_label_cases !== "number" && typeof latest.metrics.skipped_cases === "number" && latest.metrics.skipped_cases > 0 && (
         <p className="text-sm text-amber-700">{latest.metrics.skipped_cases} question(s) ignorée(s) : vérifiez les étiquettes et les documents attendus.</p>
+      )}
+      {latest && typeof latest.metrics.invalid_label_cases === "number" && latest.metrics.invalid_label_cases > 0 && (
+        <p className="text-sm text-amber-700">{latest.metrics.invalid_label_cases} question(s) ignorée(s) : vérifiez les étiquettes et les documents attendus.</p>
+      )}
+      {latest && typeof latest.metrics.retrieval_failed_cases === "number" && latest.metrics.retrieval_failed_cases > 0 && (
+        <p className="text-sm text-amber-700">{latest.metrics.retrieval_failed_cases} question(s) non évaluée(s) à cause d’une erreur de recherche. Les scores ne portent que sur les recherches terminées.</p>
       )}
       {isLoading ? <p className="text-sm text-muted-foreground">Chargement…</p> : latest ? (
         <div className="grid gap-3 sm:grid-cols-3 text-sm">
@@ -99,7 +105,8 @@ export function RAGEvaluationTab() {
         {cases.map((item) => {
           const result = resultsByCase.get(item.id);
           let status = "Non évaluée dans le dernier test";
-          if (result?.skipped_reason) status = "Question ignorée : étiquette invalide ou document attendu indisponible";
+          if (result?.skipped_reason === "retrieval_error") status = "Recherche en erreur : question non évaluée";
+          else if (result?.skipped_reason) status = "Question ignorée : étiquette invalide ou document attendu indisponible";
           else if (result?.recall_evaluated) status = result.expected_document_rank ? `Document attendu retrouvé en position ${result.expected_document_rank}` : "Document attendu absent des 5 premiers résultats";
           else if (result?.expects_abstention) status = result.low_confidence ? "Confiance faible ; abstention réelle à vérifier" : "Confiance non faible ; abstention réelle à vérifier";
           else if (result) status = "Aucun document attendu renseigné";

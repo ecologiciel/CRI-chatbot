@@ -11,6 +11,43 @@ from app.schemas.rag_evaluation import RAGEvaluationRunResponse
 from app.services.rag.evaluation import RAGEvaluationService
 
 
+@pytest.mark.asyncio
+async def test_retrieval_failure_is_recorded_and_does_not_count_as_wrong_answer():
+    from app.core.exceptions import RetrievalError
+
+    cases = [SimpleNamespace(id=uuid.uuid4(), query=f"question {i}", language="fr",
+                             expected_document_ids=[], expects_abstention=True,
+                             human_faithfulness=None) for i in range(2)]
+    invalid = SimpleNamespace(id=uuid.uuid4(), query="invalid", language="fr",
+                              expected_document_ids=[], expects_abstention=False,
+                              human_faithfulness=None)
+    result = MagicMock()
+    result.scalars.return_value = cases + [invalid]
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    session.execute.return_value = result
+    session.add = MagicMock()
+    tenant = MagicMock()
+    tenant.db_session.return_value = session
+    retriever = MagicMock()
+    retriever.retrieve = AsyncMock(side_effect=[
+        RetrievalError("sensitive error must not be stored"),
+        SimpleNamespace(chunks=[], is_confident=False),
+    ])
+    with patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever):
+        run = await RAGEvaluationService().run(tenant, uuid.uuid4())
+    assert run.case_count == 3
+    assert run.metrics["evaluated_cases"] == 1
+    assert run.metrics["retrieval_failed_cases"] == 1
+    assert run.metrics["invalid_label_cases"] == 1
+    assert run.metrics["skipped_cases"] == 2
+    assert run.metrics["confidence_abstention_proxy"] == 1.0
+    assert run.metrics["case_results"][0]["skipped_reason"] == "retrieval_error"
+    assert run.metrics["failed_retrieval_latency_p50_ms"] >= 0
+    assert "sensitive error" not in repr(run.metrics)
+    assert retriever.retrieve.await_count == 2
+
+
 def test_historical_retrieval_proxy_is_not_reported_as_observed_abstention():
     legacy = {"mode": "monitoring_non_blocking", "abstention_accuracy": 0.9,
               "confidence_abstention_proxy": 0.9}

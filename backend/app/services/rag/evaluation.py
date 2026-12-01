@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select
 
+from app.core.exceptions import RetrievalError
 from app.core.tenant import TenantContext
 from app.models.rag_evaluation import RAGEvaluationCase, RAGEvaluationRun
 from app.services.guardrails.pii_masker import get_pii_masker
@@ -41,6 +42,7 @@ class RAGEvaluationService:
 
         recall_at_3 = recall_at_5 = eligible_recall = citation_hits = abstention_hits = 0
         latencies: list[float] = []
+        failed_latencies: list[float] = []
         case_results: list[dict] = []
         for case in cases:
             expected = expected_by_case[case.id]
@@ -58,9 +60,24 @@ class RAGEvaluationService:
                 continue
             safe_query = get_pii_masker().mask(case.query).masked_text
             start = time.monotonic()
-            retrieval = await get_retrieval_service().retrieve(
-                tenant, safe_query, language=case.language, top_k=5, allow_language_fallback=True
-            )
+            try:
+                retrieval = await get_retrieval_service().retrieve(
+                    tenant, safe_query, language=case.language, top_k=5, allow_language_fallback=True
+                )
+            except RetrievalError:
+                elapsed = (time.monotonic() - start) * 1000
+                failed_latencies.append(elapsed)
+                case_results.append({
+                    "case_id": str(case.id),
+                    "skipped_reason": "retrieval_error",
+                    "retrieval_latency_ms": round(elapsed, 1),
+                    "expected_document_rank": None,
+                    "recall_evaluated": False,
+                    "expects_abstention": case.expects_abstention,
+                    "low_confidence": None,
+                    "retrieved_document_ids": [],
+                })
+                continue
             latencies.append((time.monotonic() - start) * 1000)
             expected_document_ids = {str(value) for value in expected}
             first_expected_rank = next(
@@ -131,7 +148,13 @@ class RAGEvaluationService:
             # still answer with a warning, so it is not observed abstention.
             "confidence_abstention_proxy": round(abstention_hits / evaluated, 4) if evaluated else None,
             "evaluated_cases": evaluated,
+            # Kept as all non-evaluated cases for compatibility with existing
+            # consumers; the breakdown below distinguishes their causes.
             "skipped_cases": total - evaluated,
+            "retrieval_failed_cases": len(failed_latencies),
+            "invalid_label_cases": total - evaluated - len(failed_latencies),
+            "failed_retrieval_latency_p50_ms": round(statistics.median(failed_latencies), 1)
+            if failed_latencies else None,
             # Retain the legacy key for consumers, but never report a proxy as
             # observed answer behaviour. This evaluator does not generate.
             "abstention_accuracy": None,

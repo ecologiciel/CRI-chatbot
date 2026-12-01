@@ -24,11 +24,13 @@ from app.core.exceptions import (
     DuplicateResourceError,
     ResourceNotFoundError,
     TenantLifecycleBusyError,
+    ValidationError,
 )
 from app.core.minio import get_minio
 from app.core.qdrant import get_qdrant
 from app.core.rbac import get_current_admin, require_role
 from app.core.tenant import TenantResolver
+from app.models.admin import Admin
 from app.models.audit import AuditLog
 from app.models.enums import AdminRole, TenantStatus
 from app.models.tenant import Tenant
@@ -324,6 +326,19 @@ async def update_tenant(
             update_data["public_config"] = {
                 **update_data["public_config"], PROVISIONING_FAILURE_MARKER: True,
             }
+
+        if "max_admins" in update_data:
+            limit = update_data["max_admins"]
+            if limit is None:
+                raise ValidationError("La limite de comptes ne peut pas être vide.")
+            active_count = (await session.execute(
+                select(func.count()).where(Admin.tenant_id == tenant_id, Admin.is_active.is_(True))
+            )).scalar_one()
+            if active_count > limit:
+                raise ValidationError(
+                    "La limite est inférieure au nombre de comptes actifs.",
+                    details={"current_count": active_count, "limit": limit},
+                )
 
         # Apply partial update
         for field, value in update_data.items():

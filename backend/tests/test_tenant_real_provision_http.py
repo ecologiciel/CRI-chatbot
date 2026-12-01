@@ -267,6 +267,10 @@ async def _check_account_limits(client, factory, headers, tenant_ids, created_ad
             for i in (0, 1)
         ])
         assert sorted(result.status_code for result in results) == [201, 422]
+        too_low = await client.patch(f"/api/v1/tenants/{limited}", headers=headers, json={"max_admins": 1})
+        assert too_low.status_code == 422
+        null_limit = await client.patch(f"/api/v1/tenants/{limited}", headers=headers, json={"max_admins": None})
+        assert null_limit.status_code == 422
         first_id = next(result.json()["id"] for result in results if result.status_code == 201)
         assert (await client.patch(f"/api/v1/auth/admins/{first_id}", headers=headers, json={"is_active": False})).status_code == 200
         replacement = await client.post("/api/v1/auth/admins", headers=headers,

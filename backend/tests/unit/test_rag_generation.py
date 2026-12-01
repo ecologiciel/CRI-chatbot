@@ -131,9 +131,9 @@ class TestLowConfidenceDisclaimer:
 
     @pytest.mark.asyncio
     async def test_low_confidence_disclaimer(self, tenant_context):
-        """confidence=0.45 prepends a disclaimer."""
+        """A moderate confidence score prepends a disclaimer."""
         service, _, _ = _make_service(
-            retrieval_result=_make_retrieval_result(confidence=0.45),
+            retrieval_result=_make_retrieval_result(confidence=0.60),
         )
         request = GenerationRequest(query="Question vague", language="fr")
 
@@ -141,6 +141,19 @@ class TestLowConfidenceDisclaimer:
 
         assert result.disclaimer is not None
         assert result.is_confident is False
+
+    @pytest.mark.asyncio
+    async def test_weak_evidence_abstains_without_calling_provider(self, tenant_context):
+        service, _, gemini = _make_service(
+            retrieval_result=_make_retrieval_result(confidence=0.45),
+        )
+        result = await service.generate(
+            tenant_context, GenerationRequest(query="Question vague", language="fr")
+        )
+        assert result.is_confident is False
+        assert result.sources == [] and result.chunk_ids == []
+        assert "ne peux pas confirmer" in result.answer
+        gemini.generate.assert_not_awaited()
 
 
 class TestPIIAnonymization:

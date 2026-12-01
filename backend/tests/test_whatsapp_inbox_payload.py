@@ -1,5 +1,6 @@
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
@@ -20,6 +21,7 @@ def claim():
         ciphertext="ciphertext",
         lease_token=uuid.uuid4(),
         lease_until=datetime.now(UTC),
+        sender_fingerprint="fixture-fingerprint",
     )
 
 
@@ -36,6 +38,7 @@ def payload():
 async def test_decryption_binds_claim_context(claim, payload):
     cipher = AsyncMock()
     cipher.decrypt.return_value = json.dumps(payload).encode()
+    cipher.whatsapp_sender_fingerprint.return_value = "fixture-fingerprint"
     result = await decrypt_claim(claim, cipher)
     assert result.message.id == claim.provider_message_id
     assert result.contacts[0].wa_id == result.message.from_
@@ -48,7 +51,9 @@ async def test_decryption_binds_claim_context(claim, payload):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field", ["channel", "message", "contact", "contacts"])
+@pytest.mark.parametrize(
+    "field", ["channel", "message", "contact", "contacts", "fingerprint", "opt_out"]
+)
 async def test_mismatched_claim_is_rejected(claim, payload, field):
     if field == "channel":
         payload["phone_number_id"] = "456"
@@ -56,9 +61,14 @@ async def test_mismatched_claim_is_rejected(claim, payload, field):
         payload["message"]["id"] = "wamid.other"
     elif field == "contact":
         payload["contacts"][0]["wa_id"] = "212611111111"
-    else:
+    elif field == "contacts":
         payload["contacts"] = None
+    elif field == "fingerprint":
+        claim = replace(claim, sender_fingerprint="another-fingerprint")
+    else:
+        claim = replace(claim, is_opt_out=True)
     cipher = AsyncMock()
     cipher.decrypt.return_value = json.dumps(payload).encode()
+    cipher.whatsapp_sender_fingerprint.return_value = "fixture-fingerprint"
     with pytest.raises(ValueError):
         await decrypt_claim(claim, cipher)

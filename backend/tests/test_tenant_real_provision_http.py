@@ -288,7 +288,19 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             from app.core.tenant import TenantContext
             from app.models.conversation import Message
             from app.models.enums import MessageDirection
+            from app.api.v1.public_chat import _public_delivery_guard
             context = TenantContext(tenant_ids[0], slugs[0], "Fixture", "active", None)
+            # A configuration update cannot commit while a response is in its
+            # final guarded publication section; release both before testing
+            # the inverse order (disable while generation is in progress).
+            async with _public_delivery_guard(context):
+                update = asyncio.create_task(client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=headers,
+                    json={"public_config": {"web_enabled": False}}))
+                await asyncio.sleep(0.2)
+                assert not update.done()
+            assert (await asyncio.wait_for(update, timeout=10)).status_code == 200
+            assert (await client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=headers,
+                json={"public_config": {"web_enabled": True}})).status_code == 200
             async with context.db_session() as session:
                 outbound_before = await session.scalar(select(func.count()).select_from(Message).where(Message.direction == MessageDirection.outbound))
             pending = asyncio.create_task(public.post(f"/api/v1/public/{slugs[0]}/messages",

@@ -6,6 +6,7 @@ Object storage and audit writes are replaced; this is not a full storage test.
 import os
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import urlparse
 
 import pytest
 import redis.asyncio as aioredis
@@ -30,8 +31,11 @@ pytestmark = pytest.mark.skipif(not DB_URL or not REDIS_URL, reason="requires is
 
 @pytest.mark.asyncio
 async def test_authenticated_http_cannot_cross_document_tenant_boundary():
-    if not make_url(DB_URL).database.startswith("ragtest_"):
+    database = make_url(DB_URL)
+    if not database.database.startswith("ragtest_") or database.host != "fixture-db":
         raise RuntimeError("Refusing non-fixture PostgreSQL")
+    if urlparse(REDIS_URL).hostname != "fixture-redis":
+        raise RuntimeError("Refusing non-fixture Redis")
     engine = create_async_engine(DB_URL)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     redis = aioredis.from_url(REDIS_URL, decode_responses=True)
@@ -91,6 +95,11 @@ async def test_authenticated_http_cannot_cross_document_tenant_boundary():
                 assert (await client.get(f"/api/v1/kb/documents/{doc_b}", headers=headers_b)).status_code == 200
                 assert (await client.get(f"/api/v1/kb/documents/{doc_b}", headers={"X-Tenant-ID": str(b.id)})).status_code == 401
             minio.assert_not_called()
+            for tenant, document_id in ((a, doc_a), (b, doc_b)):
+                async with tenant.db_session() as session:
+                    row = await session.get(KBDocument, document_id)
+                    assert row.status == KBDocumentStatus.pending_validation
+                    assert row.validated_at is None
     finally:
         await redis.aclose()
         async with engine.begin() as conn:

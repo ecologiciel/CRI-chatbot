@@ -77,10 +77,20 @@ missing_image=$(docker inspect -f '{{.Image}}' "$running")
 docker export "$running" | docker import --change 'ENTRYPOINT ["sh","-c","echo learning_worker_started; exec sleep 600"]' - "$reconstructed" >/dev/null
 fallback=$(docker image inspect -f '{{.Id}}' "$reconstructed")
 printf '#!/bin/sh\nexit 0\n' > "$fixture/deploy/scripts/verify-learning-recovery-image.sh"
-docker image rm -f "$missing_image" >/dev/null
+docker image rm "$tag" >/dev/null
 printf '%s\n' 'FROM redis:7-alpine' "LABEL codex.baseline=$fallback" 'ENTRYPOINT ["sh", "-c", "exit 1"]' > "$fixture/image/Dockerfile"
 docker build -q -t "$bad" "$fixture/image" >/dev/null
-if EXPECTED_RUNNING_IMAGE="$missing_image" RECONSTRUCTED_ROLLBACK="$reconstructed" CANDIDATE_WORKER="$bad" bash "$root/deploy-hostinger-learning-worker-only.sh" > "$fixture/reconstructed.log" 2>&1; then
+# Docker normally refuses to remove an image used by a running container.
+# Simulate this exceptional observation only for the exact inspect call.
+mkdir -p "$fixture/bin"
+real_docker=$(command -v docker)
+cat > "$fixture/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ ${1:-} == image && ${2:-} == inspect && ${3:-} == "${FIXTURE_MISSING_IMAGE:-}" && $# == 3 ]]; then exit 1; fi
+exec "$FIXTURE_REAL_DOCKER" "$@"
+EOF
+chmod +x "$fixture/bin/docker"
+if PATH="$fixture/bin:$PATH" FIXTURE_REAL_DOCKER="$real_docker" FIXTURE_MISSING_IMAGE="$missing_image" EXPECTED_RUNNING_IMAGE="$missing_image" RECONSTRUCTED_ROLLBACK="$reconstructed" CANDIDATE_WORKER="$bad" bash "$root/deploy-hostinger-learning-worker-only.sh" > "$fixture/reconstructed.log" 2>&1; then
   echo 'Expected invalid candidate with reconstructed rollback to fail' >&2; exit 1
 fi
 grep -q 'Reconstructed learning worker started' "$fixture/reconstructed.log"

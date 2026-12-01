@@ -140,10 +140,12 @@ async def test_embedding_provider_masks_known_patterns(embedding_service, mock_r
     service, mock_client = embedding_service
     mock_client.aio.models.embed_content = AsyncMock(return_value=_make_mock_embed_response(1))
 
-    await service.embed_single("Contact test.person@example.com et CIN AB123456", TEST_TENANT)
+    await service.embed_single("Contact test.person@example.com et CIN AB123456 رقم ٠٦١٢٣٤٥٦٧٨ والمبلغ ٥٠٠ درهم", TEST_TENANT)
 
     sent = mock_client.aio.models.embed_content.await_args.kwargs["contents"][0]
     assert "test.person@example.com" not in sent
+    assert "٠٦١٢٣٤٥٦٧٨" not in sent
+    assert "٥٠٠ درهم" not in sent
     assert "AB123456" not in sent
 
 

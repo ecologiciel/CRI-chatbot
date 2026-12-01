@@ -51,16 +51,21 @@ _IBAN_RE = re.compile(r"\bMA\d{2}[\s]?\d{4}[\s]?\d{4}[\s]?\d{4}[\s]?\d{4}[\s]?\d
 
 # Moroccan geographic fixed and mobile numbers, with national or international
 # prefix. Special-service 08 numbers are intentionally not treated as personal.
+# Support Western, Arabic-Indic, and Eastern Arabic-Indic digits, including
+# mixed-script input. Do not normalize and return the number anywhere.
+_ZERO = r"[0٠۰]"
+_COUNTRY_212 = r"[2٢۲][1١۱][2٢۲]"
 _PHONE_RE = re.compile(
-    r"(?<!\d)(?:(?:\+212|00212|212)[\s.-]?(?:\(0\)[\s.-]?)?|0)"
-    r"[14567][\s.-]?\d{2}[\s.-]?\d{2}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d)"
+    rf"(?<!\d)(?:(?:\+{_COUNTRY_212}|{_ZERO}{{2}}{_COUNTRY_212}|{_COUNTRY_212})"
+    rf"[\s.-]?(?:\({_ZERO}\)[\s.-]?)?|{_ZERO})"
+    r"[14567١٤٥٦٧۱۴۵۶۷][\s.-]?\d{2}[\s.-]?\d{2}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d)"
 )
 
 # Standard email
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 
 # Amounts in dirhams: digits followed by MAD, DH, or dirhams
-_AMOUNT_RE = re.compile(r"\b\d[\d\s.,]*\s*(?:MAD|DH|dirhams?)\b", re.IGNORECASE)
+_AMOUNT_RE = re.compile(r"\b\d[\d\s.,]*\s*(?:MAD|DH|dirhams?|درهم(?:اً|ًا|ا)?|دراهم)(?!\w)", re.IGNORECASE)
 
 # CRI dossier/file numbers: RC-12345, INV-2024-001, DOS-20240001, DSR/12345
 _DOSSIER_RE = re.compile(r"\b(?:RC|INV|DOS|DSR|D)[-/]\d{4,}(?:[-/]\d+)*\b", re.IGNORECASE)

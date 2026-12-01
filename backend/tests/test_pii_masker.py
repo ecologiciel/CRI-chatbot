@@ -75,6 +75,17 @@ class TestPhoneMasking:
         assert result.masked_text == "Contact : [PHONE_1]"
         assert result.pii_found[0].original == number
 
+    @pytest.mark.parametrize("number", [
+        "٠٦١٢٣٤٥٦٧٨", "۰۶۱۲۳۴۵۶۷۸", "+٢١٢ ٦ ١٢ ٣٤ ٥٦ ٧٨",
+        "۰۰۲۱۲ ۶ ۱۲ ۳۴ ۵۶ ۷۸", "+212 (٠)٦ ١٢ ٣٤ ٥٦ ٧٨", "0٦1٢3٤5٦7٨",
+    ])
+    def test_masks_arabic_digit_phone_formats(self, number):
+        assert PIIMasker().mask(f"رقمي {number}").masked_text == "رقمي [PHONE_1]"
+
+    @pytest.mark.parametrize("number", ["٠٨٠١٠٠٣٦٣٧", "۰۸۰۱۰۰۳۶۳۷", "٩٠٦١٢٣٤٥٦٧٨٩"])
+    def test_arabic_digit_service_and_longer_numbers_are_not_partially_masked(self, number):
+        assert PIIMasker().mask(number).pii_count == 0
+
     def test_special_service_number_is_not_treated_as_personal(self):
         assert PIIMasker().mask("Centre : 080 100 36 37").masked_text == "Centre : 080 100 36 37"
 
@@ -98,6 +109,13 @@ class TestEmailMasking:
 
 class TestAmountMasking:
     """Tests for monetary amount masking."""
+
+    @pytest.mark.parametrize("amount", ["٥٠٠ درهم", "۵۰۰ درهما", "500 دراهم", "٥٠٠ درهماً"])
+    def test_masks_arabic_currency_formats(self, amount):
+        assert PIIMasker().mask(f"المبلغ {amount}").masked_text == "المبلغ [AMOUNT_1]"
+
+    def test_does_not_treat_longer_arabic_word_as_currency(self):
+        assert PIIMasker().mask("500 درهمي").pii_count == 0
 
     def test_masks_amount_mad(self):
         """Amount with MAD currency is masked."""

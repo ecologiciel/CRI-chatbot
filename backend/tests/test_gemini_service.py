@@ -141,7 +141,7 @@ async def test_provider_masks_patterns_in_prompt_and_system_instruction(gemini_s
     service, mock_client = gemini_service
     mock_client.aio.models.generate_content = AsyncMock(return_value=_make_mock_response())
     request = GeminiRequest(
-        contents="Contact test.person@example.com, CIN AB123456, téléphone 0612345678",
+        contents="Contact test.person@example.com, CIN AB123456, téléphone 0612345678, رقم ٠٦١٢٣٤٥٦٧٨ والمبلغ ٥٠٠ درهم",
         system_instruction="Référence dossier DOS-123456 et test.system@example.com",
     )
 
@@ -153,6 +153,8 @@ async def test_provider_masks_patterns_in_prompt_and_system_instruction(gemini_s
         "test.person@example.com",
         "AB123456",
         "0612345678",
+        "٠٦١٢٣٤٥٦٧٨",
+        "٥٠٠ درهم",
         "DOS-123456",
         "test.system@example.com",
     ):

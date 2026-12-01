@@ -2,6 +2,7 @@
 import asyncio
 import os
 import uuid
+from contextlib import ExitStack
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlparse
 
@@ -57,24 +58,25 @@ async def test_http_creates_isolated_institution_resources():
         token, jti = JWTManager.create_access_token(admin_id, AdminRole.super_admin.value, None)
         await manager.register_session(str(admin_id), jti, "127.0.0.1")
         headers = {"Authorization": f"Bearer {token}"}
-        with patch("app.core.rbac.get_session_factory", return_value=factory), \
-             patch("app.core.tenant.get_session_factory", return_value=factory), \
-             patch("app.api.v1.admins.get_session_factory", return_value=factory), \
-             patch("app.api.v1.tenant.get_session_factory", return_value=factory), \
-             patch("app.api.v1.public_chat.get_session_factory", return_value=factory), \
-             patch("app.api.v1.public_chat.get_redis", return_value=redis), \
-             patch("app.services.auth.service.get_session_factory", return_value=factory), \
-             patch("app.services.auth.service.get_redis", return_value=redis), \
-             patch("app.services.auth.jwt.get_redis", return_value=redis), \
-             patch("app.services.tenant.provisioning.get_session_factory", return_value=factory), \
-             patch("app.services.auth.session_manager.get_session_manager", return_value=manager), \
-             patch("app.services.tenant.provisioning.get_redis", return_value=redis), \
-             patch("app.services.tenant.provisioning.get_qdrant", return_value=qdrant), \
-             patch("app.services.tenant.provisioning.get_minio", return_value=minio), \
-             patch("app.api.v1.kb.get_minio", return_value=minio), \
-             patch("app.api.v1.kb.get_arq_pool", return_value=queue), \
-             patch("app.api.v1.kb.scan_document", AsyncMock()), \
-             patch("app.core.audit_middleware._fire_audit", AsyncMock(return_value=True)):
+        with ExitStack() as stack:
+            stack.enter_context(patch("app.core.rbac.get_session_factory", return_value=factory))
+            stack.enter_context(patch("app.core.tenant.get_session_factory", return_value=factory))
+            stack.enter_context(patch("app.api.v1.admins.get_session_factory", return_value=factory))
+            stack.enter_context(patch("app.api.v1.tenant.get_session_factory", return_value=factory))
+            stack.enter_context(patch("app.api.v1.public_chat.get_session_factory", return_value=factory))
+            stack.enter_context(patch("app.api.v1.public_chat.get_redis", return_value=redis))
+            stack.enter_context(patch("app.services.auth.service.get_session_factory", return_value=factory))
+            stack.enter_context(patch("app.services.auth.service.get_redis", return_value=redis))
+            stack.enter_context(patch("app.services.auth.jwt.get_redis", return_value=redis))
+            stack.enter_context(patch("app.services.tenant.provisioning.get_session_factory", return_value=factory))
+            stack.enter_context(patch("app.services.auth.session_manager.get_session_manager", return_value=manager))
+            stack.enter_context(patch("app.services.tenant.provisioning.get_redis", return_value=redis))
+            stack.enter_context(patch("app.services.tenant.provisioning.get_qdrant", return_value=qdrant))
+            stack.enter_context(patch("app.services.tenant.provisioning.get_minio", return_value=minio))
+            stack.enter_context(patch("app.api.v1.kb.get_minio", return_value=minio))
+            stack.enter_context(patch("app.api.v1.kb.get_arq_pool", return_value=queue))
+            stack.enter_context(patch("app.api.v1.kb.scan_document", AsyncMock()))
+            stack.enter_context(patch("app.core.audit_middleware._fire_audit", AsyncMock(return_value=True)))
             async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test") as client:
                 for slug in slugs:
                     response = await client.post("/api/v1/tenants/", headers=headers, json={

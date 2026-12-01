@@ -12,6 +12,40 @@ from app.services.rag.evaluation import RAGEvaluationService
 
 
 @pytest.mark.asyncio
+async def test_evaluation_stops_after_three_consecutive_retrieval_errors():
+    from app.core.exceptions import RetrievalError
+
+    cases = [SimpleNamespace(id=uuid.uuid4(), query=f"question {i}", language="fr",
+                             expected_document_ids=[], expects_abstention=True,
+                             human_faithfulness=None) for i in range(8)]
+    result = MagicMock()
+    result.scalars.return_value = cases
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    session.execute.return_value = result
+    session.add = MagicMock()
+    tenant = MagicMock()
+    tenant.db_session.return_value = session
+    retriever = MagicMock()
+    retriever.retrieve = AsyncMock(side_effect=[
+        RetrievalError("first"), RetrievalError("second"),
+        SimpleNamespace(chunks=[], is_confident=False),
+        RetrievalError("third"), RetrievalError("fourth"), RetrievalError("fifth"),
+    ])
+    with patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever):
+        run = await RAGEvaluationService().run(tenant, uuid.uuid4())
+    assert retriever.retrieve.await_count == 6
+    assert run.metrics["evaluated_cases"] == 1
+    assert run.metrics["retrieval_failed_cases"] == 5
+    assert run.metrics["not_attempted_cases"] == 2
+    assert run.metrics["invalid_label_cases"] == 0
+    assert run.metrics["skipped_cases"] == 7
+    assert [x["skipped_reason"] for x in run.metrics["case_results"][-2:]] == [
+        "retrieval_failure_limit", "retrieval_failure_limit"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_retrieval_failure_is_recorded_and_does_not_count_as_wrong_answer():
     from app.core.exceptions import RetrievalError
 

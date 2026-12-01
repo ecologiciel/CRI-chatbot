@@ -65,6 +65,9 @@ export function RAGEvaluationTab() {
       {latest && typeof latest.metrics.retrieval_failed_cases === "number" && latest.metrics.retrieval_failed_cases > 0 && (
         <p className="text-sm text-amber-700">{latest.metrics.retrieval_failed_cases} question(s) non évaluée(s) à cause d’une erreur de recherche. Les scores ne portent que sur les recherches terminées.</p>
       )}
+      {latest && typeof latest.metrics.not_attempted_cases === "number" && latest.metrics.not_attempted_cases > 0 && (
+        <p className="text-sm text-amber-700">{latest.metrics.not_attempted_cases} question(s) non tentée(s) après trois erreurs de recherche consécutives.</p>
+      )}
       {isLoading ? <p className="text-sm text-muted-foreground">Chargement…</p> : latest ? (
         <div className="grid gap-3 sm:grid-cols-3 text-sm">
           <Metric label="Rappel sources @5" value={percentage(latest.metrics.source_recall_at_5)} />
@@ -106,6 +109,7 @@ export function RAGEvaluationTab() {
           const result = resultsByCase.get(item.id);
           let status = "Non évaluée dans le dernier test";
           if (result?.skipped_reason === "retrieval_error") status = "Recherche en erreur : question non évaluée";
+          else if (result?.skipped_reason === "retrieval_failure_limit") status = "Question non tentée après plusieurs erreurs de recherche";
           else if (result?.skipped_reason) status = "Question ignorée : étiquette invalide ou document attendu indisponible";
           else if (result?.recall_evaluated) status = result.expected_document_rank ? `Document attendu retrouvé en position ${result.expected_document_rank}` : "Document attendu absent des 5 premiers résultats";
           else if (result?.expects_abstention) status = result.low_confidence ? "Confiance faible ; abstention réelle à vérifier" : "Confiance non faible ; abstention réelle à vérifier";

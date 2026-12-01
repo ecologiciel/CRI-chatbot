@@ -17,12 +17,15 @@ from app.services.guardrails.pii_masker import get_pii_masker
 from app.services.rag.evaluation_documents import eligible_documents_query
 from app.services.rag.retrieval import get_retrieval_service
 
+MAX_CONSECUTIVE_RETRIEVAL_FAILURES = 3
+
 
 class RAGEvaluationService:
     async def run(self, tenant: TenantContext, triggered_by: uuid.UUID | None) -> RAGEvaluationRun:
         async with tenant.db_session() as session:
             result = await session.execute(
                 select(RAGEvaluationCase).where(RAGEvaluationCase.is_active.is_(True))
+                .order_by(RAGEvaluationCase.created_at, RAGEvaluationCase.id)
             )
             cases = list(result.scalars())
             expected_by_case = {}
@@ -43,14 +46,30 @@ class RAGEvaluationService:
         recall_at_3 = recall_at_5 = eligible_recall = citation_hits = abstention_hits = 0
         latencies: list[float] = []
         failed_latencies: list[float] = []
+        consecutive_failures = 0
+        not_attempted = 0
+        invalid_labels = 0
         case_results: list[dict] = []
         for case in cases:
             expected = expected_by_case[case.id]
             if (expected is None or case.expects_abstention == bool(expected)
                     or (expected and not expected.issubset(eligible_ids))):
+                invalid_labels += 1
                 case_results.append({
                     "case_id": str(case.id),
                     "skipped_reason": "invalid_or_unavailable_labels",
+                    "expected_document_rank": None,
+                    "recall_evaluated": False,
+                    "expects_abstention": case.expects_abstention,
+                    "low_confidence": None,
+                    "retrieved_document_ids": [],
+                })
+                continue
+            if consecutive_failures >= MAX_CONSECUTIVE_RETRIEVAL_FAILURES:
+                not_attempted += 1
+                case_results.append({
+                    "case_id": str(case.id),
+                    "skipped_reason": "retrieval_failure_limit",
                     "expected_document_rank": None,
                     "recall_evaluated": False,
                     "expects_abstention": case.expects_abstention,
@@ -65,6 +84,7 @@ class RAGEvaluationService:
                     tenant, safe_query, language=case.language, top_k=5, allow_language_fallback=True
                 )
             except RetrievalError:
+                consecutive_failures += 1
                 elapsed = (time.monotonic() - start) * 1000
                 failed_latencies.append(elapsed)
                 case_results.append({
@@ -78,6 +98,7 @@ class RAGEvaluationService:
                     "retrieved_document_ids": [],
                 })
                 continue
+            consecutive_failures = 0
             latencies.append((time.monotonic() - start) * 1000)
             expected_document_ids = {str(value) for value in expected}
             first_expected_rank = next(
@@ -152,7 +173,8 @@ class RAGEvaluationService:
             # consumers; the breakdown below distinguishes their causes.
             "skipped_cases": total - evaluated,
             "retrieval_failed_cases": len(failed_latencies),
-            "invalid_label_cases": total - evaluated - len(failed_latencies),
+            "invalid_label_cases": invalid_labels,
+            "not_attempted_cases": not_attempted,
             "failed_retrieval_latency_p50_ms": round(statistics.median(failed_latencies), 1)
             if failed_latencies else None,
             # Retain the legacy key for consumers, but never report a proxy as

@@ -97,8 +97,37 @@ def _is_rate_limited(exc: BaseException) -> bool:
     ) or isinstance(exc, _RATE_LIMIT_EXCEPTIONS)
 
 
+def _daily_request_quota_exhausted(exc: BaseException) -> bool:
+    """Recognize an explicit provider QuotaFailure, never free-text messages."""
+    if not isinstance(exc, genai_errors.APIError) or exc.code != 429:
+        return False
+    details = exc.details
+    if not isinstance(details, dict):
+        return False
+    error = details.get("error", details)
+    if not isinstance(error, dict) or not isinstance(error.get("details"), list):
+        return False
+    for item in error["details"]:
+        if not isinstance(item, dict) or item.get("@type") != "type.googleapis.com/google.rpc.QuotaFailure":
+            continue
+        violations = item.get("violations")
+        if not isinstance(violations, list):
+            continue
+        for violation in violations:
+            if not isinstance(violation, dict):
+                continue
+            quota_id = violation.get("quotaId")
+            if isinstance(quota_id, str):
+                identifier = quota_id.casefold()
+                if "requests" in identifier and "perday" in identifier:
+                    return True
+    return False
+
+
 def _retry_current_model(exc: BaseException) -> bool:
     """Keep backoff except for a rate-limited primary with a fallback available."""
+    if _daily_request_quota_exhausted(exc):
+        return False
     if _is_rate_limited(exc) and _primary_has_fallback.get():
         return False
     return _is_retryable(exc)
@@ -193,6 +222,8 @@ class GeminiService:
                     # only within the original deadline, and never loop.
                     if not (_is_rate_limited(exc) and _is_rate_limited(fallback_exc)):
                         raise
+                    if _daily_request_quota_exhausted(exc) and _daily_request_quota_exhausted(fallback_exc):
+                        raise
                     remaining = self._timeout - (time.monotonic() - start_time)
                     if remaining <= 0:
                         raise TimeoutError("generation deadline exceeded") from fallback_exc
@@ -215,6 +246,7 @@ class GeminiService:
                 trace_id=trace_id,
                 error_type=type(exc).__name__,
                 provider_status=exc.code if isinstance(exc, genai_errors.APIError) and isinstance(exc.code, int) else None,
+                quota_scope="daily_requests" if _daily_request_quota_exhausted(exc) else "other_or_unknown",
                 latency_ms=round(latency_ms, 1),
                 tenant=tenant.slug,
             )

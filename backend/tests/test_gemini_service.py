@@ -294,6 +294,81 @@ async def test_both_models_stay_limited_attempts_are_bounded(gemini_service):
     assert models == [service._model] + ["fallback"] * 3 + [service._model] * 3
 
 
+def _quota_error(quota_id: str, *, code: int = 429):
+    from google.genai.errors import ClientError
+
+    return ClientError(code, {"error": {"details": [{
+        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+        "violations": [{"quotaId": quota_id}],
+    }]}})
+
+
+@pytest.mark.parametrize(("quota_id", "code", "expected"), [
+    ("GenerateRequestsPerDayPerProjectPerModel-FreeTier", 429, True),
+    ("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", 429, False),
+    ("GenerateTokensPerDayPerProjectPerModel-FreeTier", 429, False),
+    ("GenerateRequestsPerDayPerProjectPerModel-FreeTier", 403, False),
+])
+def test_daily_quota_recognition_is_limited_to_structured_request_violations(quota_id, code, expected):
+    from app.services.ai.gemini import _daily_request_quota_exhausted
+
+    assert _daily_request_quota_exhausted(_quota_error(quota_id, code=code)) is expected
+
+
+def test_daily_quota_does_not_trust_free_text_or_malformed_details():
+    from google.genai.errors import ClientError
+
+    from app.services.ai.gemini import _daily_request_quota_exhausted
+
+    spoof = ClientError(429, {"error": {"message": "GenerateRequestsPerDay secret"}})
+    malformed = ClientError(429, {"error": {"details": [None, {"violations": "bad"}]}})
+    assert not _daily_request_quota_exhausted(spoof)
+    assert not _daily_request_quota_exhausted(malformed)
+
+
+@pytest.mark.asyncio
+async def test_both_daily_quotas_exhausted_do_not_retry_same_models(gemini_service):
+    service, client = gemini_service
+    service._fallback_model = "fallback"
+    service._logger = MagicMock()
+
+    async def limited(**kwargs):
+        raise _quota_error("GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+
+    client.aio.models.generate_content = AsyncMock(side_effect=limited)
+    with pytest.raises(GeminiError):
+        await service.generate(GeminiRequest(contents="question"), TEST_TENANT)
+    models = [call.kwargs["model"] for call in client.aio.models.generate_content.await_args_list]
+    assert models == [service._model, "fallback"]
+    assert service._logger.error.call_args.kwargs["quota_scope"] == "daily_requests"
+
+
+@pytest.mark.asyncio
+async def test_primary_daily_limit_can_still_use_available_fallback(gemini_service):
+    service, client = gemini_service
+    service._fallback_model = "fallback"
+    service._track_cost = AsyncMock()
+    client.aio.models.generate_content = AsyncMock(side_effect=[
+        _quota_error("GenerateRequestsPerDayPerProjectPerModel-FreeTier"),
+        _make_mock_response("fallback response"),
+    ])
+    result = await service.generate(GeminiRequest(contents="question"), TEST_TENANT)
+    assert result.text == "fallback response"
+    models = [call.kwargs["model"] for call in client.aio.models.generate_content.await_args_list]
+    assert models == [service._model, "fallback"]
+
+
+@pytest.mark.asyncio
+async def test_daily_limit_without_fallback_does_not_retry(gemini_service):
+    service, client = gemini_service
+    client.aio.models.generate_content = AsyncMock(
+        side_effect=_quota_error("GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+    )
+    with pytest.raises(GeminiError):
+        await service.generate(GeminiRequest(contents="question"), TEST_TENANT)
+    assert client.aio.models.generate_content.await_count == 1
+
+
 @pytest.mark.asyncio
 async def test_rate_limit_policy_is_isolated_between_concurrent_requests(gemini_service):
     import asyncio

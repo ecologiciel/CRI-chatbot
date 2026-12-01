@@ -60,6 +60,9 @@ async def test_http_creates_isolated_institution_resources():
         with patch("app.core.rbac.get_session_factory", return_value=factory), \
              patch("app.core.tenant.get_session_factory", return_value=factory), \
              patch("app.api.v1.admins.get_session_factory", return_value=factory), \
+             patch("app.api.v1.tenant.get_session_factory", return_value=factory), \
+             patch("app.api.v1.public_chat.get_session_factory", return_value=factory), \
+             patch("app.api.v1.public_chat.get_redis", return_value=redis), \
              patch("app.services.auth.service.get_session_factory", return_value=factory), \
              patch("app.services.auth.service.get_redis", return_value=redis), \
              patch("app.services.auth.jwt.get_redis", return_value=redis), \
@@ -132,13 +135,14 @@ async def test_http_creates_isolated_institution_resources():
                         scoped = {"Authorization": "Bearer " + login.json()["access_token"],
                                   "X-Tenant-ID": str(tenant_id)}
                         upload = await client.post("/api/v1/kb/documents", headers=scoped,
-                            data={"title": "Source fixture", "language": "fr"},
+                            data={"title": f"Source fixture {index}", "language": "fr"},
                             files={"file": ("source.txt", f"Synthetic source uniquely for institution {index}".encode(), "text/plain")})
                         assert upload.status_code == 202, upload.text
                         document_id = upload.json()["id"]
                         document_ids.append(document_id)
                         approved = await client.post(f"/api/v1/kb/documents/{document_id}/validate", headers=scoped,
-                            json={"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1"})
+                            json={"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1",
+                                  "source_url": f"https://example.com/fixture/{index}"})
                         assert approved.status_code == 202, approved.text
                     from app.core.tenant import TenantContext
                     tenants = [TenantContext(tenant_ids[i], slugs[i], "Fixture", "active", None) for i in (0, 1)]
@@ -164,6 +168,45 @@ async def test_http_creates_isolated_institution_resources():
                             found = await retrieval.retrieve(tenant, "question", language="fr")
                             assert [chunk.document_id for chunk in found.chunks] == [document_ids[i]]
                             assert f"institution {i}" in found.chunks[0].content
+                        # Publish explicitly; a fresh institution is not public by default.
+                        assert (await client.post(f"/api/v1/public/{slugs[0]}/session")).status_code == 404
+                        denied = await client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=tenant_headers,
+                                                    json={"public_config": {"web_enabled": True}})
+                        assert denied.status_code == 403
+                        for tenant_id in tenant_ids:
+                            enabled = await client.patch(f"/api/v1/tenants/{tenant_id}", headers=headers,
+                                json={"public_config": {"web_enabled": True}})
+                            assert enabled.status_code == 200
+                        from app.schemas.ai import GeminiResponse
+                        from app.schemas.rag import GenerationRequest
+                        from app.services.rag.generation import GenerationService
+
+                        provider = AsyncMock()
+                        async def fake_generate(request, tenant):
+                            index = slugs.index(tenant.slug)
+                            assert f"institution {index}" in request.contents
+                            assert f"institution {1 - index}" not in request.contents
+                            return GeminiResponse(text=f"Réponse fixture {index}", input_tokens=1,
+                                                  output_tokens=1, total_tokens=2, model="fixture", latency_ms=1)
+                        provider.generate.side_effect = fake_generate
+                        with patch("app.services.rag.generation.get_retrieval_service", return_value=retrieval), \
+                             patch("app.services.rag.generation.get_gemini_service", return_value=provider), \
+                             patch("app.services.rag.generation.get_language_service", return_value=AsyncMock()):
+                            generation = GenerationService()
+                        async def fixture_graph(*, tenant, query, **kwargs):
+                            answer = await generation.generate(tenant, GenerationRequest(query=query, language="fr"))
+                            return {"response": answer.answer, "sources": answer.sources,
+                                    "chunk_ids": answer.chunk_ids, "confidence": answer.confidence, "language": "fr"}
+                        with patch("app.api.v1.public_chat.run_conversation", side_effect=fixture_graph):
+                            async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="https://test") as public:
+                                for i, slug in enumerate(slugs):
+                                    session = await public.post(f"/api/v1/public/{slug}/session")
+                                    assert session.status_code == 200
+                                    reply = await public.post(f"/api/v1/public/{slug}/messages", json={"message": "Quelle est la source ?", "language": "fr"})
+                                    assert reply.status_code == 200, reply.text
+                                    assert reply.json()["answer"] == f"Réponse fixture {i}"
+                                    assert [source["title"] for source in reply.json()["sources"]] == [f"Source fixture {i}"]
+                                    assert [source["url"] for source in reply.json()["sources"]] == [f"https://example.com/fixture/{i}"]
     finally:
         await queue.aclose()
         await qdrant.close()

@@ -71,7 +71,7 @@ class TenantMiddleware(BaseHTTPMiddleware):
         # Extract tenant ID from header
         tenant_id = request.headers.get("X-Tenant-ID")
         if not tenant_id:
-            logger.warning("missing_tenant_header", path=path, method=request.method)
+            logger.warning("missing_tenant_header")
             return JSONResponse(
                 status_code=400,
                 content={"detail": "X-Tenant-ID header is required"},
@@ -84,14 +84,10 @@ class TenantMiddleware(BaseHTTPMiddleware):
             logger.info(
                 "tenant_resolved",
                 tenant_slug=tenant_context.slug,
-                path=path,
-                method=request.method,
             )
         except TenantNotFoundError as exc:
             logger.warning(
                 "tenant_not_found",
-                identifier=tenant_id,
-                path=path,
             )
             return JSONResponse(
                 status_code=404,
@@ -100,9 +96,6 @@ class TenantMiddleware(BaseHTTPMiddleware):
         except TenantInactiveError as exc:
             logger.warning(
                 "tenant_inactive",
-                identifier=tenant_id,
-                path=path,
-                details=exc.details,
             )
             return JSONResponse(
                 status_code=403,
@@ -111,10 +104,7 @@ class TenantMiddleware(BaseHTTPMiddleware):
         except Exception as exc:
             logger.error(
                 "tenant_resolution_failed",
-                identifier=tenant_id,
-                path=path,
-                error=str(exc),
-                exc_info=True,
+                error_type=type(exc).__name__,
             )
             return JSONResponse(
                 status_code=500,

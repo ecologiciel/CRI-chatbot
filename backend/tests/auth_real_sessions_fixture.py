@@ -1,10 +1,12 @@
 """HTTP auth/session isolation with disposable PostgreSQL and Redis only."""
 import asyncio
 import uuid
+from unittest.mock import patch
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from httpx import ASGITransport, AsyncClient
+from redis.exceptions import RedisError
 from sqlalchemy import text
 
 from app.api.v1.auth import router
@@ -15,6 +17,7 @@ from app.core.redis import close_redis, init_redis
 from app.models.tenant import Tenant  # noqa: F401  (register ORM relationship)
 from app.services.auth.jwt import JWTManager
 from app.services.auth.service import AuthService
+from app.services.auth.session_manager import get_session_manager
 
 
 async def main():
@@ -79,6 +82,22 @@ async def main():
             assert not await JWTManager.is_refresh_token_valid(stale["jti"])
             assert (await client.get("/auth/me", headers={"Authorization": "Bearer " + new_tokens["access_token"]})).status_code == 200
             assert (await client.post("/auth/refresh", json={"refresh_token": new_tokens["refresh_token"]})).status_code == 200
+            uncertain_login = await client.post("/auth/login", json={"email": "fixture0@example.com", "password": "Fixture-password-42!"})
+            assert uncertain_login.status_code == 200
+            uncertain = uncertain_login.json()
+            manager = get_session_manager()
+            original = manager.invalidate_matching_refresh_session
+
+            async def committed_then_disconnected(*args, **kwargs):
+                await original(*args, **kwargs)
+                raise RedisError("synthetic connection loss")
+
+            with patch.object(manager, "invalidate_matching_refresh_session", side_effect=committed_then_disconnected):
+                response = await client.post("/auth/logout", headers={"Authorization": "Bearer " + uncertain["access_token"]},
+                                             json={"refresh_token": uncertain["refresh_token"]})
+            assert response.status_code == 503 and "synthetic" not in response.text
+            assert (await client.get("/auth/me", headers={"Authorization": "Bearer " + uncertain["access_token"]})).status_code == 401
+            print("PASS: ambiguous Redis disconnect reports unconfirmed logout without leaking internals")
         print("PASS: delayed logout cannot revoke a newer session of the same account")
         print("PASS: real PostgreSQL/Redis HTTP sessions reject cross-account logout and preserve the other account")
     finally:

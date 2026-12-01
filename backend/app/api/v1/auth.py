@@ -9,8 +9,9 @@ from __future__ import annotations
 import uuid
 
 import structlog
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
+from redis.exceptions import RedisError
 from sqlalchemy import select
 
 from app.core.database import get_session_factory
@@ -125,7 +126,11 @@ async def logout(
         raise AuthenticationError("Invalid token: missing session")
 
     service = AuthService()
-    await service.logout(jti, admin_id=admin.sub, refresh_session_id=sid)
+    try:
+        await service.logout(jti, admin_id=admin.sub, refresh_session_id=sid)
+    except (RedisError, TimeoutError, OSError):
+        # The command may have committed before the connection was lost.
+        raise HTTPException(status_code=503, detail="Déconnexion non confirmée par le serveur.") from None
 
     logger.info("admin_logout", admin_id=admin.sub)
     return Response(status_code=204)

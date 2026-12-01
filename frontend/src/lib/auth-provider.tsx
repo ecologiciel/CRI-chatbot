@@ -180,7 +180,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await apiClient.logout(refreshToken);
       }
     } catch {
-      // Ignore logout API errors — we clear tokens regardless
+      // Local credentials are cleared, but a failed response does not prove
+      // that the server revoked the session.
+      sessionStorage.setItem("cri_logout_unconfirmed", "1");
     }
     clearTokens();
     // Clear in-memory query data before another account signs in.

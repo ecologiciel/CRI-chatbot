@@ -23,6 +23,14 @@ type LoginFormValues = z.infer<typeof loginSchema>;
 export default function LoginPage() {
   const router = useRouter();
   const { login, admin, isAuthenticated, isLoading: authLoading } = useAuth();
+  const [logoutUnconfirmed, setLogoutUnconfirmed] = React.useState(false);
+
+  React.useEffect(() => {
+    if (sessionStorage.getItem("cri_logout_unconfirmed") === "1") {
+      setLogoutUnconfirmed(true);
+      sessionStorage.removeItem("cri_logout_unconfirmed");
+    }
+  }, []);
 
   const {
     register,
@@ -79,6 +87,7 @@ export default function LoginPage() {
 
   return (
     <Card className="w-full max-w-[420px] shadow-elevated">
+      {logoutUnconfirmed && <p role="alert" className="mx-4 mt-4 rounded-md bg-amber-50 p-3 text-sm text-amber-900">Déconnexion locale effectuée, mais le serveur n’a pas confirmé la fermeture de la session. Reconnectez-vous puis déconnectez-vous à nouveau, ou contactez l’administrateur.</p>}
       <CardHeader className="items-center space-y-4 pb-2">
         <div className="flex items-center gap-3">
           <Building2 className="h-12 w-12 text-primary" strokeWidth={1.5} />

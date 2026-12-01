@@ -300,6 +300,25 @@ class TestMeEndpoint:
 
 class TestLogoutEndpoint:
     @pytest.mark.asyncio
+    async def test_logout_reports_unknown_on_redis_error_without_exposing_details(self):
+        from redis.exceptions import RedisError
+
+        payload = _make_token_payload()
+        app.dependency_overrides[get_current_admin] = lambda: payload
+        try:
+            with patch("app.api.v1.auth.JWTManager.verify_token", return_value={
+                "type": "refresh", "jti": str(uuid.uuid4()), "sub": payload.sub, "sid": "fixture"
+            }), patch("app.api.v1.auth.AuthService") as mock_service:
+                mock_service.return_value.logout = AsyncMock(side_effect=RedisError("synthetic-secret"))
+                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                    response = await client.post("/api/v1/auth/logout", json={"refresh_token": "synthetic"})
+                assert response.status_code == 503
+                assert "synthetic-secret" not in response.text
+                assert "non confirmée" in response.text
+        finally:
+            app.dependency_overrides.pop(get_current_admin, None)
+
+    @pytest.mark.asyncio
     async def test_logout_rejects_another_accounts_refresh_token(self):
         payload = _make_token_payload()
         app.dependency_overrides[get_current_admin] = lambda: payload

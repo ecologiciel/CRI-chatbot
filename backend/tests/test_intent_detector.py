@@ -370,6 +370,19 @@ class TestIntentDetector:
         assert result["is_safe"] is True
 
     @pytest.mark.asyncio
+    async def test_unexpected_classifier_output_is_not_logged(self, intent_detector, mock_gemini):
+        """A provider can echo sensitive text rather than an intent label."""
+        from unittest.mock import MagicMock
+
+        secret = "synthetic-citizen-secret-4587"
+        mock_gemini.classify_intent.return_value = secret
+        intent_detector._logger = MagicMock()
+        result = await intent_detector.detect(_make_state(query="Question institutionnelle ?"), TEST_TENANT)
+        assert result["intent"] == "faq"
+        assert secret not in repr(intent_detector._logger.mock_calls)
+        assert "intent_unknown_fallback" in repr(intent_detector._logger.mock_calls)
+
+    @pytest.mark.asyncio
     async def test_detect_arabic_language(self, intent_detector, mock_gemini, mock_language):
         """Arabic message is detected and intent classified."""
         mock_language.detect.return_value = _make_language_result(

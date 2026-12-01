@@ -223,7 +223,6 @@ class IntentDetector:
         if intent not in IntentType.ALL:
             self._logger.info(
                 "intent_unknown_fallback",
-                raw_intent=intent,
                 fallback=IntentType.FAQ,
                 tenant=tenant.slug,
             )

@@ -1,4 +1,5 @@
 """Provision two tenants via authenticated HTTP on disposable real services."""
+import asyncio
 import os
 import uuid
 from unittest.mock import AsyncMock, patch
@@ -6,6 +7,8 @@ from urllib.parse import urlparse
 
 import pytest
 import redis.asyncio as aioredis
+from arq import create_pool
+from arq.connections import RedisSettings
 from httpx import ASGITransport, AsyncClient
 from miniopy_async import Minio
 from qdrant_client import AsyncQdrantClient
@@ -16,9 +19,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.main import app
 from app.models.admin import Admin
 from app.models.enums import AdminRole
+from app.models.kb import KBDocument
 from app.models.tenant_key import TenantKey
 from app.services.auth.jwt import JWTManager
 from app.services.auth.session_manager import SessionManager
+from app.services.rag.retrieval import RetrievalService
 
 DB_URL = os.getenv("TEST_PROVISION_DB_URL")
 REDIS_URL = os.getenv("TEST_PROVISION_REDIS_URL")
@@ -36,6 +41,7 @@ async def test_http_creates_isolated_institution_resources():
     factory = async_sessionmaker(engine, expire_on_commit=False)
     redis = aioredis.from_url(REDIS_URL, decode_responses=True)
     manager = SessionManager(redis)
+    queue = await create_pool(RedisSettings(host="fixture-redis", port=6379))
     qdrant = AsyncQdrantClient(url="http://fixture-qdrant:6333")
     minio = Minio("fixture-minio:9000", access_key="fixtureuser", secret_key="fixture-pass", secure=False)
     admin_id = uuid.uuid4()
@@ -62,6 +68,9 @@ async def test_http_creates_isolated_institution_resources():
              patch("app.services.tenant.provisioning.get_redis", return_value=redis), \
              patch("app.services.tenant.provisioning.get_qdrant", return_value=qdrant), \
              patch("app.services.tenant.provisioning.get_minio", return_value=minio), \
+             patch("app.api.v1.kb.get_minio", return_value=minio), \
+             patch("app.api.v1.kb.get_arq_pool", return_value=queue), \
+             patch("app.api.v1.kb.scan_document", AsyncMock()), \
              patch("app.core.audit_middleware._fire_audit", AsyncMock(return_value=True)):
             async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test") as client:
                 for slug in slugs:
@@ -115,7 +124,48 @@ async def test_http_creates_isolated_institution_resources():
                 )
                 assert other_admins.status_code == 200
                 assert [item["email"] for item in other_admins.json()["items"]] == [emails[0]]
+                if os.getenv("TEST_PROVISION_WITH_WORKER") == "1":
+                    document_ids = []
+                    for index, (tenant_id, email) in enumerate(zip(tenant_ids, emails, strict=True)):
+                        login = await client.post("/api/v1/auth/login", json={"email": email, "password": password})
+                        assert login.status_code == 200
+                        scoped = {"Authorization": "Bearer " + login.json()["access_token"],
+                                  "X-Tenant-ID": str(tenant_id)}
+                        upload = await client.post("/api/v1/kb/documents", headers=scoped,
+                            data={"title": "Source fixture", "language": "fr"},
+                            files={"file": ("source.txt", f"Synthetic source uniquely for institution {index}".encode(), "text/plain")})
+                        assert upload.status_code == 202, upload.text
+                        document_id = upload.json()["id"]
+                        document_ids.append(document_id)
+                        approved = await client.post(f"/api/v1/kb/documents/{document_id}/validate", headers=scoped,
+                            json={"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1"})
+                        assert approved.status_code == 202, approved.text
+                    from app.core.tenant import TenantContext
+                    tenants = [TenantContext(tenant_ids[i], slugs[i], "Fixture", "active", None) for i in (0, 1)]
+                    async def wait_for_indexing():
+                        while True:
+                            states = []
+                            for tenant, document_id in zip(tenants, document_ids, strict=True):
+                                async with tenant.db_session() as session:
+                                    document = await session.get(KBDocument, uuid.UUID(document_id))
+                                    states.append(document.status.value)
+                            if states == ["indexed", "indexed"]:
+                                return
+                            if "error" in states:
+                                raise AssertionError("Worker rejected fixture document")
+                            await asyncio.sleep(0.2)
+                    await asyncio.wait_for(wait_for_indexing(), timeout=50)
+                    embedding = AsyncMock()
+                    embedding.embed_single.return_value = [0.1] * 768
+                    with patch("app.services.rag.retrieval.get_qdrant", return_value=qdrant), \
+                         patch("app.services.rag.retrieval.get_embedding_service", return_value=embedding):
+                        retrieval = RetrievalService()
+                        for i, tenant in enumerate(tenants):
+                            found = await retrieval.retrieve(tenant, "question", language="fr")
+                            assert [chunk.document_id for chunk in found.chunks] == [document_ids[i]]
+                            assert f"institution {i}" in found.chunks[0].content
     finally:
+        await queue.aclose()
         await qdrant.close()
         await redis.aclose()
         await engine.dispose()

@@ -136,6 +136,8 @@ async def test_http_creates_isolated_institution_resources():
                         assert login.status_code == 200
                         scoped = {"Authorization": "Bearer " + login.json()["access_token"],
                                   "X-Tenant-ID": str(tenant_id)}
+                        if index == 0:
+                            tenant_headers = scoped
                         upload = await client.post("/api/v1/kb/documents", headers=scoped,
                             data={"title": f"Source fixture {index}", "language": "fr"},
                             files={"file": ("source.txt", f"Synthetic source uniquely for institution {index}".encode(), "text/plain")})

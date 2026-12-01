@@ -301,6 +301,28 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             assert (await asyncio.wait_for(update, timeout=10)).status_code == 200
             assert (await client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=headers,
                 json={"public_config": {"web_enabled": True}})).status_code == 200
+            # A source that becomes ineligible while the provider is running
+            # must not support a delivered answer or appear as a citation.
+            from app.models.enums import KBDocumentStatus
+            source_turn = asyncio.create_task(public.post(f"/api/v1/public/{slugs[0]}/messages",
+                json={"message": "Quelle est la source ? PAUSE_TEST", "language": "fr"}))
+            try:
+                await asyncio.wait_for(generation_started.wait(), timeout=10)
+                async with context.db_session() as session:
+                    source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
+                    assert source is not None
+                    source.status = KBDocumentStatus.expired
+            finally:
+                finish_generation.set()
+            stale = await asyncio.wait_for(source_turn, timeout=10)
+            assert stale.status_code == 200
+            assert stale.json()["answer"] != "Réponse fixture 0"
+            assert stale.json()["sources"] == []
+            async with context.db_session() as session:
+                source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
+                source.status = KBDocumentStatus.indexed
+            generation_started.clear()
+            finish_generation.clear()
             async with context.db_session() as session:
                 outbound_before = await session.scalar(select(func.count()).select_from(Message).where(Message.direction == MessageDirection.outbound))
             pending = asyncio.create_task(public.post(f"/api/v1/public/{slugs[0]}/messages",

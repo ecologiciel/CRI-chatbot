@@ -88,7 +88,7 @@ async def test_authenticated_http_cannot_cross_document_tenant_boundary():
                 assert switched.status_code == 403
                 assert (await client.get(f"/api/v1/kb/documents/{doc_a}", headers=headers_b)).status_code == 404
                 assert (await client.get(f"/api/v1/kb/documents/{doc_a}/file", headers=headers_b)).status_code == 404
-                evidence = {"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1"}
+                evidence = {"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1", "external_ai_authorized": True}
                 assert (await client.post(f"/api/v1/kb/documents/{doc_a}/validate", headers=headers_b, json=evidence)).status_code == 404
                 assert (await client.post(f"/api/v1/kb/documents/{doc_a}/reindex", headers=headers_b)).status_code == 404
                 assert (await client.delete(f"/api/v1/kb/documents/{doc_a}", headers=headers_b)).status_code == 404

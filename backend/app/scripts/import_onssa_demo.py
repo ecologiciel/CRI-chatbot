@@ -154,6 +154,9 @@ async def main() -> int:
             print("ONSSA corpus import disabled; use the back-office to upload reviewed documents")
             return 0
 
+        if os.environ.get("DEMO_AUTHORIZE_EXTERNAL_AI", "").strip().lower() not in {"1", "true", "yes"}:
+            raise ValueError("Corpus import requires explicit DEMO_AUTHORIZE_EXTERNAL_AI=true authorization")
+
         tenant_headers = {**headers, "X-Tenant-ID": onssa["id"]}
         existing_docs = await _request(
             client,
@@ -207,6 +210,7 @@ async def main() -> int:
                 f"/api/v1/kb/documents/{document['id']}/validate",
                 headers=tenant_headers,
                 json={
+                    "external_ai_authorized": True,
                     "source_authority": manifest["source_authority"],
                     "source_reference": source["title"],
                     "source_version": version,

@@ -148,6 +148,7 @@ export function DocumentTable() {
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [page, setPage] = useState(1);
   const [selectedDocument, setSelectedDocument] = useState<KBDocument | null>(null);
+  const [authorizedDocumentId, setAuthorizedDocumentId] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const api = useApiClient();
   const { data: categories = [] } = useDocumentCategories();
@@ -189,6 +190,10 @@ export function DocumentTable() {
   }
 
   function handleValidate(doc: (typeof documents)[number]) {
+    if (authorizedDocumentId !== doc.id) {
+      toast.error("Confirmez l'autorisation de transmission au fournisseur d'IA.");
+      return;
+    }
     if (!doc.source_authority?.trim() || !doc.source_reference?.trim() || !doc.source_version?.trim()) {
       toast.error("Renseignez l'autorité, la référence et la version. La date de publication est facultative si elle est inconnue.");
       return;
@@ -197,9 +202,9 @@ export function DocumentTable() {
       toast.error("Indiquez une URL de source HTTP ou HTTPS valide.");
       return;
     }
-    validateDoc.mutate(doc, {
-      onSuccess: () => { toast.success(`Document "${doc.title}" validé et envoyé à l'indexation`); setSelectedDocument(null); },
-      onError: () => toast.error("Les métadonnées de preuve sont incomplètes"),
+    validateDoc.mutate({document: doc, externalAiAuthorized: true}, {
+      onSuccess: () => { toast.success(`Document "${doc.title}" validé et envoyé à l'indexation`); setAuthorizedDocumentId(null); setSelectedDocument(null); },
+      onError: () => toast.error("Validation impossible", { description: "Vérifiez les métadonnées et l'autorisation de transmission, puis réessayez." }),
     });
   }
 
@@ -474,7 +479,7 @@ export function DocumentTable() {
         )}
       </div>
 
-      <Dialog open={selectedDocument !== null} onOpenChange={(open) => { if (!open) setSelectedDocument(null); }}>
+      <Dialog open={selectedDocument !== null} onOpenChange={(open) => { if (!open) { setAuthorizedDocumentId(null); setSelectedDocument(null); } }}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>{selectedDocument?.title || "Document"}</DialogTitle>
@@ -483,6 +488,13 @@ export function DocumentTable() {
           {selectedDocument && (
             <div className="space-y-4 text-sm">
               {canValidate && selectedDocument.status === "pending_validation" && <DocumentAiNotice />}
+              {canValidate && selectedDocument.status === "pending_validation" && (
+                <label className="flex items-start gap-2">
+                  <input type="checkbox" checked={authorizedDocumentId === selectedDocument.id}
+                    onChange={(event) => setAuthorizedDocumentId(event.target.checked ? selectedDocument.id : null)} />
+                  <span>J’ai vérifié que ce document peut être transmis au fournisseur d’IA externe pour son indexation et les réponses.</span>
+                </label>
+              )}
               <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {[
                   ["Catégorie", selectedDocument.category],
@@ -535,7 +547,7 @@ export function DocumentTable() {
                   <Download className="me-2 h-4 w-4" />{downloading ? "Vérification…" : "Télécharger le fichier"}
                 </Button>
                 {canValidate && selectedDocument.status === "pending_validation" && (
-                  <Button onClick={() => handleValidate(selectedDocument)} disabled={validateDoc.isPending}>
+                  <Button onClick={() => handleValidate(selectedDocument)} disabled={validateDoc.isPending || authorizedDocumentId !== selectedDocument.id}>
                     {validateDoc.isPending ? "Validation…" : "Valider et indexer"}
                   </Button>
                 )}

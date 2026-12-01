@@ -163,7 +163,7 @@ async def test_http_creates_isolated_institution_resources():
                         document_ids.append(document_id)
                         approved = await client.post(f"/api/v1/kb/documents/{document_id}/validate", headers=scoped,
                             json={"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1",
-                                  "source_url": f"https://example.com/fixture/{index}"})
+                                  "external_ai_authorized": True, "source_url": f"https://example.com/fixture/{index}"})
                         assert approved.status_code == 202, approved.text
                     from app.core.tenant import TenantContext
                     tenants = [TenantContext(tenant_ids[i], slugs[i], "Fixture", "active", None) for i in (0, 1)]

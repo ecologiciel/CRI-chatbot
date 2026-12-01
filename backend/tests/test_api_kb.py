@@ -318,6 +318,7 @@ class TestListDocuments:
                             "source_authority": "ONSSA",
                             "source_reference": "Guide",
                             "source_version": "v1",
+                            "external_ai_authorized": True,
                             "published_at": "2026-11-26",
                         },
                         headers=_headers(),

@@ -131,6 +131,7 @@ class RAGEvaluationService:
             await session.refresh(run)
 
         recall_at_3 = recall_at_5 = eligible_recall = citation_hits = abstention_hits = 0
+        document_recall_at_3 = document_recall_at_5 = 0.0
         latencies: list[float] = []
         failed_latencies: list[float] = []
         consecutive_failures = 0
@@ -216,22 +217,20 @@ class RAGEvaluationService:
                 ),
                 None,
             )
+            matched_3: set[str] = set()
+            matched_5: set[str] = set()
             if expected_document_ids and not case.expects_abstention:
                 eligible_recall += 1
-                recall_at_3 += int(
-                    bool(
-                        expected_document_ids.intersection(
-                            chunk.document_id for chunk in retrieval.chunks[:3]
-                        )
-                    )
+                matched_3 = expected_document_ids.intersection(
+                    chunk.document_id for chunk in retrieval.chunks[:3]
                 )
-                recall_at_5 += int(
-                    bool(
-                        expected_document_ids.intersection(
-                            chunk.document_id for chunk in retrieval.chunks[:5]
-                        )
-                    )
+                matched_5 = expected_document_ids.intersection(
+                    chunk.document_id for chunk in retrieval.chunks[:5]
                 )
+                recall_at_3 += int(bool(matched_3))
+                recall_at_5 += int(bool(matched_5))
+                document_recall_at_3 += len(matched_3) / len(expected_document_ids)
+                document_recall_at_5 += len(matched_5) / len(expected_document_ids)
             citations = [
                 chunk
                 for chunk in retrieval.chunks
@@ -250,6 +249,9 @@ class RAGEvaluationService:
                     "case_id": str(case.id),
                     "expected_document_rank": first_expected_rank,
                     "recall_evaluated": bool(expected_document_ids and not case.expects_abstention),
+                    "expected_document_count": len(expected_document_ids),
+                    "matched_expected_document_count_at_3": len(matched_3) if expected_document_ids else None,
+                    "matched_expected_document_count_at_5": len(matched_5) if expected_document_ids else None,
                     "expects_abstention": case.expects_abstention,
                     "low_confidence": predicted_abstention,
                     "retrieved_document_ids": list(
@@ -268,6 +270,13 @@ class RAGEvaluationService:
             "source_recall_at_5": round(recall_at_5 / eligible_recall, 4)
             if eligible_recall
             else None,
+            # The historical keys above count cases with at least one hit.
+            # These new keys distinguish that hit rate from macro recall of
+            # all labelled documents; labels still require human review.
+            "source_hit_rate_at_3": round(recall_at_3 / eligible_recall, 4) if eligible_recall else None,
+            "source_hit_rate_at_5": round(recall_at_5 / eligible_recall, 4) if eligible_recall else None,
+            "source_document_recall_at_3": round(document_recall_at_3 / eligible_recall, 4) if eligible_recall else None,
+            "source_document_recall_at_5": round(document_recall_at_5 / eligible_recall, 4) if eligible_recall else None,
             "recall_evaluated_cases": eligible_recall,
             # This counts cases with at least one retrieved passage whose
             # provenance metadata is complete. It does not inspect answers.

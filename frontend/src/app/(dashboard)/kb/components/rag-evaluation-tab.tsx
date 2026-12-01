@@ -48,7 +48,7 @@ export function RAGEvaluationTab() {
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="font-heading font-semibold flex items-center gap-2"><BarChart3 className="h-4 w-4" /> Évaluation RAG</h2>
-          <p className="text-sm text-muted-foreground mt-1">Mesures indicatives : la provenance ne garantit pas la justesse d’une citation et le seuil de confiance ne mesure pas les abstentions réelles.</p>
+          <p className="text-sm text-muted-foreground mt-1">Mesures de recherche indicatives : retrouver une source ne prouve pas qu’une réponse ou une citation est correcte. Les documents attendus doivent être vérifiés par un humain ; le seuil de confiance ne mesure pas les abstentions réelles.</p>
         </div>
         <Button size="sm" disabled={runEvaluation.isPending} onClick={() => runEvaluation.mutate(undefined, {
           onSuccess: () => toast.success("Évaluation terminée"),
@@ -75,8 +75,9 @@ export function RAGEvaluationTab() {
         <p className="text-sm text-amber-700">{latest.metrics.not_attempted_cases} question(s) non tentée(s) après arrêt de la série (erreurs répétées ou temps limite).</p>
       )}
       {isLoading ? <p className="text-sm text-muted-foreground">Chargement…</p> : latest ? (
-        <div className="grid gap-3 sm:grid-cols-3 text-sm">
-          <Metric label="Rappel sources @5" value={percentage(latest.metrics.source_recall_at_5)} />
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-sm">
+          <Metric label="Cas avec au moins une source attendue @5" value={percentage(latest.metrics.source_hit_rate_at_5 ?? latest.metrics.source_recall_at_5)} />
+          <Metric label="Part moyenne des sources attendues retrouvées @5" value={percentage(latest.metrics.source_document_recall_at_5)} />
           <Metric label="Cas avec au moins un passage à provenance complète" value={percentage(latest.metrics.citation_coverage)} />
           <Metric label="Accord du seuil de confiance" value={percentage(latest.metrics.confidence_abstention_proxy)} />
         </div>

@@ -407,3 +407,45 @@ async def test_delete_case_uses_tenant_session_and_handles_missing_case():
         await delete_case(uuid.uuid4(), tenant, MagicMock())
     assert exc.value.status_code == 404
     session.delete.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_hit_rate_distinguishes_partial_document_recall_and_deduplicates_chunks():
+    first, second, third = (uuid.uuid4() for _ in range(3))
+    cases = [
+        SimpleNamespace(id=uuid.uuid4(), query="two sources", language="fr",
+                        expected_document_ids=[first, second], expects_abstention=False, human_faithfulness=None),
+        SimpleNamespace(id=uuid.uuid4(), query="one source", language="fr",
+                        expected_document_ids=[third], expects_abstention=False, human_faithfulness=None),
+        SimpleNamespace(id=uuid.uuid4(), query="no source", language="fr",
+                        expected_document_ids=[], expects_abstention=True, human_faithfulness=None),
+    ]
+    def chunk(doc):
+        return SimpleNamespace(document_id=str(doc), metadata={})
+    retriever = MagicMock()
+    retriever.retrieve = AsyncMock(side_effect=[
+        SimpleNamespace(chunks=[chunk(first), chunk(first), chunk("other"), chunk("another"), chunk("other")], is_confident=True),
+        SimpleNamespace(chunks=[chunk("other"), chunk("other"), chunk("other"), chunk(third)], is_confident=True),
+        SimpleNamespace(chunks=[], is_confident=False),
+    ])
+    case_result = MagicMock()
+    case_result.scalars.return_value = cases
+    eligible_result = MagicMock()
+    eligible_result.scalars.return_value = [first, second, third]
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    session.execute.side_effect = [case_result, eligible_result] + [MagicMock()] * 4
+    session.add = MagicMock()
+    tenant = MagicMock()
+    tenant.db_session.return_value = session
+    with patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever):
+        run = await RAGEvaluationService().run(tenant, uuid.uuid4())
+    assert run.metrics["recall_evaluated_cases"] == 2
+    assert run.metrics["source_hit_rate_at_3"] == 0.5
+    assert run.metrics["source_hit_rate_at_5"] == 1.0
+    assert run.metrics["source_recall_at_5"] == 1.0  # historical hit-rate key
+    assert run.metrics["source_document_recall_at_3"] == 0.25
+    assert run.metrics["source_document_recall_at_5"] == 0.75
+    first_result, _, abstention_result = run.metrics["case_results"]
+    assert first_result["expected_document_count"] == 2
+    assert first_result["matched_expected_document_count_at_5"] == 1
+    assert abstention_result["matched_expected_document_count_at_5"] is None

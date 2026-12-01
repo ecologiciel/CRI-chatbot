@@ -154,6 +154,26 @@ async def test_real_qdrant_retrieval_is_bounded_by_tenant_and_published_db():
             assert [x.document_id for x in after.chunks] == [str(doc_b)]
             assert "réservé à B" in after.chunks[0].content
             assert after.chunks[0].metadata["title"] == "Institution B"
+            # An approval must not make a document usable if its required
+            # source evidence is later lost. Exercise all three read paths.
+            point_id = a_result.chunks[0].chunk_id
+            assert point_id in await retrieval._published_point_ids(a)
+            assert point_id in await retrieval._lexical_point_ids(a, "Contenu", "fr", 5)
+            assert point_id in await retrieval._load_published_chunks(a, [point_id])
+            for field in ("source_authority", "source_reference", "source_version"):
+                for invalid_value in (None, "", " \t\n"):
+                    async with a.db_session() as session:
+                        document = await session.get(KBDocument, doc_a)
+                        setattr(document, field, invalid_value)
+                    assert point_id not in await retrieval._published_point_ids(a)
+                    assert point_id not in await retrieval._lexical_point_ids(a, "Contenu", "fr", 5)
+                    assert await retrieval._load_published_chunks(a, [point_id]) == {}
+                    assert (await retrieval.retrieve(a, "question", language="fr")).chunks == []
+                    assert [x.document_id for x in (await retrieval.retrieve(b, "question", language="fr")).chunks] == [str(doc_b)]
+                async with a.db_session() as session:
+                    document = await session.get(KBDocument, doc_a)
+                    setattr(document, field, "restored")
+            assert [x.document_id for x in (await retrieval.retrieve(a, "question", language="fr")).chunks] == [str(doc_a)]
             async with a.db_session() as session:
                 document = await session.get(KBDocument, doc_a)
                 document.expires_at = date.today() - timedelta(days=1)

@@ -38,6 +38,18 @@ from app.services.ai.embeddings import get_embedding_service
 logger = structlog.get_logger()
 
 
+def _complete_provenance() -> tuple:
+    """Apply the same required source fields at query time as at publication."""
+    return tuple(
+        column.is_not(None) & column.op("~")(r"[^[:space:]]")
+        for column in (
+            KBDocument.source_authority,
+            KBDocument.source_reference,
+            KBDocument.source_version,
+        )
+    )
+
+
 def _safe_page_numbers(value: Any) -> list[int]:
     if not isinstance(value, list):
         return []
@@ -95,6 +107,7 @@ class RetrievalService:
                     KBChunk.index_version == KBDocument.active_index_version,
                     KBDocument.validated_at.is_not(None),
                     KBDocument.validated_by.is_not(None),
+                    *_complete_provenance(),
                     KBChunk.qdrant_point_id.is_not(None),
                     KBDocument.status.not_in(
                         [
@@ -140,6 +153,7 @@ class RetrievalService:
                     KBChunk.index_version == KBDocument.active_index_version,
                     KBDocument.validated_at.is_not(None),
                     KBDocument.validated_by.is_not(None),
+                    *_complete_provenance(),
                     KBDocument.status.not_in(
                         [
                             KBDocumentStatus.pending_validation,
@@ -190,6 +204,7 @@ class RetrievalService:
                 KBChunk.index_version == KBDocument.active_index_version,
                 KBDocument.validated_at.is_not(None),
                 KBDocument.validated_by.is_not(None),
+                *_complete_provenance(),
                 KBChunk.qdrant_point_id.is_not(None),
                 KBDocument.status.not_in(
                     [

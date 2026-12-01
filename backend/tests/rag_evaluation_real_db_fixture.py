@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.exceptions import RetrievalError
 from app.core.tenant import TenantContext
-from app.services.rag.evaluation import RAGEvaluationService
+from app.services.rag.evaluation import EvaluationInProgressError, RAGEvaluationService
 
 
 async def main():
@@ -46,6 +46,35 @@ async def main():
                 await session.execute(text(f"SET LOCAL search_path TO {tenant.db_schema}"))
                 yield session
                 await session.commit()
+
+        alpha = TenantContext(uuid.uuid4(), "alpha", "Synthetic", "active", None)
+        bravo = TenantContext(uuid.uuid4(), "bravo", "Synthetic", "active", None)
+        started = asyncio.Event()
+        blocked = True
+        async def hold(tenant, _admin):
+            if tenant.id == alpha.id and blocked:
+                started.set()
+                await asyncio.sleep(60)
+            return tenant.slug
+        service = RAGEvaluationService()
+        with patch.object(TenantContext, "db_session", scoped), \
+             patch.object(service, "_run_locked", side_effect=hold):
+            first = asyncio.create_task(service.run(alpha, None))
+            await asyncio.wait_for(started.wait(), timeout=5)
+            try:
+                await service.run(alpha, None)
+                raise AssertionError("Concurrent run for same tenant was allowed")
+            except EvaluationInProgressError:
+                pass
+            assert await service.run(bravo, None) == "bravo"
+            first.cancel()
+            try:
+                await first
+            except asyncio.CancelledError:
+                pass
+            blocked = False
+            assert await service.run(alpha, None) == "alpha"
+        print("PASS: concurrent run blocked per tenant; cancellation releases PostgreSQL lock")
 
         retriever = MagicMock()
         retriever.retrieve = AsyncMock(side_effect=RetrievalError("synthetic-private-error"))
@@ -127,6 +156,20 @@ async def main():
                 assert listed.status_code == 200
                 assert any(item["metrics"].get("status") == "running" for item in listed.json())
                 assert any(item["id"] == response.json()["id"] for item in listed.json())
+                http_started = asyncio.Event()
+                async def wait_for_cancel(*args, **kwargs):
+                    http_started.set()
+                    await asyncio.sleep(60)
+                retriever.retrieve = AsyncMock(side_effect=wait_for_cancel)
+                first_http = asyncio.create_task(client.post("/kb/evaluations/runs"))
+                await asyncio.wait_for(http_started.wait(), timeout=5)
+                conflict = await client.post("/kb/evaluations/runs")
+                assert conflict.status_code == 409
+                first_http.cancel()
+                try:
+                    await first_http
+                except asyncio.CancelledError:
+                    pass
         print("PASS: HTTP run and listing serialize partial outcomes; authentication overridden")
         print("PASS: PostgreSQL persisted partial results in the correct tenant; provider simulated")
     finally:

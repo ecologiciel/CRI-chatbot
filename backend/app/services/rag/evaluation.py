@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import math
 import statistics
 import time
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
 from app.core.exceptions import RetrievalError
 from app.core.tenant import TenantContext
@@ -23,8 +24,26 @@ RETRIEVAL_TIMEOUT_SECONDS = 35.0
 EVALUATION_BUDGET_SECONDS = 80.0
 
 
+class EvaluationInProgressError(Exception):
+    """Another evaluation is already running for this institution."""
+
+
 class RAGEvaluationService:
     async def run(self, tenant: TenantContext, triggered_by: uuid.UUID | None) -> RAGEvaluationRun:
+        # Transaction-scoped advisory lock: PostgreSQL releases it on session
+        # failure or cancellation, including across multiple API processes.
+        digest = hashlib.blake2b(str(tenant.id).encode(), digest_size=8,
+                                 person=b"rag-eval-lock").digest()
+        key = int.from_bytes(digest, "big", signed=True)
+        async with tenant.db_session() as lock_session:
+            acquired = await lock_session.scalar(
+                text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": key}
+            )
+            if not acquired:
+                raise EvaluationInProgressError()
+            return await self._run_locked(tenant, triggered_by)
+
+    async def _run_locked(self, tenant: TenantContext, triggered_by: uuid.UUID | None) -> RAGEvaluationRun:
         async with tenant.db_session() as session:
             result = await session.execute(
                 select(RAGEvaluationCase).where(RAGEvaluationCase.is_active.is_(True))

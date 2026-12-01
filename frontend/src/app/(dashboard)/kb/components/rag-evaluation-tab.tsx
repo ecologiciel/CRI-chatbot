@@ -5,6 +5,7 @@ import { BarChart3, Loader2, Play } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useDocuments } from "@/hooks/use-documents";
+import { ApiError } from "@/lib/api-client";
 import { useCreateRAGEvaluationCase, useDeleteRAGEvaluationCase, useRAGEvaluationCases, useRAGEvaluationRuns, useRunRAGEvaluation } from "@/hooks/use-rag-evaluations";
 import type { RAGEvaluationCaseResult } from "@/types/kb";
 
@@ -51,7 +52,9 @@ export function RAGEvaluationTab() {
         </div>
         <Button size="sm" disabled={runEvaluation.isPending} onClick={() => runEvaluation.mutate(undefined, {
           onSuccess: () => toast.success("Évaluation terminée"),
-          onError: () => toast.error("Résultat inconnu : consultez la dernière évaluation avant de relancer."),
+          onError: (error) => toast.error(error instanceof ApiError && error.status === 409
+            ? "Une évaluation est déjà en cours pour cette institution."
+            : "Résultat inconnu : consultez la dernière évaluation avant de relancer."),
         })}>
           {runEvaluation.isPending ? <Loader2 className="h-4 w-4 me-2 animate-spin" /> : <Play className="h-4 w-4 me-2" />} Lancer
         </Button>

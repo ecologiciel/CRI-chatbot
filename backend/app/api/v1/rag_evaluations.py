@@ -15,7 +15,7 @@ from app.schemas.rag_evaluation import (
     RAGEvaluationCaseResponse,
     RAGEvaluationRunResponse,
 )
-from app.services.rag.evaluation import get_rag_evaluation_service
+from app.services.rag.evaluation import EvaluationInProgressError, get_rag_evaluation_service
 from app.services.rag.evaluation_documents import eligible_documents_query
 
 router = APIRouter(prefix="/kb/evaluations", tags=["rag-evaluations"])
@@ -93,7 +93,10 @@ async def run_evaluation(
     tenant: TenantContext = Depends(get_current_tenant),
     admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
 ) -> RAGEvaluationRun:
-    return await get_rag_evaluation_service().run(tenant, uuid.UUID(admin.sub))
+    try:
+        return await get_rag_evaluation_service().run(tenant, uuid.UUID(admin.sub))
+    except EvaluationInProgressError:
+        raise HTTPException(status_code=409, detail="Une évaluation est déjà en cours pour cette institution.") from None
 
 
 @router.get("/runs", response_model=list[RAGEvaluationRunResponse])

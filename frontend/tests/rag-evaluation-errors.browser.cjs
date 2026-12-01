@@ -20,13 +20,14 @@ export const useRAGEvaluationRuns=()=>({data:[{metrics:location.search?{status:'
 export const useCreateRAGEvaluationCase=()=>({}); export const useDeleteRAGEvaluationCase=()=>({}); export const useRunRAGEvaluation=()=>({});`,
   documents: `export const useDocuments=()=>({data:{items:[],total:0}})`,
   button: `import React from 'react'; export function Button({children,size,variant,...props}){return <button {...props}>{children}</button>}`,
+  api: `export class ApiError extends Error {}`,
   toast: `export const toast={success:()=>{},error:()=>{}}`,
 };
 
 test('evaluation separates failures, unattempted cases and invalid labels', async()=>{
- const aliases={'@/hooks/use-rag-evaluations':'evaluations','@/hooks/use-documents':'documents','@/components/ui/button':'button','sonner':'toast'};
+ const aliases={'@/hooks/use-rag-evaluations':'evaluations','@/hooks/use-documents':'documents','@/components/ui/button':'button','@/lib/api-client':'api','sonner':'toast'};
  const bundle=await esbuild.build({stdin:{contents:entry,resolveDir:path.join(__dirname,'..'),loader:'tsx'},bundle:true,write:false,platform:'browser',jsx:'automatic',nodePaths:process.env.NODE_PATH?[process.env.NODE_PATH]:[],plugins:[{name:'fixtures',setup(build){
-  build.onResolve({filter:/^(sonner|@\/hooks\/use-rag-evaluations|@\/hooks\/use-documents|@\/components\/ui\/button)$/},args=>({path:aliases[args.path],namespace:'fixture'}));
+  build.onResolve({filter:/^(sonner|@\/hooks\/use-rag-evaluations|@\/hooks\/use-documents|@\/components\/ui\/button|@\/lib\/api-client)$/},args=>({path:aliases[args.path],namespace:'fixture'}));
   build.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:mocks[args.path],loader:'tsx',resolveDir:path.join(__dirname,'..')}));
  }}]});
  const js=bundle.outputFiles[0].text.replaceAll('</script','<\\/script');

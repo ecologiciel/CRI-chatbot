@@ -12,7 +12,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.exceptions import RetrievalError
 from app.core.tenant import TenantContext
-from app.services.rag.evaluation import EvaluationInProgressError, RAGEvaluationService
+from app.services.rag.evaluation import (
+    EvaluationInProgressError,
+    EvaluationLockLostError,
+    RAGEvaluationService,
+)
 
 
 async def main():
@@ -75,6 +79,32 @@ async def main():
             blocked = False
             assert await service.run(alpha, None) == "alpha"
         print("PASS: concurrent run blocked per tenant; cancellation releases PostgreSQL lock")
+
+        lock_lost_started = asyncio.Event()
+        worker_cancelled = asyncio.Event()
+        async def hold_until_connection_dies(tenant, _admin):
+            lock_lost_started.set()
+            try:
+                await asyncio.sleep(60)
+            finally:
+                worker_cancelled.set()
+        with patch.object(TenantContext, "db_session", scoped), \
+             patch.object(service, "_run_locked", side_effect=hold_until_connection_dies), \
+             patch("app.services.rag.evaluation.LOCK_CHECK_INTERVAL_SECONDS", 0.05):
+            first = asyncio.create_task(service.run(alpha, None))
+            await asyncio.wait_for(lock_lost_started.wait(), timeout=5)
+            async with engine.begin() as conn:
+                pid = (await conn.execute(text("""SELECT pid FROM pg_locks
+                    WHERE locktype='advisory' AND granted AND database=(SELECT oid FROM pg_database
+                    WHERE datname=current_database())"""))).scalar_one()
+                await conn.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": pid})
+            try:
+                await asyncio.wait_for(first, timeout=5)
+                raise AssertionError("Lost lock was not detected")
+            except EvaluationLockLostError:
+                pass
+            assert worker_cancelled.is_set()
+        print("PASS: terminated PostgreSQL lock session cancels the local evaluation")
 
         retriever = MagicMock()
         retriever.retrieve = AsyncMock(side_effect=RetrievalError("synthetic-private-error"))

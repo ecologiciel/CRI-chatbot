@@ -22,10 +22,15 @@ from app.services.rag.retrieval import get_retrieval_service
 MAX_CONSECUTIVE_RETRIEVAL_FAILURES = 3
 RETRIEVAL_TIMEOUT_SECONDS = 35.0
 EVALUATION_BUDGET_SECONDS = 80.0
+LOCK_CHECK_INTERVAL_SECONDS = 1.0
 
 
 class EvaluationInProgressError(Exception):
     """Another evaluation is already running for this institution."""
+
+
+class EvaluationLockLostError(Exception):
+    """The database session holding the evaluation lock became unavailable."""
 
 
 class RAGEvaluationService:
@@ -41,7 +46,20 @@ class RAGEvaluationService:
             )
             if not acquired:
                 raise EvaluationInProgressError()
-            return await self._run_locked(tenant, triggered_by)
+            worker = asyncio.create_task(self._run_locked(tenant, triggered_by))
+            try:
+                while True:
+                    done, _ = await asyncio.wait({worker}, timeout=LOCK_CHECK_INTERVAL_SECONDS)
+                    if worker in done:
+                        return worker.result()
+                    try:
+                        await lock_session.execute(text("SELECT 1"))
+                    except Exception:
+                        raise EvaluationLockLostError() from None
+            finally:
+                if not worker.done():
+                    worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
 
     async def _run_locked(self, tenant: TenantContext, triggered_by: uuid.UUID | None) -> RAGEvaluationRun:
         async with tenant.db_session() as session:

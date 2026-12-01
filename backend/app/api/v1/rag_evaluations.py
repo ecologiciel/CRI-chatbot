@@ -15,7 +15,11 @@ from app.schemas.rag_evaluation import (
     RAGEvaluationCaseResponse,
     RAGEvaluationRunResponse,
 )
-from app.services.rag.evaluation import EvaluationInProgressError, get_rag_evaluation_service
+from app.services.rag.evaluation import (
+    EvaluationInProgressError,
+    EvaluationLockLostError,
+    get_rag_evaluation_service,
+)
 from app.services.rag.evaluation_documents import eligible_documents_query
 
 router = APIRouter(prefix="/kb/evaluations", tags=["rag-evaluations"])
@@ -97,6 +101,8 @@ async def run_evaluation(
         return await get_rag_evaluation_service().run(tenant, uuid.UUID(admin.sub))
     except EvaluationInProgressError:
         raise HTTPException(status_code=409, detail="Une évaluation est déjà en cours pour cette institution.") from None
+    except EvaluationLockLostError:
+        raise HTTPException(status_code=503, detail="Évaluation interrompue : consultez les résultats enregistrés.") from None
 
 
 @router.get("/runs", response_model=list[RAGEvaluationRunResponse])

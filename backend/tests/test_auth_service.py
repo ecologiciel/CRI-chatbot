@@ -247,8 +247,10 @@ async def test_login_and_lockout_events_do_not_log_email():
     redis.incr.return_value = 5
     service = AuthService()
     service.logger = MagicMock()
-    with patch("app.services.auth.service.get_session_factory", return_value=factory), \
-         patch("app.services.auth.service.get_redis", return_value=redis):
+    with (
+        patch("app.services.auth.service.get_session_factory", return_value=factory),
+        patch("app.services.auth.service.get_redis", return_value=redis),
+    ):
         with pytest.raises(AuthenticationError):
             await service.login(email, "wrong-password")
         redis.ttl.return_value = 60

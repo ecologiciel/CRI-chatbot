@@ -237,8 +237,11 @@ class TestEscalationLifecycle:
         session.execute.side_effect = [locked, absent]
         with patch("app.services.escalation.service.get_redis", return_value=AsyncMock()):
             result = await svc.create_escalation(
-                TEST_CONVERSATION_ID, EscalationTrigger.explicit_request, "conseiller",
-                _make_tenant_mock(session), summarize=False,
+                TEST_CONVERSATION_ID,
+                EscalationTrigger.explicit_request,
+                "conseiller",
+                _make_tenant_mock(session),
+                summarize=False,
             )
         assert result.status == EscalationStatus.pending
         svc.generate_context_summary.assert_not_awaited()
@@ -314,8 +317,11 @@ class TestEscalationLifecycle:
 
         from app.models.audit import AuditLog
 
-        logs = [call.args[0] for call in session.add.call_args_list
-                if isinstance(call.args[0], AuditLog)]
+        logs = [
+            call.args[0]
+            for call in session.add.call_args_list
+            if isinstance(call.args[0], AuditLog)
+        ]
         assert len(logs) == 1
         assert logs[0].action == "create"
         assert logs[0].resource_type == "escalation"
@@ -370,7 +376,9 @@ class TestEscalationLifecycle:
             if call_count == 1:
                 mock_r.scalar_one.return_value = escalation_mock
             else:
-                mock_r.scalar_one.return_value = MagicMock(phone="+212600000001", opt_in_status="opted_in")
+                mock_r.scalar_one.return_value = MagicMock(
+                    phone="+212600000001", opt_in_status="opted_in"
+                )
             return mock_r
 
         session.execute = AsyncMock(side_effect=_side_effect)
@@ -406,7 +414,9 @@ class TestEscalationLifecycle:
             if call_count == 1:
                 mock_r.scalar_one.return_value = escalation_mock
             else:
-                mock_r.scalar_one.return_value = MagicMock(phone="+212600000001", opt_in_status="opted_in")
+                mock_r.scalar_one.return_value = MagicMock(
+                    phone="+212600000001", opt_in_status="opted_in"
+                )
             return mock_r
 
         session.execute = AsyncMock(side_effect=_side_effect)
@@ -438,7 +448,9 @@ class TestEscalationLifecycle:
             if call_count == 1:
                 mock_r.scalar_one.return_value = escalation_mock
             else:
-                mock_r.scalar_one.return_value = MagicMock(phone="+212600000001", opt_in_status="opted_in")
+                mock_r.scalar_one.return_value = MagicMock(
+                    phone="+212600000001", opt_in_status="opted_in"
+                )
             return mock_r
 
         session.execute = AsyncMock(side_effect=_side_effect)
@@ -482,7 +494,9 @@ class TestEscalationLifecycle:
             if call_count == 1:
                 mock_r.scalar_one.return_value = escalation_mock
             else:
-                mock_r.scalar_one.return_value = MagicMock(phone="+212600000001", opt_in_status="opted_in")
+                mock_r.scalar_one.return_value = MagicMock(
+                    phone="+212600000001", opt_in_status="opted_in"
+                )
             return mock_r
 
         session.execute = AsyncMock(side_effect=_side_effect)
@@ -504,15 +518,20 @@ class TestEscalationLifecycle:
     @pytest.mark.asyncio
     async def test_durable_mode_does_not_send_untracked_closure_message(self):
         svc = _make_escalation_service()
-        escalation = MagicMock(id=TEST_ESCALATION_ID, conversation_id=TEST_CONVERSATION_ID,
-                               status=EscalationStatus.in_progress)
+        escalation = MagicMock(
+            id=TEST_ESCALATION_ID,
+            conversation_id=TEST_CONVERSATION_ID,
+            status=EscalationStatus.in_progress,
+        )
         session = AsyncMock()
         result = MagicMock()
         result.scalar_one.return_value = escalation
         session.execute = AsyncMock(return_value=result)
         tenant = _make_tenant_mock(session)
-        with (patch("app.services.escalation.service.get_redis", return_value=AsyncMock()),
-              patch("app.services.escalation.service.get_settings") as settings):
+        with (
+            patch("app.services.escalation.service.get_redis", return_value=AsyncMock()),
+            patch("app.services.escalation.service.get_settings") as settings,
+        ):
             settings.return_value.agent_reply_outbox_enabled = True
             await svc.close_escalation(TEST_ESCALATION_ID, "Resolu", TEST_ADMIN_ID, tenant)
         svc._sender.send_text.assert_not_awaited()
@@ -594,9 +613,13 @@ class TestEscalationMessages:
 @pytest.mark.asyncio
 async def test_production_rejects_direct_agent_reply_even_if_outbox_disabled():
     from app.core.exceptions import EscalationConflictError
+
     svc = _make_escalation_service()
     tenant = MagicMock()
-    with patch("app.services.escalation.service.get_settings", return_value=MagicMock(environment="production", agent_reply_outbox_enabled=False)):
+    with patch(
+        "app.services.escalation.service.get_settings",
+        return_value=MagicMock(environment="production", agent_reply_outbox_enabled=False),
+    ):
         with pytest.raises(EscalationConflictError):
             await svc.respond_via_whatsapp(TEST_ESCALATION_ID, "fixture", TEST_ADMIN_ID, tenant)
     tenant.db_session.assert_not_called()
@@ -606,15 +629,21 @@ async def test_production_rejects_direct_agent_reply_even_if_outbox_disabled():
 @pytest.mark.asyncio
 async def test_production_never_sends_untracked_closure_even_with_outbox_disabled():
     svc = _make_escalation_service()
-    escalation = MagicMock(id=TEST_ESCALATION_ID, conversation_id=TEST_CONVERSATION_ID, status=EscalationStatus.in_progress)
+    escalation = MagicMock(
+        id=TEST_ESCALATION_ID,
+        conversation_id=TEST_CONVERSATION_ID,
+        status=EscalationStatus.in_progress,
+    )
     session = AsyncMock()
     result = MagicMock()
     result.scalar_one.return_value = escalation
     session.execute = AsyncMock(return_value=result)
     tenant = _make_tenant_mock(session)
     settings = MagicMock(environment="production", agent_reply_outbox_enabled=False)
-    with (patch("app.services.escalation.service.get_redis", return_value=AsyncMock()),
-          patch("app.services.escalation.service.get_settings", return_value=settings)):
+    with (
+        patch("app.services.escalation.service.get_redis", return_value=AsyncMock()),
+        patch("app.services.escalation.service.get_settings", return_value=settings),
+    ):
         await svc.close_escalation(TEST_ESCALATION_ID, "Resolu", TEST_ADMIN_ID, tenant)
     svc._sender.send_text.assert_not_awaited()
     assert escalation.status == EscalationStatus.resolved
@@ -624,7 +653,11 @@ async def test_production_never_sends_untracked_closure_even_with_outbox_disable
 async def test_notification_failure_hides_sensitive_exception_content():
     svc = _make_escalation_service()
     svc._logger = MagicMock()
-    escalation = MagicMock(id=TEST_ESCALATION_ID, conversation_id=TEST_CONVERSATION_ID, status=EscalationStatus.in_progress)
+    escalation = MagicMock(
+        id=TEST_ESCALATION_ID,
+        conversation_id=TEST_CONVERSATION_ID,
+        status=EscalationStatus.in_progress,
+    )
     session = AsyncMock()
     result = MagicMock()
     result.scalar_one.return_value = escalation
@@ -632,8 +665,13 @@ async def test_notification_failure_hides_sensitive_exception_content():
     tenant = _make_tenant_mock(session)
     redis = AsyncMock()
     redis.publish.side_effect = RuntimeError("PRIVATE-CONTENT-123")
-    with (patch("app.services.escalation.service.get_redis", return_value=redis),
-          patch("app.services.escalation.service.get_settings", return_value=MagicMock(environment="production", agent_reply_outbox_enabled=True))):
+    with (
+        patch("app.services.escalation.service.get_redis", return_value=redis),
+        patch(
+            "app.services.escalation.service.get_settings",
+            return_value=MagicMock(environment="production", agent_reply_outbox_enabled=True),
+        ),
+    ):
         await svc.close_escalation(TEST_ESCALATION_ID, "Resolu", TEST_ADMIN_ID, tenant)
     assert "PRIVATE-CONTENT-123" not in str(svc._logger.warning.call_args)
     assert svc._logger.warning.call_args.kwargs["error_type"] == "RuntimeError"

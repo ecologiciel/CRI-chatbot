@@ -119,11 +119,14 @@ class TestEmbedError:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [
-    httpx.ConnectError("temporary DNS failure"),
-    errors.ServerError(503, {"error": {"message": "unavailable"}}),
-    errors.ClientError(429, {"error": {"message": "rate limited"}}),
-])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ConnectError("temporary DNS failure"),
+        errors.ServerError(503, {"error": {"message": "unavailable"}}),
+        errors.ClientError(429, {"error": {"message": "rate limited"}}),
+    ],
+)
 async def test_transient_embedding_failure_retried(failure, tenant_context, monkeypatch):
     monkeypatch.setattr(EmbeddingService._embed_batch_internal.retry, "wait", wait_none())
     client = _make_client(side_effect=[failure, _make_embed_result(1)])
@@ -137,7 +140,9 @@ async def test_transient_embedding_failure_retried(failure, tenant_context, monk
 @pytest.mark.asyncio
 async def test_invalid_embedding_request_not_retried(tenant_context, monkeypatch):
     monkeypatch.setattr(EmbeddingService._embed_batch_internal.retry, "wait", wait_none())
-    client = _make_client(side_effect=errors.ClientError(400, {"error": {"message": "bad request"}}))
+    client = _make_client(
+        side_effect=errors.ClientError(400, {"error": {"message": "bad request"}})
+    )
     with patch(_GENAI_PATCH), patch(_REDIS_PATCH, return_value=_make_redis()):
         service = EmbeddingService(_make_settings())
         service._client = client
@@ -149,10 +154,21 @@ async def test_invalid_embedding_request_not_retried(tenant_context, monkeypatch
 @pytest.mark.asyncio
 async def test_daily_request_quota_is_not_retried(tenant_context, monkeypatch):
     monkeypatch.setattr(EmbeddingService._embed_batch_internal.retry, "wait", wait_none())
-    failure = errors.ClientError(429, {"error": {"details": [{
-        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
-        "violations": [{"quotaId": "EmbedRequestsPerDayPerProjectPerModel-FreeTier"}],
-    }]}})
+    failure = errors.ClientError(
+        429,
+        {
+            "error": {
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {"quotaId": "EmbedRequestsPerDayPerProjectPerModel-FreeTier"}
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     client = _make_client(side_effect=failure)
     with patch(_GENAI_PATCH), patch(_REDIS_PATCH, return_value=_make_redis()):
         service = EmbeddingService(_make_settings())

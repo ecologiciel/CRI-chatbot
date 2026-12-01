@@ -164,7 +164,11 @@ async def _purge_tenant_conversations(
                 .where(
                     Escalation.conversation_id == Conversation.id,
                     Escalation.status.in_(
-                        [EscalationStatus.pending, EscalationStatus.assigned, EscalationStatus.in_progress]
+                        [
+                            EscalationStatus.pending,
+                            EscalationStatus.assigned,
+                            EscalationStatus.in_progress,
+                        ]
                     ),
                 )
                 .exists()
@@ -174,7 +178,9 @@ async def _purge_tenant_conversations(
                 .where(
                     AgentReplyOutboxEvent.tenant_id == tenant.id,
                     AgentReplyOutboxEvent.conversation_id == Conversation.id,
-                    AgentReplyOutboxEvent.state.in_(["pending", "processing", "uncertain", "follow_up"]),
+                    AgentReplyOutboxEvent.state.in_(
+                        ["pending", "processing", "uncertain", "follow_up"]
+                    ),
                 )
                 .exists()
             )
@@ -186,9 +192,11 @@ async def _purge_tenant_conversations(
             # Serialize against escalation creation and reply registration,
             # which lock the conversation before committing new work. Recheck
             # the guards in a fresh statement after obtaining these locks.
-            candidates = (await session.execute(
-                subq.with_for_update(of=Conversation, skip_locked=True)
-            )).scalars().all()
+            candidates = (
+                (await session.execute(subq.with_for_update(of=Conversation, skip_locked=True)))
+                .scalars()
+                .all()
+            )
             if not candidates:
                 break
             stmt = delete(Conversation).where(
@@ -197,12 +205,20 @@ async def _purge_tenant_conversations(
             result = await session.execute(stmt)
             batch_deleted = result.rowcount
             if batch_deleted:
-                session.add(AuditLog(
-                    tenant_slug=slug, user_type="system", action="delete",
-                    resource_type="conversation",
-                    details={"reason": "cndp_retention_policy", "retention_days": retention_days,
-                             "cutoff_date": cutoff.isoformat(), "conversations_deleted": batch_deleted},
-                ))
+                session.add(
+                    AuditLog(
+                        tenant_slug=slug,
+                        user_type="system",
+                        action="delete",
+                        resource_type="conversation",
+                        details={
+                            "reason": "cndp_retention_policy",
+                            "retention_days": retention_days,
+                            "cutoff_date": cutoff.isoformat(),
+                            "conversations_deleted": batch_deleted,
+                        },
+                    )
+                )
                 await session.flush()
             await session.commit()
             total_deleted += batch_deleted
@@ -226,12 +242,20 @@ async def _purge_tenant_conversations(
         )
         contact_result = await session.execute(orphaned_web_contacts)
         if contact_result.rowcount:
-            session.add(AuditLog(
-                tenant_slug=slug, user_type="system", action="delete",
-                resource_type="web_contact",
-                details={"reason": "cndp_retention_policy", "retention_days": retention_days,
-                         "cutoff_date": cutoff.isoformat(), "contacts_deleted": contact_result.rowcount},
-            ))
+            session.add(
+                AuditLog(
+                    tenant_slug=slug,
+                    user_type="system",
+                    action="delete",
+                    resource_type="web_contact",
+                    details={
+                        "reason": "cndp_retention_policy",
+                        "retention_days": retention_days,
+                        "cutoff_date": cutoff.isoformat(),
+                        "contacts_deleted": contact_result.rowcount,
+                    },
+                )
+            )
             await session.flush()
         await session.commit()
 

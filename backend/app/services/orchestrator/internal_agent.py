@@ -92,10 +92,9 @@ class InternalAgent:
             # Step 1: Whitelist verification (every call)
             # The web demo has only an anonymous, synthetic contact. A claimed
             # phone on another channel must never confer staff privileges.
-            is_whitelisted = (
-                state.get("channel") == "whatsapp"
-                and await self._service.verify_whitelist(tenant, phone)
-            )
+            is_whitelisted = state.get(
+                "channel"
+            ) == "whatsapp" and await self._service.verify_whitelist(tenant, phone)
             updates["is_internal_user"] = is_whitelisted
 
             # Step 2: Audit must commit before internal information is accessed.

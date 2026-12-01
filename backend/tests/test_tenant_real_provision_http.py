@@ -1,4 +1,5 @@
 """Provision two tenants via authenticated HTTP on disposable real services."""
+
 import asyncio
 import os
 import uuid
@@ -44,16 +45,26 @@ async def test_http_creates_isolated_institution_resources():
     manager = SessionManager(redis)
     queue = await create_pool(RedisSettings(host="fixture-redis", port=6379))
     qdrant = AsyncQdrantClient(url="http://fixture-qdrant:6333")
-    minio = Minio("fixture-minio:9000", access_key="fixtureuser", secret_key="fixture-pass", secure=False)
+    minio = Minio(
+        "fixture-minio:9000", access_key="fixtureuser", secret_key="fixture-pass", secure=False
+    )
     admin_id = uuid.uuid4()
     suffix = uuid.uuid4().hex[:10]
     slugs = ("alpha" + suffix, "bravo" + suffix)
     tenant_ids = []
     try:
         async with factory() as session:
-            session.add(Admin(id=admin_id, email=f"{admin_id}@example.invalid", password_hash="fixture",
-                              full_name="Fixture", role=AdminRole.super_admin, tenant_id=None,
-                              is_active=True))
+            session.add(
+                Admin(
+                    id=admin_id,
+                    email=f"{admin_id}@example.invalid",
+                    password_hash="fixture",
+                    full_name="Fixture",
+                    role=AdminRole.super_admin,
+                    tenant_id=None,
+                    is_active=True,
+                )
+            )
             await session.commit()
         token, jti = JWTManager.create_access_token(admin_id, AdminRole.super_admin.value, None)
         await manager.register_session(str(admin_id), jti, "127.0.0.1")
@@ -61,72 +72,146 @@ async def test_http_creates_isolated_institution_resources():
         with ExitStack() as stack:
             stack.enter_context(patch("app.core.rbac.get_session_factory", return_value=factory))
             stack.enter_context(patch("app.core.tenant.get_session_factory", return_value=factory))
-            stack.enter_context(patch("app.api.v1.admins.get_session_factory", return_value=factory))
-            stack.enter_context(patch("app.api.v1.tenant.get_session_factory", return_value=factory))
-            stack.enter_context(patch("app.api.v1.public_chat.get_session_factory", return_value=factory))
+            stack.enter_context(
+                patch("app.api.v1.admins.get_session_factory", return_value=factory)
+            )
+            stack.enter_context(
+                patch("app.api.v1.tenant.get_session_factory", return_value=factory)
+            )
+            stack.enter_context(
+                patch("app.api.v1.public_chat.get_session_factory", return_value=factory)
+            )
             stack.enter_context(patch("app.api.v1.public_chat.get_redis", return_value=redis))
-            stack.enter_context(patch("app.services.auth.service.get_session_factory", return_value=factory))
+            stack.enter_context(
+                patch("app.services.auth.service.get_session_factory", return_value=factory)
+            )
             stack.enter_context(patch("app.services.auth.service.get_redis", return_value=redis))
             stack.enter_context(patch("app.services.auth.jwt.get_redis", return_value=redis))
-            stack.enter_context(patch("app.services.tenant.provisioning.get_session_factory", return_value=factory))
-            stack.enter_context(patch("app.services.auth.session_manager.get_session_manager", return_value=manager))
-            stack.enter_context(patch("app.services.tenant.provisioning.get_redis", return_value=redis))
-            stack.enter_context(patch("app.services.tenant.provisioning.get_qdrant", return_value=qdrant))
-            stack.enter_context(patch("app.services.tenant.provisioning.get_minio", return_value=minio))
+            stack.enter_context(
+                patch("app.services.tenant.provisioning.get_session_factory", return_value=factory)
+            )
+            stack.enter_context(
+                patch("app.services.auth.session_manager.get_session_manager", return_value=manager)
+            )
+            stack.enter_context(
+                patch("app.services.tenant.provisioning.get_redis", return_value=redis)
+            )
+            stack.enter_context(
+                patch("app.services.tenant.provisioning.get_qdrant", return_value=qdrant)
+            )
+            stack.enter_context(
+                patch("app.services.tenant.provisioning.get_minio", return_value=minio)
+            )
             stack.enter_context(patch("app.api.v1.kb.get_minio", return_value=minio))
             stack.enter_context(patch("app.api.v1.kb.get_arq_pool", return_value=queue))
             stack.enter_context(patch("app.api.v1.kb.scan_document", AsyncMock()))
-            stack.enter_context(patch("app.core.audit_middleware._fire_audit", AsyncMock(return_value=True)))
-            async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test") as client:
+            stack.enter_context(
+                patch("app.core.audit_middleware._fire_audit", AsyncMock(return_value=True))
+            )
+            async with AsyncClient(
+                transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test"
+            ) as client:
                 for slug in slugs:
-                    response = await client.post("/api/v1/tenants/", headers=headers, json={
-                        "name": "Institution fixture", "slug": slug,
-                        "region": "Fixture", "is_demo": True,
-                    })
+                    response = await client.post(
+                        "/api/v1/tenants/",
+                        headers=headers,
+                        json={
+                            "name": "Institution fixture",
+                            "slug": slug,
+                            "region": "Fixture",
+                            "is_demo": True,
+                        },
+                    )
                     assert response.status_code == 201, response.text
                     payload = response.json()
                     assert payload["slug"] == slug and payload["status"] == "active"
                     tenant_id = uuid.UUID(payload["id"])
                     tenant_ids.append(tenant_id)
                     async with factory() as session:
-                        table = await session.scalar(text("SELECT to_regclass(:name)"), {"name": f"tenant_{slug}.kb_documents"})
-                        key = await session.scalar(select(TenantKey).where(TenantKey.tenant_id == tenant_id, TenantKey.is_active.is_(True)))
-                        audits = (await session.execute(text("SELECT action FROM public.audit_logs WHERE resource_id=:id"), {"id": str(tenant_id)})).scalars().all()
+                        table = await session.scalar(
+                            text("SELECT to_regclass(:name)"),
+                            {"name": f"tenant_{slug}.kb_documents"},
+                        )
+                        key = await session.scalar(
+                            select(TenantKey).where(
+                                TenantKey.tenant_id == tenant_id, TenantKey.is_active.is_(True)
+                            )
+                        )
+                        audits = (
+                            (
+                                await session.execute(
+                                    text(
+                                        "SELECT action FROM public.audit_logs WHERE resource_id=:id"
+                                    ),
+                                    {"id": str(tenant_id)},
+                                )
+                            )
+                            .scalars()
+                            .all()
+                        )
                     assert table is not None and key is not None
                     assert "tenant_activate" in audits
                     assert await minio.bucket_exists(f"cri-{slug}")
-                    assert (await qdrant.get_collection(f"kb_{slug}")).config.params.vectors.size == 768
-                duplicate = await client.post("/api/v1/tenants/", headers=headers, json={
-                    "name": "Duplicate", "slug": slugs[0], "region": "Fixture",
-                })
+                    assert (
+                        await qdrant.get_collection(f"kb_{slug}")
+                    ).config.params.vectors.size == 768
+                duplicate = await client.post(
+                    "/api/v1/tenants/",
+                    headers=headers,
+                    json={
+                        "name": "Duplicate",
+                        "slug": slugs[0],
+                        "region": "Fixture",
+                    },
+                )
                 assert duplicate.status_code == 409
                 # Create tenant-bound accounts through the real admin endpoint.
                 emails = [f"fixture{suffix}{i}@example.com" for i in (0, 1)]
                 password = "Fixture-Password-42!"
                 created_admin_ids = []
                 for tenant_id, email in zip(tenant_ids, emails, strict=True):
-                    created = await client.post("/api/v1/auth/admins", headers=headers, json={
-                        "email": email, "password": password, "full_name": "Fixture admin",
-                        "role": "admin_tenant", "tenant_id": str(tenant_id),
-                    })
+                    created = await client.post(
+                        "/api/v1/auth/admins",
+                        headers=headers,
+                        json={
+                            "email": email,
+                            "password": password,
+                            "full_name": "Fixture admin",
+                            "role": "admin_tenant",
+                            "tenant_id": str(tenant_id),
+                        },
+                    )
                     assert created.status_code == 201, created.text
                     assert created.json()["tenant_id"] == str(tenant_id)
                     created_admin_ids.append(created.json()["id"])
-                login = await client.post("/api/v1/auth/login", json={
-                    "email": emails[0], "password": password,
-                })
+                login = await client.post(
+                    "/api/v1/auth/login",
+                    json={
+                        "email": emails[0],
+                        "password": password,
+                    },
+                )
                 assert login.status_code == 200, login.text
                 tenant_headers = {"Authorization": "Bearer " + login.json()["access_token"]}
-                own = await client.get("/api/v1/kb/documents", headers={
-                    **tenant_headers, "X-Tenant-ID": str(tenant_ids[0]),
-                })
+                own = await client.get(
+                    "/api/v1/kb/documents",
+                    headers={
+                        **tenant_headers,
+                        "X-Tenant-ID": str(tenant_ids[0]),
+                    },
+                )
                 assert own.status_code == 200 and own.json()["total"] == 0
-                other = await client.get("/api/v1/kb/documents", headers={
-                    **tenant_headers, "X-Tenant-ID": str(tenant_ids[1]),
-                })
+                other = await client.get(
+                    "/api/v1/kb/documents",
+                    headers={
+                        **tenant_headers,
+                        "X-Tenant-ID": str(tenant_ids[1]),
+                    },
+                )
                 assert other.status_code == 403
                 other_admins = await client.get(
-                    "/api/v1/auth/admins", headers=tenant_headers,
+                    "/api/v1/auth/admins",
+                    headers=tenant_headers,
                     params={"tenant_id": str(tenant_ids[1])},
                 )
                 assert other_admins.status_code == 200
@@ -134,9 +219,15 @@ async def test_http_creates_isolated_institution_resources():
                 # A newly provisioned tenant has a real, empty PostgreSQL
                 # schema: retrieval should not contact external services.
                 from app.core.tenant import TenantContext
+
                 empty_embedder, empty_qdrant = AsyncMock(), AsyncMock()
-                with patch("app.services.rag.retrieval.get_qdrant", return_value=empty_qdrant), \
-                     patch("app.services.rag.retrieval.get_embedding_service", return_value=empty_embedder):
+                with (
+                    patch("app.services.rag.retrieval.get_qdrant", return_value=empty_qdrant),
+                    patch(
+                        "app.services.rag.retrieval.get_embedding_service",
+                        return_value=empty_embedder,
+                    ),
+                ):
                     empty_retrieval = RetrievalService()
                     for tenant_id, slug in zip(tenant_ids, slugs, strict=True):
                         tenant = TenantContext(tenant_id, slug, "Fixture", "active", None)
@@ -145,28 +236,57 @@ async def test_http_creates_isolated_institution_resources():
                     empty_embedder.embed_single.assert_not_awaited()
                     empty_qdrant.search.assert_not_awaited()
                 if os.getenv("TEST_PROVISION_ADMIN_LIMITS") == "1":
-                    await _check_account_limits(client, factory, headers, tenant_ids, created_admin_ids, suffix)
+                    await _check_account_limits(
+                        client, factory, headers, tenant_ids, created_admin_ids, suffix
+                    )
                 if os.getenv("TEST_PROVISION_WITH_WORKER") == "1":
                     document_ids = []
-                    for index, (tenant_id, email) in enumerate(zip(tenant_ids, emails, strict=True)):
-                        login = await client.post("/api/v1/auth/login", json={"email": email, "password": password})
+                    for index, (tenant_id, email) in enumerate(
+                        zip(tenant_ids, emails, strict=True)
+                    ):
+                        login = await client.post(
+                            "/api/v1/auth/login", json={"email": email, "password": password}
+                        )
                         assert login.status_code == 200
-                        scoped = {"Authorization": "Bearer " + login.json()["access_token"],
-                                  "X-Tenant-ID": str(tenant_id)}
+                        scoped = {
+                            "Authorization": "Bearer " + login.json()["access_token"],
+                            "X-Tenant-ID": str(tenant_id),
+                        }
                         if index == 0:
                             tenant_headers = scoped
-                        upload = await client.post("/api/v1/kb/documents", headers=scoped,
+                        upload = await client.post(
+                            "/api/v1/kb/documents",
+                            headers=scoped,
                             data={"title": f"Source fixture {index}", "language": "fr"},
-                            files={"file": ("source.txt", f"Synthetic source uniquely for institution {index}".encode(), "text/plain")})
+                            files={
+                                "file": (
+                                    "source.txt",
+                                    f"Synthetic source uniquely for institution {index}".encode(),
+                                    "text/plain",
+                                )
+                            },
+                        )
                         assert upload.status_code == 202, upload.text
                         document_id = upload.json()["id"]
                         document_ids.append(document_id)
-                        approved = await client.post(f"/api/v1/kb/documents/{document_id}/validate", headers=scoped,
-                            json={"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1",
-                                  "source_url": f"https://example.com/fixture/{index}"})
+                        approved = await client.post(
+                            f"/api/v1/kb/documents/{document_id}/validate",
+                            headers=scoped,
+                            json={
+                                "source_authority": "Fixture",
+                                "source_reference": "Ref",
+                                "source_version": "v1",
+                                "source_url": f"https://example.com/fixture/{index}",
+                            },
+                        )
                         assert approved.status_code == 202, approved.text
                     from app.core.tenant import TenantContext
-                    tenants = [TenantContext(tenant_ids[i], slugs[i], "Fixture", "active", None) for i in (0, 1)]
+
+                    tenants = [
+                        TenantContext(tenant_ids[i], slugs[i], "Fixture", "active", None)
+                        for i in (0, 1)
+                    ]
+
                     async def wait_for_indexing():
                         while True:
                             states = []
@@ -179,17 +299,27 @@ async def test_http_creates_isolated_institution_resources():
                             if "error" in states:
                                 raise AssertionError("Worker rejected fixture document")
                             await asyncio.sleep(0.2)
+
                     await asyncio.wait_for(wait_for_indexing(), timeout=50)
                     embedding = AsyncMock()
                     embedding.embed_single.return_value = [0.1] * 768
-                    with patch("app.services.rag.retrieval.get_qdrant", return_value=qdrant), \
-                         patch("app.services.rag.retrieval.get_embedding_service", return_value=embedding):
+                    with (
+                        patch("app.services.rag.retrieval.get_qdrant", return_value=qdrant),
+                        patch(
+                            "app.services.rag.retrieval.get_embedding_service",
+                            return_value=embedding,
+                        ),
+                    ):
                         retrieval = RetrievalService()
                         for i, tenant in enumerate(tenants):
                             found = await retrieval.retrieve(tenant, "question", language="fr")
-                            assert [chunk.document_id for chunk in found.chunks] == [document_ids[i]]
+                            assert [chunk.document_id for chunk in found.chunks] == [
+                                document_ids[i]
+                            ]
                             assert f"institution {i}" in found.chunks[0].content
-                        await _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs, retrieval)
+                        await _check_public_demos(
+                            client, headers, tenant_headers, tenant_ids, slugs, retrieval
+                        )
     finally:
         await queue.aclose()
         await qdrant.close()
@@ -200,12 +330,18 @@ async def test_http_creates_isolated_institution_resources():
 async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs, retrieval):
     # Publish explicitly; a fresh institution is not public by default.
     assert (await client.post(f"/api/v1/public/{slugs[0]}/session")).status_code == 404
-    denied = await client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=tenant_headers,
-                                json={"public_config": {"web_enabled": True}})
+    denied = await client.patch(
+        f"/api/v1/tenants/{tenant_ids[0]}",
+        headers=tenant_headers,
+        json={"public_config": {"web_enabled": True}},
+    )
     assert denied.status_code == 403
     for tenant_id in tenant_ids:
-        enabled = await client.patch(f"/api/v1/tenants/{tenant_id}", headers=headers,
-            json={"public_config": {"web_enabled": True}})
+        enabled = await client.patch(
+            f"/api/v1/tenants/{tenant_id}",
+            headers=headers,
+            json={"public_config": {"web_enabled": True}},
+        )
         assert enabled.status_code == 200
     from app.schemas.ai import GeminiResponse
     from app.services.ai.language import LanguageDetectionService
@@ -221,19 +357,35 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
     provider = AsyncMock()
     provider.classify_intent.return_value = "faq"
     provider.generate_simple.return_value = "fr"
+
     async def fake_generate(request, tenant):
         if "classificateur de pertinence" in (request.system_instruction or ""):
-            return GeminiResponse(text="oui", input_tokens=1, output_tokens=1,
-                                  total_tokens=2, model="fixture", latency_ms=1)
+            return GeminiResponse(
+                text="oui",
+                input_tokens=1,
+                output_tokens=1,
+                total_tokens=2,
+                model="fixture",
+                latency_ms=1,
+            )
         index = slugs.index(tenant.slug)
         assert f"institution {index}" in request.contents
         assert f"institution {1 - index}" not in request.contents
-        return GeminiResponse(text=f"Réponse fixture {index}", input_tokens=1,
-                              output_tokens=1, total_tokens=2, model="fixture", latency_ms=1)
+        return GeminiResponse(
+            text=f"Réponse fixture {index}",
+            input_tokens=1,
+            output_tokens=1,
+            total_tokens=2,
+            model="fixture",
+            latency_ms=1,
+        )
+
     provider.generate.side_effect = fake_generate
-    with patch("app.services.rag.generation.get_retrieval_service", return_value=retrieval), \
-         patch("app.services.rag.generation.get_gemini_service", return_value=provider), \
-         patch("app.services.rag.generation.get_language_service", return_value=AsyncMock()):
+    with (
+        patch("app.services.rag.generation.get_retrieval_service", return_value=retrieval),
+        patch("app.services.rag.generation.get_gemini_service", return_value=provider),
+        patch("app.services.rag.generation.get_language_service", return_value=AsyncMock()),
+    ):
         generation = GenerationService()
     guard = InputGuardService(local_only=True)
     guard._gemini = provider
@@ -245,62 +397,145 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
     unused_agent = MagicMock()
     unused_agent.handle = AsyncMock(side_effect=AssertionError("Unexpected route"))
     with ExitStack() as stack:
-        stack.enter_context(patch("app.services.orchestrator.graph.get_intent_detector", return_value=detector))
-        stack.enter_context(patch("app.services.orchestrator.graph.get_faq_agent", return_value=faq))
-        stack.enter_context(patch("app.services.orchestrator.graph.get_response_validator", return_value=validator))
-        stack.enter_context(patch("app.services.orchestrator.graph.get_feedback_collector", return_value=feedback))
-        for getter in ("get_incentives_agent", "get_internal_agent", "get_escalation_handler", "get_tracking_agent"):
-            stack.enter_context(patch(f"app.services.orchestrator.graph.{getter}", return_value=unused_agent))
+        stack.enter_context(
+            patch("app.services.orchestrator.graph.get_intent_detector", return_value=detector)
+        )
+        stack.enter_context(
+            patch("app.services.orchestrator.graph.get_faq_agent", return_value=faq)
+        )
+        stack.enter_context(
+            patch("app.services.orchestrator.graph.get_response_validator", return_value=validator)
+        )
+        stack.enter_context(
+            patch("app.services.orchestrator.graph.get_feedback_collector", return_value=feedback)
+        )
+        for getter in (
+            "get_incentives_agent",
+            "get_internal_agent",
+            "get_escalation_handler",
+            "get_tracking_agent",
+        ):
+            stack.enter_context(
+                patch(f"app.services.orchestrator.graph.{getter}", return_value=unused_agent)
+            )
         graph = graph_module.build_conversation_graph()
-        stack.enter_context(patch("app.services.orchestrator.graph.get_conversation_graph", return_value=graph))
-        stack.enter_context(patch("app.services.ai.gemini.get_gemini_service", return_value=provider))
-        async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="https://test") as public:
+        stack.enter_context(
+            patch("app.services.orchestrator.graph.get_conversation_graph", return_value=graph)
+        )
+        stack.enter_context(
+            patch("app.services.ai.gemini.get_gemini_service", return_value=provider)
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="https://test"
+        ) as public:
             for i, slug in enumerate(slugs):
                 session = await public.post(f"/api/v1/public/{slug}/session")
                 assert session.status_code == 200
-                reply = await public.post(f"/api/v1/public/{slug}/messages", json={"message": "Quelle est la source ?", "language": "fr"})
+                reply = await public.post(
+                    f"/api/v1/public/{slug}/messages",
+                    json={"message": "Quelle est la source ?", "language": "fr"},
+                )
                 assert reply.status_code == 200, reply.text
                 assert reply.json()["answer"] == f"Réponse fixture {i}"
-                assert [source["title"] for source in reply.json()["sources"]] == [f"Source fixture {i}"]
-                assert [source["url"] for source in reply.json()["sources"]] == [f"https://example.com/fixture/{i}"]
+                assert [source["title"] for source in reply.json()["sources"]] == [
+                    f"Source fixture {i}"
+                ]
+                assert [source["url"] for source in reply.json()["sources"]] == [
+                    f"https://example.com/fixture/{i}"
+                ]
     sender.send_buttons.assert_not_awaited()
     unused_agent.handle.assert_not_awaited()
 
 
 async def _check_account_limits(client, factory, headers, tenant_ids, created_admin_ids, suffix):
     limited, larger = tenant_ids
-    response = await client.patch(f"/api/v1/tenants/{limited}", headers=headers, json={"max_admins": 2})
+    response = await client.patch(
+        f"/api/v1/tenants/{limited}", headers=headers, json={"max_admins": 2}
+    )
     assert response.status_code == 200
+
     def payload(email):
-        return {"email": email, "password": "Fixture-Password-42!", "full_name": "Fixture",
-                "role": "viewer", "tenant_id": str(limited)}
+        return {
+            "email": email,
+            "password": "Fixture-Password-42!",
+            "full_name": "Fixture",
+            "role": "viewer",
+            "tenant_id": str(limited),
+        }
+
     with patch("app.api.v1.admins.AuthService.hash_password", return_value="fixture-hash"):
-        results = await asyncio.gather(*[
-            client.post("/api/v1/auth/admins", headers=headers, json=payload(f"race{suffix}{i}@example.com"))
-            for i in (0, 1)
-        ])
+        results = await asyncio.gather(
+            *[
+                client.post(
+                    "/api/v1/auth/admins",
+                    headers=headers,
+                    json=payload(f"race{suffix}{i}@example.com"),
+                )
+                for i in (0, 1)
+            ]
+        )
         assert sorted(result.status_code for result in results) == [201, 422]
-        too_low = await client.patch(f"/api/v1/tenants/{limited}", headers=headers, json={"max_admins": 1})
+        too_low = await client.patch(
+            f"/api/v1/tenants/{limited}", headers=headers, json={"max_admins": 1}
+        )
         assert too_low.status_code == 422
-        null_limit = await client.patch(f"/api/v1/tenants/{limited}", headers=headers, json={"max_admins": None})
+        null_limit = await client.patch(
+            f"/api/v1/tenants/{limited}", headers=headers, json={"max_admins": None}
+        )
         assert null_limit.status_code == 422
         first_id = next(result.json()["id"] for result in results if result.status_code == 201)
-        assert (await client.patch(f"/api/v1/auth/admins/{first_id}", headers=headers, json={"is_active": False})).status_code == 200
-        replacement = await client.post("/api/v1/auth/admins", headers=headers,
-                                        json=payload(f"replacement{suffix}@example.com"))
+        assert (
+            await client.patch(
+                f"/api/v1/auth/admins/{first_id}", headers=headers, json={"is_active": False}
+            )
+        ).status_code == 200
+        replacement = await client.post(
+            "/api/v1/auth/admins", headers=headers, json=payload(f"replacement{suffix}@example.com")
+        )
         assert replacement.status_code == 201
-        assert (await client.patch(f"/api/v1/auth/admins/{first_id}", headers=headers, json={"is_active": True})).status_code == 422
-        assert (await client.patch(f"/api/v1/auth/admins/{created_admin_ids[1]}", headers=headers,
-                                   json={"tenant_id": str(limited)})).status_code == 422
-        assert (await client.patch(f"/api/v1/auth/admins/{created_admin_ids[0]}", headers=headers,
-                                   json={"full_name": "Updated fixture"})).status_code == 200
+        assert (
+            await client.patch(
+                f"/api/v1/auth/admins/{first_id}", headers=headers, json={"is_active": True}
+            )
+        ).status_code == 422
+        assert (
+            await client.patch(
+                f"/api/v1/auth/admins/{created_admin_ids[1]}",
+                headers=headers,
+                json={"tenant_id": str(limited)},
+            )
+        ).status_code == 422
+        assert (
+            await client.patch(
+                f"/api/v1/auth/admins/{created_admin_ids[0]}",
+                headers=headers,
+                json={"full_name": "Updated fixture"},
+            )
+        ).status_code == 200
         # A configured limit above ten must be respected as well.
-        assert (await client.patch(f"/api/v1/tenants/{larger}", headers=headers, json={"max_admins": 11})).status_code == 200
+        assert (
+            await client.patch(
+                f"/api/v1/tenants/{larger}", headers=headers, json={"max_admins": 11}
+            )
+        ).status_code == 200
         async with factory() as session:
-            session.add_all([Admin(id=uuid.uuid4(), email=f"seed{suffix}{i}@example.com", password_hash="fixture",
-                                   full_name="Fixture", role=AdminRole.viewer, tenant_id=larger, is_active=True)
-                             for i in range(9)])
+            session.add_all(
+                [
+                    Admin(
+                        id=uuid.uuid4(),
+                        email=f"seed{suffix}{i}@example.com",
+                        password_hash="fixture",
+                        full_name="Fixture",
+                        role=AdminRole.viewer,
+                        tenant_id=larger,
+                        is_active=True,
+                    )
+                    for i in range(9)
+                ]
+            )
             await session.commit()
         extra = payload(f"eleventh{suffix}@example.com")
         extra["tenant_id"] = str(larger)
-        assert (await client.post("/api/v1/auth/admins", headers=headers, json=extra)).status_code == 201
+        assert (
+            await client.post("/api/v1/auth/admins", headers=headers, json=extra)
+        ).status_code == 201

@@ -46,22 +46,41 @@ async def test_approval_is_audited_atomically_serialized_and_tenant_scoped():
                 await conn.execute(text(f"CREATE SCHEMA {current.db_schema}"))
                 await conn.execute(text(f"SET LOCAL search_path TO {current.db_schema}, public"))
                 await conn.run_sync(lambda c: KBDocument.__table__.create(c, checkfirst=True))
-            await conn.execute(text("ALTER TABLE public.audit_logs ADD CONSTRAINT fixture_refuse "
-                                    "CHECK (action <> 'kb_validate')"))
-        with patch("app.core.tenant.get_session_factory", return_value=factory), \
-             patch("app.api.v1.kb._enqueue_ingestion", queue):
+            await conn.execute(
+                text(
+                    "ALTER TABLE public.audit_logs ADD CONSTRAINT fixture_refuse "
+                    "CHECK (action <> 'kb_validate')"
+                )
+            )
+        with (
+            patch("app.core.tenant.get_session_factory", return_value=factory),
+            patch("app.api.v1.kb._enqueue_ingestion", queue),
+        ):
             async with tenant.db_session() as session:
-                session.add(KBDocument(id=document_id, title="Synthetic", language="fr",
-                                       status=KBDocumentStatus.pending_validation))
+                session.add(
+                    KBDocument(
+                        id=document_id,
+                        title="Synthetic",
+                        language="fr",
+                        status=KBDocumentStatus.pending_validation,
+                    )
+                )
             with pytest.raises(IntegrityError):
                 await validate_document(document_id, evidence, tenant, admin)
             queue.assert_not_awaited()
             async with engine.begin() as conn:
-                row = (await conn.execute(text(
-                    f"SELECT status::text, validated_at, validated_by FROM {tenant.db_schema}.kb_documents WHERE id=:id"
-                ), {"id": document_id})).one()
+                row = (
+                    await conn.execute(
+                        text(
+                            f"SELECT status::text, validated_at, validated_by FROM {tenant.db_schema}.kb_documents WHERE id=:id"
+                        ),
+                        {"id": document_id},
+                    )
+                ).one()
                 assert row == ("pending_validation", None, None)
-                await conn.execute(text("ALTER TABLE public.audit_logs DROP CONSTRAINT fixture_refuse"))
+                await conn.execute(
+                    text("ALTER TABLE public.audit_logs DROP CONSTRAINT fixture_refuse")
+                )
             with pytest.raises(ResourceNotFoundError):
                 await validate_document(document_id, evidence, other, admin)
             outcomes = await asyncio.gather(
@@ -73,11 +92,18 @@ async def test_approval_is_audited_atomically_serialized_and_tenant_scoped():
             assert sum(not isinstance(x, BaseException) for x in outcomes) == 1
             queue.assert_awaited_once_with(tenant, document_id, "ingest_document_task")
         async with engine.connect() as conn:
-            audit = (await conn.execute(text(
-                "SELECT tenant_slug,user_id,action,resource_id,details FROM public.audit_logs"
-            ))).one()
+            audit = (
+                await conn.execute(
+                    text(
+                        "SELECT tenant_slug,user_id,action,resource_id,details FROM public.audit_logs"
+                    )
+                )
+            ).one()
             assert (audit.tenant_slug, audit.user_id, audit.action, audit.resource_id) == (
-                tenant.slug, actor, "kb_validate", str(document_id)
+                tenant.slug,
+                actor,
+                "kb_validate",
+                str(document_id),
             )
             assert audit.details == {"decision": "approved"}
     finally:

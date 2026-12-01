@@ -45,7 +45,9 @@ async def issue_and_deliver(
             await otp.cancel_challenge(phone, tenant, challenge)
         except Exception as cleanup_error:
             # The result remains uncertain and must not be retried blindly.
-            logger.error("tracking_challenge_cleanup_failed", error_type=type(cleanup_error).__name__)
+            logger.error(
+                "tracking_challenge_cleanup_failed", error_type=type(cleanup_error).__name__
+            )
         if isinstance(exc, asyncio.CancelledError | KeyboardInterrupt | SystemExit):
             raise
         raise TrackingDeliveryError("Challenge delivery was not confirmed") from None

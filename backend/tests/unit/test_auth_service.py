@@ -138,8 +138,13 @@ class TestLogout:
 
         manager = MagicMock()
         manager.invalidate_matching_refresh_session = AsyncMock(side_effect=RedisError("fixture"))
-        with patch("app.services.auth.session_manager.get_session_manager", return_value=manager), \
-             patch("app.services.auth.service.JWTManager.invalidate_refresh_token", new_callable=AsyncMock) as fallback:
+        with (
+            patch("app.services.auth.session_manager.get_session_manager", return_value=manager),
+            patch(
+                "app.services.auth.service.JWTManager.invalidate_refresh_token",
+                new_callable=AsyncMock,
+            ) as fallback,
+        ):
             with pytest.raises(RedisError):
                 await AuthService().logout("jti", admin_id="admin", refresh_session_id="sid")
         fallback.assert_not_awaited()

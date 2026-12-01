@@ -81,11 +81,16 @@ async def test_https_client_keeps_separate_tenant_sessions_and_rejects_reuse():
                 assert session.status_code == 200
                 assert f"Path=/api/v1/public/{slug}" in session.headers["set-cookie"]
             for slug in ("prospect", "prospect_extra", "prospect"):
-                reply = await client.post(f"/api/v1/public/{slug}/messages", json={"message": "Bonjour"})
+                reply = await client.post(
+                    f"/api/v1/public/{slug}/messages", json={"message": "Bonjour"}
+                )
                 assert reply.status_code == 200 and reply.json()["answer"] == slug
             assert seen[0][1] == seen[2][1] and seen[0][1] != seen[1][1]
-            forged = await client.post("/api/v1/public/prospect_extra/messages", json={"message": "Bonjour"},
-                                       headers={"Cookie": f"demo_chat_session={seen[0][1]}"})
+            forged = await client.post(
+                "/api/v1/public/prospect_extra/messages",
+                json={"message": "Bonjour"},
+                headers={"Cookie": f"demo_chat_session={seen[0][1]}"},
+            )
             assert forged.status_code == 401
             assert len(seen) == 3
 

@@ -3,6 +3,7 @@
 Uses real JWT signing, tenant resolution, account checks and Redis sessions.
 Object storage and audit writes are replaced; this is not a full storage test.
 """
+
 import os
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -26,7 +27,9 @@ from app.services.auth.session_manager import SessionManager
 
 DB_URL = os.getenv("TEST_KB_HTTP_DB_URL")
 REDIS_URL = os.getenv("TEST_KB_HTTP_REDIS_URL")
-pytestmark = pytest.mark.skipif(not DB_URL or not REDIS_URL, reason="requires isolated PostgreSQL and Redis")
+pytestmark = pytest.mark.skipif(
+    not DB_URL or not REDIS_URL, reason="requires isolated PostgreSQL and Redis"
+)
 
 
 @pytest.mark.asyncio
@@ -54,46 +57,100 @@ async def test_authenticated_http_cannot_cross_document_tenant_boundary():
                 await conn.run_sync(lambda c: KBDocument.__table__.create(c, checkfirst=True))
                 await conn.run_sync(lambda c: KBChunk.__table__.create(c, checkfirst=True))
         async with factory() as session:
-            session.add_all([
-                Tenant(id=t.id, slug=t.slug, name=t.name, region="fixture", status=TenantStatus.active)
-                for t in (a, b)
-            ])
+            session.add_all(
+                [
+                    Tenant(
+                        id=t.id,
+                        slug=t.slug,
+                        name=t.name,
+                        region="fixture",
+                        status=TenantStatus.active,
+                    )
+                    for t in (a, b)
+                ]
+            )
             await session.flush()
-            session.add_all([
-                Admin(id=ident, email=f"{ident}@example.invalid", password_hash="fixture", full_name="Fixture",
-                      role=AdminRole.admin_tenant, tenant_id=tenant.id, is_active=True)
-                for ident, tenant in ((admin_a, a), (admin_b, b))
-            ])
+            session.add_all(
+                [
+                    Admin(
+                        id=ident,
+                        email=f"{ident}@example.invalid",
+                        password_hash="fixture",
+                        full_name="Fixture",
+                        role=AdminRole.admin_tenant,
+                        tenant_id=tenant.id,
+                        is_active=True,
+                    )
+                    for ident, tenant in ((admin_a, a), (admin_b, b))
+                ]
+            )
             await session.commit()
-        with patch("app.core.tenant.get_session_factory", return_value=factory), \
-             patch("app.core.rbac.get_session_factory", return_value=factory), \
-             patch("app.services.auth.session_manager.get_session_manager", return_value=manager), \
-             patch("app.core.audit_middleware._fire_audit", AsyncMock(return_value=True)), \
-             patch("app.api.v1.kb.get_minio", MagicMock()) as minio:
+        with (
+            patch("app.core.tenant.get_session_factory", return_value=factory),
+            patch("app.core.rbac.get_session_factory", return_value=factory),
+            patch("app.services.auth.session_manager.get_session_manager", return_value=manager),
+            patch("app.core.audit_middleware._fire_audit", AsyncMock(return_value=True)),
+            patch("app.api.v1.kb.get_minio", MagicMock()) as minio,
+        ):
             for tenant, doc_id in ((a, doc_a), (b, doc_b)):
                 async with tenant.db_session() as session:
-                    session.add(KBDocument(id=doc_id, title=f"Fixture {tenant.name}", language="fr",
-                                           file_path="kb/fixture.txt", status=KBDocumentStatus.pending_validation))
+                    session.add(
+                        KBDocument(
+                            id=doc_id,
+                            title=f"Fixture {tenant.name}",
+                            language="fr",
+                            file_path="kb/fixture.txt",
+                            status=KBDocumentStatus.pending_validation,
+                        )
+                    )
             tokens = {}
             for admin_id, tenant in ((admin_a, a), (admin_b, b)):
-                token, jti = JWTManager.create_access_token(admin_id, AdminRole.admin_tenant.value, tenant.id)
+                token, jti = JWTManager.create_access_token(
+                    admin_id, AdminRole.admin_tenant.value, tenant.id
+                )
                 await manager.register_session(str(admin_id), jti, "127.0.0.1")
                 tokens[tenant.id] = token
             headers_a = {"X-Tenant-ID": str(a.id), "Authorization": f"Bearer {tokens[a.id]}"}
             headers_b = {"X-Tenant-ID": str(b.id), "Authorization": f"Bearer {tokens[b.id]}"}
-            async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test") as client:
+            async with AsyncClient(
+                transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test"
+            ) as client:
                 own = await client.get(f"/api/v1/kb/documents/{doc_a}", headers=headers_a)
                 assert own.status_code == 200 and own.json()["id"] == str(doc_a)
-                switched = await client.get(f"/api/v1/kb/documents/{doc_a}", headers={**headers_a, "X-Tenant-ID": str(b.id)})
+                switched = await client.get(
+                    f"/api/v1/kb/documents/{doc_a}", headers={**headers_a, "X-Tenant-ID": str(b.id)}
+                )
                 assert switched.status_code == 403
-                assert (await client.get(f"/api/v1/kb/documents/{doc_a}", headers=headers_b)).status_code == 404
-                assert (await client.get(f"/api/v1/kb/documents/{doc_a}/file", headers=headers_b)).status_code == 404
-                evidence = {"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1"}
-                assert (await client.post(f"/api/v1/kb/documents/{doc_a}/validate", headers=headers_b, json=evidence)).status_code == 404
-                assert (await client.post(f"/api/v1/kb/documents/{doc_a}/reindex", headers=headers_b)).status_code == 404
-                assert (await client.delete(f"/api/v1/kb/documents/{doc_a}", headers=headers_b)).status_code == 404
-                assert (await client.get(f"/api/v1/kb/documents/{doc_b}", headers=headers_b)).status_code == 200
-                assert (await client.get(f"/api/v1/kb/documents/{doc_b}", headers={"X-Tenant-ID": str(b.id)})).status_code == 401
+                assert (
+                    await client.get(f"/api/v1/kb/documents/{doc_a}", headers=headers_b)
+                ).status_code == 404
+                assert (
+                    await client.get(f"/api/v1/kb/documents/{doc_a}/file", headers=headers_b)
+                ).status_code == 404
+                evidence = {
+                    "source_authority": "Fixture",
+                    "source_reference": "Ref",
+                    "source_version": "v1",
+                }
+                assert (
+                    await client.post(
+                        f"/api/v1/kb/documents/{doc_a}/validate", headers=headers_b, json=evidence
+                    )
+                ).status_code == 404
+                assert (
+                    await client.post(f"/api/v1/kb/documents/{doc_a}/reindex", headers=headers_b)
+                ).status_code == 404
+                assert (
+                    await client.delete(f"/api/v1/kb/documents/{doc_a}", headers=headers_b)
+                ).status_code == 404
+                assert (
+                    await client.get(f"/api/v1/kb/documents/{doc_b}", headers=headers_b)
+                ).status_code == 200
+                assert (
+                    await client.get(
+                        f"/api/v1/kb/documents/{doc_b}", headers={"X-Tenant-ID": str(b.id)}
+                    )
+                ).status_code == 401
             minio.assert_not_called()
             for tenant, document_id in ((a, doc_a), (b, doc_b)):
                 async with tenant.db_session() as session:

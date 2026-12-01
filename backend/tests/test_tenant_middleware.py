@@ -195,18 +195,36 @@ class TestTenantMiddleware:
         assert "not active" in response.json()["detail"]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("error", "expected_status", "event"), [
-        (TenantNotFoundError("not found", details={"private": "sensitive-fixture"}), 404, "tenant_not_found"),
-        (TenantInactiveError("inactive", details={"private": "sensitive-fixture"}), 403, "tenant_inactive"),
-        (RuntimeError("sensitive-fixture"), 500, "tenant_resolution_failed"),
-    ])
-    async def test_resolution_errors_do_not_log_request_or_exception_text(self, error, expected_status, event):
+    @pytest.mark.parametrize(
+        ("error", "expected_status", "event"),
+        [
+            (
+                TenantNotFoundError("not found", details={"private": "sensitive-fixture"}),
+                404,
+                "tenant_not_found",
+            ),
+            (
+                TenantInactiveError("inactive", details={"private": "sensitive-fixture"}),
+                403,
+                "tenant_inactive",
+            ),
+            (RuntimeError("sensitive-fixture"), 500, "tenant_resolution_failed"),
+        ],
+    )
+    async def test_resolution_errors_do_not_log_request_or_exception_text(
+        self, error, expected_status, event
+    ):
         observed = MagicMock()
         with (
             patch("app.core.middleware.logger", observed),
-            patch("app.core.middleware.TenantResolver.from_tenant_id_header", AsyncMock(side_effect=error)),
+            patch(
+                "app.core.middleware.TenantResolver.from_tenant_id_header",
+                AsyncMock(side_effect=error),
+            ),
         ):
-            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
                 response = await client.get(
                     "/api/v1/sensitive-fixture", headers={"X-Tenant-ID": "sensitive-fixture"}
                 )
@@ -221,10 +239,17 @@ class TestTenantMiddleware:
         observed = MagicMock()
         with (
             patch("app.core.middleware.logger", observed),
-            patch("app.core.middleware.TenantResolver.from_tenant_id_header", AsyncMock(return_value=_make_tenant_context())),
+            patch(
+                "app.core.middleware.TenantResolver.from_tenant_id_header",
+                AsyncMock(return_value=_make_tenant_context()),
+            ),
         ):
-            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                await client.get("/api/v1/sensitive-fixture", headers={"X-Tenant-ID": "sensitive-fixture"})
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                await client.get(
+                    "/api/v1/sensitive-fixture", headers={"X-Tenant-ID": "sensitive-fixture"}
+                )
                 await client.get("/api/v1/sensitive-fixture")
         assert "tenant_resolved" in repr(observed.mock_calls)
         assert "missing_tenant_header" in repr(observed.mock_calls)

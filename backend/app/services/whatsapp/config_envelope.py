@@ -78,7 +78,10 @@ def _valid_json_keys(value: object, depth: int = 0) -> bool:
     if depth > 50:
         return False
     if isinstance(value, dict):
-        return all(isinstance(key, str) and _valid_json_keys(item, depth + 1) for key, item in value.items())
+        return all(
+            isinstance(key, str) and _valid_json_keys(item, depth + 1)
+            for key, item in value.items()
+        )
     if isinstance(value, list):
         return all(_valid_json_keys(item, depth + 1) for item in value)
     return True
@@ -92,7 +95,11 @@ async def seal_channel_config(
     session: AsyncSession | None = None,
 ) -> dict[str, Any]:
     """Encrypt all configuration except the indexed channel identifier."""
-    if not isinstance(config, dict) or _RESERVED.intersection(config) or not _valid_json_keys(config):
+    if (
+        not isinstance(config, dict)
+        or _RESERVED.intersection(config)
+        or not _valid_json_keys(config)
+    ):
         raise CRIEncryptionError("Invalid channel configuration")
     channel_id = config.get("phone_number_id")
     if not _valid_channel_id(channel_id):
@@ -101,14 +108,20 @@ async def seal_channel_config(
     try:
         plaintext = json.dumps(
             {"phone_number_id": channel_id, "private": private},
-            ensure_ascii=True, separators=(",", ":"), allow_nan=False,
+            ensure_ascii=True,
+            separators=(",", ":"),
+            allow_nan=False,
         ).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise CRIEncryptionError("Invalid channel configuration") from exc
     if len(plaintext) > _MAX_BYTES:
         raise CRIEncryptionError("Channel configuration is too large")
     envelope = await cipher.encrypt(
-        plaintext, tenant_id=tenant_id, purpose=_PURPOSE, record_id=tenant_id, session=session,
+        plaintext,
+        tenant_id=tenant_id,
+        purpose=_PURPOSE,
+        record_id=tenant_id,
+        session=session,
     )
     return {
         "phone_number_id": channel_id,
@@ -126,28 +139,42 @@ async def open_channel_config(
 ) -> dict[str, Any]:
     """Reject plaintext, altered routing IDs, unknown formats and bad envelopes."""
     try:
-        if not isinstance(stored, dict) or set(stored) != {"phone_number_id", "_format", "_envelope"}:
+        if not isinstance(stored, dict) or set(stored) != {
+            "phone_number_id",
+            "_format",
+            "_envelope",
+        }:
             raise ValueError("invalid envelope structure")
         channel_id = stored["phone_number_id"]
         item = stored["_envelope"]
         if (
-            not _valid_channel_id(channel_id) or stored["_format"] != _FORMAT
-            or not isinstance(item, dict) or set(item) != {"version", "ciphertext"}
-            or type(item["version"]) is not int or item["version"] < 1
-            or not isinstance(item["ciphertext"], str) or len(item["ciphertext"]) > (_MAX_BYTES * 2)
+            not _valid_channel_id(channel_id)
+            or stored["_format"] != _FORMAT
+            or not isinstance(item, dict)
+            or set(item) != {"version", "ciphertext"}
+            or type(item["version"]) is not int
+            or item["version"] < 1
+            or not isinstance(item["ciphertext"], str)
+            or len(item["ciphertext"]) > (_MAX_BYTES * 2)
         ):
             raise ValueError("invalid envelope metadata")
         plaintext = await cipher.decrypt(
             VersionedEnvelope(item["version"], item["ciphertext"]),
-            tenant_id=tenant_id, purpose=_PURPOSE, record_id=tenant_id, session=session,
+            tenant_id=tenant_id,
+            purpose=_PURPOSE,
+            record_id=tenant_id,
+            session=session,
         )
         if len(plaintext) > _MAX_BYTES:
             raise ValueError("oversized envelope")
         payload = json.loads(plaintext)
         if (
-            not isinstance(payload, dict) or set(payload) != {"phone_number_id", "private"}
-            or payload["phone_number_id"] != channel_id or not isinstance(payload["private"], dict)
-            or "phone_number_id" in payload["private"] or _RESERVED.intersection(payload["private"])
+            not isinstance(payload, dict)
+            or set(payload) != {"phone_number_id", "private"}
+            or payload["phone_number_id"] != channel_id
+            or not isinstance(payload["private"], dict)
+            or "phone_number_id" in payload["private"]
+            or _RESERVED.intersection(payload["private"])
         ):
             raise ValueError("channel identity mismatch")
         return {"phone_number_id": channel_id, **payload["private"]}

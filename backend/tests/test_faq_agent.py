@@ -115,7 +115,9 @@ class TestFAQAgent:
         counter = AsyncMock()
         counter.record_faq_outcome.side_effect = [1, 2]
         state = _make_state(conversation_id=str(conversation_id))
-        with patch("app.services.orchestrator.faq_agent.get_conversation_service", return_value=counter):
+        with patch(
+            "app.services.orchestrator.faq_agent.get_conversation_service", return_value=counter
+        ):
             first = await agent.handle(state, TEST_TENANT)
             second = await agent.handle(state, TEST_TENANT)
         assert first["consecutive_low_confidence"] == 1
@@ -131,7 +133,9 @@ class TestFAQAgent:
         agent, _, _ = _make_faq_agent(retrieval, generation)
         counter = AsyncMock()
         counter.record_faq_outcome.return_value = None
-        with patch("app.services.orchestrator.faq_agent.get_conversation_service", return_value=counter):
+        with patch(
+            "app.services.orchestrator.faq_agent.get_conversation_service", return_value=counter
+        ):
             result = await agent.handle(_make_state(conversation_id=str(uuid.uuid4())), TEST_TENANT)
         assert result["suppress_auto_response"] is True
 
@@ -144,7 +148,9 @@ class TestFAQAgent:
         agent, _, _ = _make_faq_agent(retrieval, AsyncMock())
         counter = AsyncMock()
         counter.record_faq_outcome.side_effect = RuntimeError("commit status unknown")
-        with patch("app.services.orchestrator.faq_agent.get_conversation_service", return_value=counter):
+        with patch(
+            "app.services.orchestrator.faq_agent.get_conversation_service", return_value=counter
+        ):
             with pytest.raises(FAQOutcomePersistenceError):
                 await agent.handle(_make_state(conversation_id=str(uuid.uuid4())), TEST_TENANT)
         assert counter.record_faq_outcome.await_count == 1

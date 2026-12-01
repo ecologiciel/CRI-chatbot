@@ -94,7 +94,9 @@ def gemini_service(mock_redis):
 
 
 @pytest.mark.asyncio
-async def test_usage_tracking_failure_is_not_reported_as_provider_failure(gemini_service, mock_redis):
+async def test_usage_tracking_failure_is_not_reported_as_provider_failure(
+    gemini_service, mock_redis
+):
     service, client = gemini_service
     client.aio.models.generate_content = AsyncMock(return_value=_make_mock_response())
     mock_redis[1].execute.side_effect = RuntimeError("synthetic-secret")
@@ -108,10 +110,14 @@ async def test_usage_tracking_failure_is_not_reported_as_provider_failure(gemini
 async def test_usage_tracking_timeout_is_bounded_without_retry(gemini_service):
     service, client = gemini_service
     client.aio.models.generate_content = AsyncMock(return_value=_make_mock_response())
+
     async def stuck(*args):
         await asyncio.sleep(60)
-    with patch.object(service, "_track_cost", side_effect=stuck), \
-         patch("app.services.ai.gemini.USAGE_TRACKING_TIMEOUT_SECONDS", 0.02):
+
+    with (
+        patch.object(service, "_track_cost", side_effect=stuck),
+        patch("app.services.ai.gemini.USAGE_TRACKING_TIMEOUT_SECONDS", 0.02),
+    ):
         with pytest.raises(GeminiError, match="usage accounting unavailable"):
             await service.generate(GeminiRequest(contents="test"), TEST_TENANT)
     assert client.aio.models.generate_content.await_count == 1
@@ -225,7 +231,9 @@ async def test_generate_retries_on_rate_limit(gemini_service, mock_redis):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sdk_error", [False, True])
-async def test_rate_limited_primary_uses_fallback_without_repeating_primary(gemini_service, sdk_error):
+async def test_rate_limited_primary_uses_fallback_without_repeating_primary(
+    gemini_service, sdk_error
+):
     from google.api_core.exceptions import ResourceExhausted
     from google.genai.errors import ClientError
 
@@ -274,13 +282,15 @@ async def test_both_rate_limited_rechecks_primary_after_fallback_backoff(gemini_
     service._fallback_model = "fallback"
     service._track_cost = AsyncMock()
     service._generate_with_retry.retry.wait = wait_none()
-    client.aio.models.generate_content = AsyncMock(side_effect=[
-        ClientError(429, {"error": {"message": "limited"}}),
-        ClientError(429, {"error": {"message": "limited"}}),
-        ClientError(429, {"error": {"message": "limited"}}),
-        ClientError(429, {"error": {"message": "limited"}}),
-        _make_mock_response("recovered"),
-    ])
+    client.aio.models.generate_content = AsyncMock(
+        side_effect=[
+            ClientError(429, {"error": {"message": "limited"}}),
+            ClientError(429, {"error": {"message": "limited"}}),
+            ClientError(429, {"error": {"message": "limited"}}),
+            ClientError(429, {"error": {"message": "limited"}}),
+            _make_mock_response("recovered"),
+        ]
+    )
     result = await service.generate(GeminiRequest(contents="question"), TEST_TENANT)
     assert result.text == "recovered"
     models = [call.kwargs["model"] for call in client.aio.models.generate_content.await_args_list]
@@ -294,10 +304,12 @@ async def test_fallback_auth_error_does_not_trigger_primary_retry(gemini_service
     service, client = gemini_service
     service._fallback_model = "fallback"
     service._track_cost = AsyncMock()
-    client.aio.models.generate_content = AsyncMock(side_effect=[
-        ClientError(429, {"error": {"message": "limited"}}),
-        ClientError(403, {"error": {"message": "forbidden"}}),
-    ])
+    client.aio.models.generate_content = AsyncMock(
+        side_effect=[
+            ClientError(429, {"error": {"message": "limited"}}),
+            ClientError(403, {"error": {"message": "forbidden"}}),
+        ]
+    )
     with pytest.raises(GeminiError):
         await service.generate(GeminiRequest(contents="question"), TEST_TENANT)
     models = [call.kwargs["model"] for call in client.aio.models.generate_content.await_args_list]
@@ -324,19 +336,33 @@ async def test_both_models_stay_limited_attempts_are_bounded(gemini_service):
 def _quota_error(quota_id: str, *, code: int = 429):
     from google.genai.errors import ClientError
 
-    return ClientError(code, {"error": {"details": [{
-        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
-        "violations": [{"quotaId": quota_id}],
-    }]}})
+    return ClientError(
+        code,
+        {
+            "error": {
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [{"quotaId": quota_id}],
+                    }
+                ]
+            }
+        },
+    )
 
 
-@pytest.mark.parametrize(("quota_id", "code", "expected"), [
-    ("GenerateRequestsPerDayPerProjectPerModel-FreeTier", 429, True),
-    ("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", 429, False),
-    ("GenerateTokensPerDayPerProjectPerModel-FreeTier", 429, False),
-    ("GenerateRequestsPerDayPerProjectPerModel-FreeTier", 403, False),
-])
-def test_daily_quota_recognition_is_limited_to_structured_request_violations(quota_id, code, expected):
+@pytest.mark.parametrize(
+    ("quota_id", "code", "expected"),
+    [
+        ("GenerateRequestsPerDayPerProjectPerModel-FreeTier", 429, True),
+        ("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", 429, False),
+        ("GenerateTokensPerDayPerProjectPerModel-FreeTier", 429, False),
+        ("GenerateRequestsPerDayPerProjectPerModel-FreeTier", 403, False),
+    ],
+)
+def test_daily_quota_recognition_is_limited_to_structured_request_violations(
+    quota_id, code, expected
+):
     from app.services.ai.gemini import _daily_request_quota_exhausted
 
     assert _daily_request_quota_exhausted(_quota_error(quota_id, code=code)) is expected
@@ -375,10 +401,12 @@ async def test_primary_daily_limit_can_still_use_available_fallback(gemini_servi
     service, client = gemini_service
     service._fallback_model = "fallback"
     service._track_cost = AsyncMock()
-    client.aio.models.generate_content = AsyncMock(side_effect=[
-        _quota_error("GenerateRequestsPerDayPerProjectPerModel-FreeTier"),
-        _make_mock_response("fallback response"),
-    ])
+    client.aio.models.generate_content = AsyncMock(
+        side_effect=[
+            _quota_error("GenerateRequestsPerDayPerProjectPerModel-FreeTier"),
+            _make_mock_response("fallback response"),
+        ]
+    )
     result = await service.generate(GeminiRequest(contents="question"), TEST_TENANT)
     assert result.text == "fallback response"
     models = [call.kwargs["model"] for call in client.aio.models.generate_content.await_args_list]

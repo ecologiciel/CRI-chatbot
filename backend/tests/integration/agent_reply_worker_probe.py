@@ -25,9 +25,11 @@ from app.workers import agent_reply_outbox as worker_module
 
 
 async def main() -> None:
-    if (os.environ.get("POSTGRES_DB") != "ragtest_agent_worker"
-            or os.environ.get("POSTGRES_USER") != "fixture"
-            or not os.environ.get("REDIS_HOST", "").startswith("codex-agent-redis-")):
+    if (
+        os.environ.get("POSTGRES_DB") != "ragtest_agent_worker"
+        or os.environ.get("POSTGRES_USER") != "fixture"
+        or not os.environ.get("REDIS_HOST", "").startswith("codex-agent-redis-")
+    ):
         raise RuntimeError("Refusing to run outside the disposable agent worker fixture")
     settings = get_settings()
     if not settings.agent_reply_outbox_enabled or settings.kms_master_key != "07" * 32:
@@ -37,35 +39,73 @@ async def main() -> None:
     tenant = TenantContext(tid, "fixture_agent_worker", "Fixture", "active", None)
     async with factory() as session:
         assert (await session.scalar(text("SELECT current_database()"))) == "ragtest_agent_worker"
-        await session.execute(text("INSERT INTO public.tenants (id,name,slug,region,status,whatsapp_config) VALUES (:id,'Fixture','fixture_agent_worker','Test','active','{\"phone_number_id\":\"979\",\"access_token\":\"fixture\"}')"), {"id": tid})
-        await session.execute(text("INSERT INTO public.admins (id,email,password_hash,full_name,role,tenant_id) VALUES (:id,'agent-worker@example.test','fixture','Fixture','admin_tenant',:tenant)"), {"id": actor, "tenant": tid})
+        await session.execute(
+            text(
+                "INSERT INTO public.tenants (id,name,slug,region,status,whatsapp_config) VALUES (:id,'Fixture','fixture_agent_worker','Test','active','{\"phone_number_id\":\"979\",\"access_token\":\"fixture\"}')"
+            ),
+            {"id": tid},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO public.admins (id,email,password_hash,full_name,role,tenant_id) VALUES (:id,'agent-worker@example.test','fixture','Fixture','admin_tenant',:tenant)"
+            ),
+            {"id": actor, "tenant": tid},
+        )
         await session.commit()
     await TenantProvisioningService()._create_schema(tenant.slug)
     async with factory() as session:
-        await session.execute(text("INSERT INTO tenant_fixture_agent_worker.contacts (id,phone,opt_in_status) VALUES (:id,'+212600000077','opted_in')"), {"id": contact})
-        await session.execute(text("INSERT INTO tenant_fixture_agent_worker.conversations (id,contact_id,status) VALUES (:id,:contact,'human_handled')"), {"id": conversation, "contact": contact})
-        await session.execute(text("INSERT INTO tenant_fixture_agent_worker.escalations (id,conversation_id,trigger_type,priority,status) VALUES (:id,:conversation,'manual','medium','assigned')"), {"id": escalation, "conversation": conversation})
+        await session.execute(
+            text(
+                "INSERT INTO tenant_fixture_agent_worker.contacts (id,phone,opt_in_status) VALUES (:id,'+212600000077','opted_in')"
+            ),
+            {"id": contact},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO tenant_fixture_agent_worker.conversations (id,contact_id,status) VALUES (:id,:contact,'human_handled')"
+            ),
+            {"id": conversation, "contact": contact},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO tenant_fixture_agent_worker.escalations (id,conversation_id,trigger_type,priority,status) VALUES (:id,:conversation,'manual','medium','assigned')"
+            ),
+            {"id": escalation, "conversation": conversation},
+        )
         await session.commit()
     cipher = VersionedEnvelopeService(factory, settings.kms_master_key)
     await KMSService(factory, AsyncMock(), settings.kms_master_key).generate_tenant_key(tid)
-    first = await register_agent_reply(tenant, escalation, actor, uuid.uuid4(), "fixture-0", cipher=cipher)
+    first = await register_agent_reply(
+        tenant, escalation, actor, uuid.uuid4(), "fixture-0", cipher=cipher
+    )
     # Synthesize a pre-existing backlog to verify that the worker still fences
     # old data. New API registrations now allow just one outstanding request.
     for i in (1, 2):
         event_id = uuid.uuid4()
         encrypted = await cipher.encrypt(
-            f"fixture-{i}".encode(), tenant_id=tid, purpose="agent_reply", record_id=event_id,
+            f"fixture-{i}".encode(),
+            tenant_id=tid,
+            purpose="agent_reply",
+            record_id=event_id,
         )
         async with factory() as session:
-            await session.execute(text("""
+            await session.execute(
+                text("""
                 INSERT INTO public.agent_reply_outbox_events
                     (id,tenant_id,request_key,actor_id,escalation_id,conversation_id,contact_id,
                      phone_number_id,recipient_fingerprint,ciphertext,key_version)
                 SELECT :id,tenant_id,:request,actor_id,escalation_id,conversation_id,contact_id,
                        phone_number_id,recipient_fingerprint,:ciphertext,:version
                 FROM public.agent_reply_outbox_events WHERE id=:first
-            """), {"id": event_id, "request": uuid.uuid4(), "ciphertext": encrypted.ciphertext,
-                     "version": encrypted.version, "first": first.id})
+            """),
+                {
+                    "id": event_id,
+                    "request": uuid.uuid4(),
+                    "ciphertext": encrypted.ciphertext,
+                    "version": encrypted.version,
+                    "first": first.id,
+                },
+            )
             await session.commit()
     sends: list[str] = []
 
@@ -85,7 +125,10 @@ async def main() -> None:
         on_startup=worker_module.startup,
         on_shutdown=worker_module.shutdown,
         queue_name="arq:fixture-agent-reply",
-        max_jobs=1, max_tries=1, poll_delay=0.2, handle_signals=False,
+        max_jobs=1,
+        max_tries=1,
+        poll_delay=0.2,
+        handle_signals=False,
     )
     runner = asyncio.create_task(worker.async_run())
     try:
@@ -95,7 +138,18 @@ async def main() -> None:
                 await runner
                 raise RuntimeError("Worker exited unexpectedly")
             async with factory() as session:
-                states = (await session.execute(text("SELECT state FROM public.agent_reply_outbox_events WHERE tenant_id=:id ORDER BY sequence"), {"id": tid})).scalars().all()
+                states = (
+                    (
+                        await session.execute(
+                            text(
+                                "SELECT state FROM public.agent_reply_outbox_events WHERE tenant_id=:id ORDER BY sequence"
+                            ),
+                            {"id": tid},
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
             if states == ["accepted", "uncertain", "pending"]:
                 break
             await asyncio.sleep(0.25)

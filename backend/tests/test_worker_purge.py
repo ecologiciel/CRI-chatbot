@@ -54,12 +54,24 @@ async def test_real_queries_keep_recent_and_nonweb_sessions():
     ids = [uuid.uuid4().hex for _ in range(18)]
     async with engine.begin() as connection:
         await connection.execute(text("ATTACH DATABASE ':memory:' AS public"))
-        await connection.execute(text("CREATE TABLE public.audit_logs (id TEXT PRIMARY KEY, tenant_slug TEXT, "
-                                      "user_id TEXT, user_type TEXT, action TEXT, resource_type TEXT, resource_id TEXT, "
-                                      "ip_address TEXT, user_agent TEXT, details JSON, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)"))
-        await connection.execute(text("CREATE TABLE escalations (id TEXT PRIMARY KEY, conversation_id TEXT, status TEXT)"))
-        await connection.execute(text("CREATE TABLE public.agent_reply_outbox_events "
-                                      "(id TEXT PRIMARY KEY, tenant_id TEXT, conversation_id TEXT, state TEXT)"))
+        await connection.execute(
+            text(
+                "CREATE TABLE public.audit_logs (id TEXT PRIMARY KEY, tenant_slug TEXT, "
+                "user_id TEXT, user_type TEXT, action TEXT, resource_type TEXT, resource_id TEXT, "
+                "ip_address TEXT, user_agent TEXT, details JSON, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)"
+            )
+        )
+        await connection.execute(
+            text(
+                "CREATE TABLE escalations (id TEXT PRIMARY KEY, conversation_id TEXT, status TEXT)"
+            )
+        )
+        await connection.execute(
+            text(
+                "CREATE TABLE public.agent_reply_outbox_events "
+                "(id TEXT PRIMARY KEY, tenant_id TEXT, conversation_id TEXT, state TEXT)"
+            )
+        )
         await connection.execute(
             text(
                 "CREATE TABLE contacts (id TEXT PRIMARY KEY, source TEXT, created_at DATETIME, metadata JSON)"
@@ -111,10 +123,14 @@ async def test_real_queries_keep_recent_and_nonweb_sessions():
                 text("INSERT INTO conversations VALUES (:id, :contact, :started, :ended)"),
                 {"id": conversation, "contact": contact, "started": old, "ended": old},
             )
-        await connection.execute(text("INSERT INTO escalations VALUES (:id, :conversation, 'pending')"),
-                                 {"id": uuid.uuid4().hex, "conversation": ids[15]})
         await connection.execute(
-            text("INSERT INTO public.agent_reply_outbox_events VALUES (:id, :tenant, :conversation, 'uncertain')"),
+            text("INSERT INTO escalations VALUES (:id, :conversation, 'pending')"),
+            {"id": uuid.uuid4().hex, "conversation": ids[15]},
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO public.agent_reply_outbox_events VALUES (:id, :tenant, :conversation, 'uncertain')"
+            ),
             {"id": uuid.uuid4().hex, "tenant": TEST_TENANT_ID.hex, "conversation": ids[17]},
         )
     factory = async_sessionmaker(engine, expire_on_commit=False)

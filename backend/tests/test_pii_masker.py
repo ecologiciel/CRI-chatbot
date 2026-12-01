@@ -75,10 +75,17 @@ class TestPhoneMasking:
         assert result.masked_text == "Contact : [PHONE_1]"
         assert result.pii_found[0].original == number
 
-    @pytest.mark.parametrize("number", [
-        "٠٦١٢٣٤٥٦٧٨", "۰۶۱۲۳۴۵۶۷۸", "+٢١٢ ٦ ١٢ ٣٤ ٥٦ ٧٨",
-        "۰۰۲۱۲ ۶ ۱۲ ۳۴ ۵۶ ۷۸", "+212 (٠)٦ ١٢ ٣٤ ٥٦ ٧٨", "0٦1٢3٤5٦7٨",
-    ])
+    @pytest.mark.parametrize(
+        "number",
+        [
+            "٠٦١٢٣٤٥٦٧٨",
+            "۰۶۱۲۳۴۵۶۷۸",
+            "+٢١٢ ٦ ١٢ ٣٤ ٥٦ ٧٨",
+            "۰۰۲۱۲ ۶ ۱۲ ۳۴ ۵۶ ۷۸",
+            "+212 (٠)٦ ١٢ ٣٤ ٥٦ ٧٨",
+            "0٦1٢3٤5٦7٨",
+        ],
+    )
     def test_masks_arabic_digit_phone_formats(self, number):
         assert PIIMasker().mask(f"رقمي {number}").masked_text == "رقمي [PHONE_1]"
 

@@ -236,8 +236,11 @@ class WhatsAppSenderService:
                 code = None
             raise WhatsAppSendError(
                 f"Meta API error {exc.response.status_code}",
-                details={"status_code": exc.response.status_code,
-                         "meta_error_code": code, "tenant_slug": tenant.slug},
+                details={
+                    "status_code": exc.response.status_code,
+                    "meta_error_code": code,
+                    "tenant_slug": tenant.slug,
+                },
             ) from None
         except httpx.TimeoutException:
             raise WhatsAppSendError(

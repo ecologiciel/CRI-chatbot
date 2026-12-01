@@ -22,9 +22,15 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     bind = op.get_bind()
-    names = bind.execute(sa.text(
-        "SELECT nspname FROM pg_namespace WHERE nspname LIKE 'tenant\\_%' ESCAPE '\\' ORDER BY nspname"
-    )).scalars().all()
+    names = (
+        bind.execute(
+            sa.text(
+                "SELECT nspname FROM pg_namespace WHERE nspname LIKE 'tenant\\_%' ESCAPE '\\' ORDER BY nspname"
+            )
+        )
+        .scalars()
+        .all()
+    )
     if "tenant_template" not in names:
         raise RuntimeError("Missing tenant template")
     for name in names:
@@ -34,13 +40,17 @@ def upgrade() -> None:
         # Lock before preflight so a concurrent contact insert cannot slip in
         # between duplicate detection and unique index creation.
         op.execute(f"LOCK TABLE {schema}.contacts IN ACCESS EXCLUSIVE MODE")
-        duplicates = bind.execute(sa.text(
-            f"SELECT EXISTS (SELECT 1 FROM {schema}.contacts "
-            "WHERE phone ~ '^[+]?[1-9][0-9]{6,14}$' "
-            "GROUP BY ltrim(phone, '+') HAVING count(*) > 1)"
-        )).scalar_one()
+        duplicates = bind.execute(
+            sa.text(
+                f"SELECT EXISTS (SELECT 1 FROM {schema}.contacts "
+                "WHERE phone ~ '^[+]?[1-9][0-9]{6,14}$' "
+                "GROUP BY ltrim(phone, '+') HAVING count(*) > 1)"
+            )
+        ).scalar_one()
         if duplicates:
-            raise RuntimeError("Duplicate international contacts require reconciliation before migration")
+            raise RuntimeError(
+                "Duplicate international contacts require reconciliation before migration"
+            )
         op.execute(
             f"CREATE UNIQUE INDEX uq_contacts_canonical_phone ON {schema}.contacts "
             "(ltrim(phone, '+')) WHERE phone ~ '^[+]?[1-9][0-9]{6,14}$'"

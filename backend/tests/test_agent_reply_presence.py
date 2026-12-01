@@ -11,9 +11,14 @@ from app.services.escalation.reply_presence import (
 
 @pytest.mark.asyncio
 async def test_disabled_worker_does_not_publish_presence():
-    with (patch("app.services.escalation.reply_presence.get_settings", return_value=MagicMock(agent_reply_outbox_enabled=False)),
-          patch("app.services.escalation.reply_presence.get_session_factory") as factory,
-          patch("app.services.escalation.reply_presence.get_redis") as redis):
+    with (
+        patch(
+            "app.services.escalation.reply_presence.get_settings",
+            return_value=MagicMock(agent_reply_outbox_enabled=False),
+        ),
+        patch("app.services.escalation.reply_presence.get_session_factory") as factory,
+        patch("app.services.escalation.reply_presence.get_redis") as redis,
+    ):
         await publish_presence()
     factory.assert_not_called()
     redis.assert_not_called()
@@ -26,9 +31,17 @@ async def test_presence_requires_database_table(table_exists):
     session.__aenter__.return_value = session
     session.scalar.return_value = table_exists
     redis = AsyncMock()
-    with (patch("app.services.escalation.reply_presence.get_settings", return_value=MagicMock(agent_reply_outbox_enabled=True)),
-          patch("app.services.escalation.reply_presence.get_session_factory", return_value=lambda: session),
-          patch("app.services.escalation.reply_presence.get_redis", return_value=redis)):
+    with (
+        patch(
+            "app.services.escalation.reply_presence.get_settings",
+            return_value=MagicMock(agent_reply_outbox_enabled=True),
+        ),
+        patch(
+            "app.services.escalation.reply_presence.get_session_factory",
+            return_value=lambda: session,
+        ),
+        patch("app.services.escalation.reply_presence.get_redis", return_value=redis),
+    ):
         if table_exists:
             await publish_presence()
         else:

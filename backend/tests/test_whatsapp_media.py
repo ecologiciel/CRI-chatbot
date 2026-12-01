@@ -591,7 +591,12 @@ async def test_incomplete_media_analysis_is_not_reported_as_success(reason):
     response.candidates = [] if reason is None else [MagicMock()]
     if response.candidates:
         response.candidates[0].finish_reason.name = reason
-    patches, _ = _patch_all(_make_mock_http_client(_make_url_response(), _make_binary_response()), _make_mock_minio(), _make_mock_settings(), response)
+    patches, _ = _patch_all(
+        _make_mock_http_client(_make_url_response(), _make_binary_response()),
+        _make_mock_minio(),
+        _make_mock_settings(),
+        response,
+    )
     with patches[0], patches[1], patches[2], patches[3]:
         result = await handler.process_media(tenant, "fixture", "image/jpeg")
     assert result.success is False
@@ -605,11 +610,22 @@ async def test_failed_analysis_keeps_stored_media_reference(media_type):
     from app.schemas.whatsapp import IncomingMessage
     from app.services.whatsapp.handler import MessageHandler
     from app.services.whatsapp.media import MediaResult
+
     handler = object.__new__(MessageHandler)
     handler._media_handler = MagicMock()
-    handler._media_handler.process_media = AsyncMock(return_value=MediaResult("", "bucket/stored", media_type, "unavailable", False))
+    handler._media_handler.process_media = AsyncMock(
+        return_value=MediaResult("", "bucket/stored", media_type, "unavailable", False)
+    )
     content = {"id": "fixture", "mime_type": "image/jpeg" if media_type == "image" else "audio/ogg"}
-    msg = IncomingMessage.model_validate({"id": "wamid.fixture", "from": "123", "timestamp": "1", "type": media_type, media_type: content})
+    msg = IncomingMessage.model_validate(
+        {
+            "id": "wamid.fixture",
+            "from": "123",
+            "timestamp": "1",
+            "type": media_type,
+            media_type: content,
+        }
+    )
     text, path, _, unavailable = await handler._extract_content(_make_tenant_context(), msg)
     assert text is None
     assert path == "bucket/stored"
@@ -621,8 +637,11 @@ async def test_failed_analysis_keeps_stored_media_reference(media_type):
 async def test_missing_media_metadata_is_unavailable(kind):
     from app.schemas.whatsapp import IncomingMessage
     from app.services.whatsapp.handler import MessageHandler
+
     handler = object.__new__(MessageHandler)
-    msg = IncomingMessage.model_validate({"id": "wamid.fixture", "from": "123", "timestamp": "1", "type": kind})
+    msg = IncomingMessage.model_validate(
+        {"id": "wamid.fixture", "from": "123", "timestamp": "1", "type": kind}
+    )
     text, path, _, unavailable = await handler._extract_content(_make_tenant_context(), msg)
     assert text is None and path is None and unavailable is True
 
@@ -631,12 +650,15 @@ async def test_missing_media_metadata_is_unavailable(kind):
 @pytest.mark.parametrize("error_name", ["MalwareDetectedError", "AntivirusUnavailableError"])
 async def test_media_scanner_failure_prevents_storage_and_provider_analysis(error_name):
     from app.services import antivirus
+
     handler = WhatsAppMediaHandler()
     handler._download_media = AsyncMock(return_value=FAKE_IMAGE_BYTES)
     handler._upload_to_minio = AsyncMock()
     handler._analyze_with_gemini = AsyncMock()
     error = getattr(antivirus, error_name)("private-scanner-details")
-    with patch("app.services.whatsapp.media.scan_document", new=AsyncMock(side_effect=error)) as scan:
+    with patch(
+        "app.services.whatsapp.media.scan_document", new=AsyncMock(side_effect=error)
+    ) as scan:
         result = await handler.process_media(_make_tenant_context(), "fixture", "image/jpeg")
     scan.assert_awaited_once_with(FAKE_IMAGE_BYTES)
     handler._upload_to_minio.assert_not_awaited()
@@ -649,14 +671,18 @@ async def test_media_scanner_failure_prevents_storage_and_provider_analysis(erro
 async def test_media_scanned_before_storage_and_analysis():
     handler = WhatsAppMediaHandler()
     calls = []
+
     async def scan(data):
         calls.append("scan")
+
     async def store(*args):
         calls.append("store")
         return "bucket/file"
+
     async def analyze(*args):
         calls.append("analyze")
         return "fixture transcription"
+
     handler._download_media = AsyncMock(return_value=FAKE_IMAGE_BYTES)
     handler._upload_to_minio = store
     handler._analyze_with_gemini = analyze

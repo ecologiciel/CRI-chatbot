@@ -38,22 +38,33 @@ def _lease(seconds: int) -> timedelta:
     return timedelta(seconds=seconds)
 
 
-async def claim_next_reply(session: AsyncSession, *, lease_seconds: int = 120) -> AgentReplyClaim | None:
+async def claim_next_reply(
+    session: AsyncSession, *, lease_seconds: int = 120
+) -> AgentReplyClaim | None:
     """Claim the earliest unresolved event of a conversation, in one transaction."""
     duration = _lease(lease_seconds)
     earlier = aliased(AgentReplyOutboxEvent)
     event = AgentReplyOutboxEvent
-    candidate = (await session.execute(
-        select(event).where(
-            event.state == "pending", event.attempts == 0,
-            ~exists(select(1).where(
-                earlier.tenant_id == event.tenant_id,
-                earlier.conversation_id == event.conversation_id,
-                earlier.sequence < event.sequence,
-                earlier.state.in_(_UNRESOLVED),
-            )),
-        ).order_by(event.sequence).with_for_update(skip_locked=True).limit(1)
-    )).scalar_one_or_none()
+    candidate = (
+        await session.execute(
+            select(event)
+            .where(
+                event.state == "pending",
+                event.attempts == 0,
+                ~exists(
+                    select(1).where(
+                        earlier.tenant_id == event.tenant_id,
+                        earlier.conversation_id == event.conversation_id,
+                        earlier.sequence < event.sequence,
+                        earlier.state.in_(_UNRESOLVED),
+                    )
+                ),
+            )
+            .order_by(event.sequence)
+            .with_for_update(skip_locked=True)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
     if candidate is None:
         return None
     token = uuid.uuid4()
@@ -67,22 +78,30 @@ async def claim_next_reply(session: AsyncSession, *, lease_seconds: int = 120) -
 
 
 async def quarantine_reply(
-    session: AsyncSession, claim: AgentReplyClaim, *, precondition_failed: bool = False,
+    session: AsyncSession,
+    claim: AgentReplyClaim,
+    *,
+    precondition_failed: bool = False,
 ) -> None:
     """Quarantine an ambiguous result; acceptance requires the execution transaction."""
     result = await session.execute(
-        update(AgentReplyOutboxEvent).where(
+        update(AgentReplyOutboxEvent)
+        .where(
             AgentReplyOutboxEvent.id == claim.id,
             AgentReplyOutboxEvent.tenant_id == claim.tenant_id,
             AgentReplyOutboxEvent.state == "processing",
             AgentReplyOutboxEvent.lease_token == claim.token,
             AgentReplyOutboxEvent.lease_until > func.clock_timestamp(),
-        ).values(
+        )
+        .values(
             state="uncertain",
             outcome_code="precondition_changed" if precondition_failed else "provider_unconfirmed",
-            provider_message_id=None, lease_token=None, lease_until=None,
+            provider_message_id=None,
+            lease_token=None,
+            lease_until=None,
             updated_at=func.clock_timestamp(),
-        ).returning(AgentReplyOutboxEvent.id)
+        )
+        .returning(AgentReplyOutboxEvent.id)
     )
     if result.scalar_one_or_none() is None:
         raise AgentReplyLeaseLostError("Agent reply lease unavailable")
@@ -92,28 +111,45 @@ async def quarantine_expired_replies(session: AsyncSession, *, limit: int = 100)
     """Move expired claims to review without ever scheduling another send."""
     if not 1 <= limit <= 500:
         raise ValueError("Invalid quarantine batch size")
-    rows = (await session.execute(
-        select(AgentReplyOutboxEvent.id, Tenant.slug)
-        .join(Tenant, Tenant.id == AgentReplyOutboxEvent.tenant_id)
-        .where(
-            AgentReplyOutboxEvent.state == "processing",
-            AgentReplyOutboxEvent.lease_until <= func.clock_timestamp(),
-        ).order_by(AgentReplyOutboxEvent.lease_until, AgentReplyOutboxEvent.id)
-        .with_for_update(of=AgentReplyOutboxEvent, skip_locked=True).limit(limit)
-    )).all()
+    rows = (
+        await session.execute(
+            select(AgentReplyOutboxEvent.id, Tenant.slug)
+            .join(Tenant, Tenant.id == AgentReplyOutboxEvent.tenant_id)
+            .where(
+                AgentReplyOutboxEvent.state == "processing",
+                AgentReplyOutboxEvent.lease_until <= func.clock_timestamp(),
+            )
+            .order_by(AgentReplyOutboxEvent.lease_until, AgentReplyOutboxEvent.id)
+            .with_for_update(of=AgentReplyOutboxEvent, skip_locked=True)
+            .limit(limit)
+        )
+    ).all()
     if not rows:
         return 0
     ids = [row.id for row in rows]
     result = await session.execute(
-        update(AgentReplyOutboxEvent).where(
-            AgentReplyOutboxEvent.id.in_(ids), AgentReplyOutboxEvent.state == "processing",
-        ).values(state="uncertain", outcome_code="lease_expired", lease_token=None,
-                 lease_until=None, updated_at=func.clock_timestamp())
+        update(AgentReplyOutboxEvent)
+        .where(
+            AgentReplyOutboxEvent.id.in_(ids),
+            AgentReplyOutboxEvent.state == "processing",
+        )
+        .values(
+            state="uncertain",
+            outcome_code="lease_expired",
+            lease_token=None,
+            lease_until=None,
+            updated_at=func.clock_timestamp(),
+        )
     )
     for row in rows:
-        session.add(AuditLog(
-            tenant_slug=row.slug, user_type="system", action="agent_reply_expired",
-            resource_type="agent_reply", resource_id=str(row.id),
-        ))
+        session.add(
+            AuditLog(
+                tenant_slug=row.slug,
+                user_type="system",
+                action="agent_reply_expired",
+                resource_type="agent_reply",
+                resource_id=str(row.id),
+            )
+        )
     await session.flush()
     return result.rowcount

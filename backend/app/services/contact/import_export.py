@@ -177,7 +177,9 @@ class ContactImportExportService:
         async with tenant.db_session() as session:
             for i in range(0, len(valid_rows), BATCH_SIZE):
                 batch = valid_rows[i : i + BATCH_SIZE]
-                batch_phones = [variant for row in batch for variant in phone_variants(row["phone"])]
+                batch_phones = [
+                    variant for row in batch for variant in phone_variants(row["phone"])
+                ]
 
                 # Find existing phones
                 existing_result = await session.execute(
@@ -196,7 +198,10 @@ class ContactImportExportService:
 
                 if new_rows:
                     inserted = await session.execute(
-                        pg_insert(Contact).values(new_rows).on_conflict_do_nothing().returning(Contact.id),
+                        pg_insert(Contact)
+                        .values(new_rows)
+                        .on_conflict_do_nothing()
+                        .returning(Contact.id),
                     )
                     created = len(inserted.scalars().all())
                     result.created += created

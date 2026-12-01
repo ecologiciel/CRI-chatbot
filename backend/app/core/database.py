@@ -49,7 +49,9 @@ async def set_tenant_search_path(session: AsyncSession, schema: str) -> None:
     if await session.scalar(text("SELECT pg_catalog.pg_my_temp_schema()")):
         await session.invalidate()
         raise TenantDatabaseIsolationError("Temporary schema on tenant connection")
-    await session.execute(text("SELECT pg_catalog.set_config('search_path', :path, true)"), {"path": path})
+    await session.execute(
+        text("SELECT pg_catalog.set_config('search_path', :path, true)"), {"path": path}
+    )
 
 
 @event.listens_for(Session, "after_begin")

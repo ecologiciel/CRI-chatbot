@@ -138,7 +138,9 @@ class TestProvisionTenantSuccess:
         factory, session = _mock_session_factory()
         with patch("app.services.tenant.provisioning.get_session_factory", return_value=factory):
             await TenantProvisioningService()._create_tenant_record(data)
-        tenant = next(call.args[0] for call in session.add.call_args_list if isinstance(call.args[0], Tenant))
+        tenant = next(
+            call.args[0] for call in session.add.call_args_list if isinstance(call.args[0], Tenant)
+        )
         assert tenant.whatsapp_config["phone_number_id"] == "123456789"
         assert isinstance(tenant.whatsapp_config, dict)
 
@@ -393,13 +395,17 @@ class TestDeprovisionTenant:
         session.execute.return_value = MagicMock(scalar_one_or_none=lambda: tenant)
         service = TenantProvisioningService()
         with (
-            patch("app.services.tenant.provisioning.get_session_factory", return_value=lambda: session),
+            patch(
+                "app.services.tenant.provisioning.get_session_factory", return_value=lambda: session
+            ),
             patch.object(service, "_empty_and_remove_bucket", new_callable=AsyncMock) as bucket,
             patch.object(service, "_delete_qdrant_collection", new_callable=AsyncMock) as qdrant,
             patch.object(service, "_drop_schema", new_callable=AsyncMock) as schema,
         ):
             with pytest.raises(TenantProvisioningError, match="resources were not removed"):
-                await service.deprovision_tenant("rabat", tenant_id=uuid.uuid4(), actor_id=uuid.uuid4())
+                await service.deprovision_tenant(
+                    "rabat", tenant_id=uuid.uuid4(), actor_id=uuid.uuid4()
+                )
         bucket.assert_not_awaited()
         qdrant.assert_not_awaited()
         schema.assert_not_awaited()
@@ -444,7 +450,9 @@ class TestDeprovisionTenant:
         ):
             settings.return_value.kms_master_key = ""
             with pytest.raises(TenantProvisioningError, match="minio"):
-                await service.deprovision_tenant("rabat", tenant_id=tenant.id, actor_id=uuid.uuid4())
+                await service.deprovision_tenant(
+                    "rabat", tenant_id=tenant.id, actor_id=uuid.uuid4()
+                )
         assert not any(
             "DELETE FROM" in str(call.args[0]) for call in session.execute.await_args_list
         )
@@ -471,7 +479,9 @@ class TestDeprovisionTenant:
             patch.object(service, "_drop_schema", new_callable=AsyncMock) as drop_schema,
         ):
             with pytest.raises(TenantProvisioningError, match="resources were not removed"):
-                await service.deprovision_tenant("rabat", tenant_id=tenant.id, actor_id=uuid.uuid4())
+                await service.deprovision_tenant(
+                    "rabat", tenant_id=tenant.id, actor_id=uuid.uuid4()
+                )
         remove_bucket.assert_not_awaited()
         drop_schema.assert_not_awaited()
         session.commit.assert_not_awaited()
@@ -619,7 +629,9 @@ class TestTenantRedisCleanup:
         ):
             settings.return_value.kms_master_key = ""
             with pytest.raises(TenantProvisioningError, match="redis"):
-                await service.deprovision_tenant("rabat", tenant_id=tenant.id, actor_id=uuid.uuid4())
+                await service.deprovision_tenant(
+                    "rabat", tenant_id=tenant.id, actor_id=uuid.uuid4()
+                )
         assert not any(
             "DELETE FROM public.tenants" in str(call.args[0])
             for call in session.execute.await_args_list
@@ -627,7 +639,9 @@ class TestTenantRedisCleanup:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failed_step", ["minio", "redis", "kms", "qdrant", "pg_schema", "db_record"])
+@pytest.mark.parametrize(
+    "failed_step", ["minio", "redis", "kms", "qdrant", "pg_schema", "db_record"]
+)
 async def test_cleanup_logs_do_not_record_provider_exception_contents(failed_step):
     tenant = _make_tenant_orm(status=TenantStatus.active, whatsapp_config=None)
     session = AsyncMock()
@@ -651,14 +665,25 @@ async def test_cleanup_logs_do_not_record_provider_exception_contents(failed_ste
     with (
         patch("app.services.tenant.provisioning.get_session_factory", return_value=lambda: session),
         patch("app.services.tenant.provisioning.get_redis", return_value=AsyncMock()),
-        patch("app.services.tenant.provisioning._clear_tenant_redis_keys",
-              AsyncMock(side_effect=failure if failed_step == "redis" else None)),
-        patch.object(service, "_empty_and_remove_bucket",
-                     AsyncMock(side_effect=failure if failed_step == "minio" else None)),
-        patch.object(service, "_delete_qdrant_collection",
-                     AsyncMock(side_effect=failure if failed_step == "qdrant" else None)),
-        patch.object(service, "_drop_schema",
-                     AsyncMock(side_effect=failure if failed_step == "pg_schema" else None)),
+        patch(
+            "app.services.tenant.provisioning._clear_tenant_redis_keys",
+            AsyncMock(side_effect=failure if failed_step == "redis" else None),
+        ),
+        patch.object(
+            service,
+            "_empty_and_remove_bucket",
+            AsyncMock(side_effect=failure if failed_step == "minio" else None),
+        ),
+        patch.object(
+            service,
+            "_delete_qdrant_collection",
+            AsyncMock(side_effect=failure if failed_step == "qdrant" else None),
+        ),
+        patch.object(
+            service,
+            "_drop_schema",
+            AsyncMock(side_effect=failure if failed_step == "pg_schema" else None),
+        ),
         patch("app.services.tenant.provisioning.get_settings") as settings,
         patch("app.services.tenant.provisioning.KMSService") as kms,
     ):
@@ -668,6 +693,7 @@ async def test_cleanup_logs_do_not_record_provider_exception_contents(failed_ste
             await service.deprovision_tenant("rabat", tenant_id=tenant.id, actor_id=uuid.uuid4())
     assert secret not in str(error.value)
     assert secret not in str(log.mock_calls)
-    error_call = next(call for call in log.error.call_args_list
-                      if call.kwargs.get("step") == failed_step)
+    error_call = next(
+        call for call in log.error.call_args_list if call.kwargs.get("step") == failed_step
+    )
     assert error_call.kwargs["error_type"] == "RuntimeError"

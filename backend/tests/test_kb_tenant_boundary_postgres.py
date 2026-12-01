@@ -1,4 +1,5 @@
 """Real PostgreSQL document scoping; JWT and object store are tested separately."""
+
 import os
 import uuid
 from types import SimpleNamespace
@@ -48,23 +49,42 @@ async def test_document_operations_do_not_cross_tenant_schema():
                 await conn.execute(text(f"SET LOCAL search_path TO {tenant.db_schema}, public"))
                 await conn.run_sync(lambda c: KBDocument.__table__.create(c, checkfirst=True))
                 await conn.run_sync(lambda c: KBChunk.__table__.create(c, checkfirst=True))
-        with patch("app.core.tenant.get_session_factory", return_value=factory), \
-             patch("app.api.v1.kb._enqueue_ingestion", queue), \
-             patch("app.api.v1.kb.get_minio", return_value=minio):
+        with (
+            patch("app.core.tenant.get_session_factory", return_value=factory),
+            patch("app.api.v1.kb._enqueue_ingestion", queue),
+            patch("app.api.v1.kb.get_minio", return_value=minio),
+        ):
             async with alpha.db_session() as session:
-                session.add(KBDocument(id=alpha_id, title="Document alpha", category="alpha-only",
-                                       language="fr", file_path="kb/alpha.txt",
-                                       status=KBDocumentStatus.pending_validation))
+                session.add(
+                    KBDocument(
+                        id=alpha_id,
+                        title="Document alpha",
+                        category="alpha-only",
+                        language="fr",
+                        file_path="kb/alpha.txt",
+                        status=KBDocumentStatus.pending_validation,
+                    )
+                )
             async with beta.db_session() as session:
-                session.add(KBDocument(id=beta_id, title="Document beta", category="beta-only",
-                                       language="fr", file_path="kb/beta.txt",
-                                       status=KBDocumentStatus.pending_validation))
-            listing = await list_documents(beta, actor, page=1, page_size=20,
-                                           status=None, category=None, search=None)
+                session.add(
+                    KBDocument(
+                        id=beta_id,
+                        title="Document beta",
+                        category="beta-only",
+                        language="fr",
+                        file_path="kb/beta.txt",
+                        status=KBDocumentStatus.pending_validation,
+                    )
+                )
+            listing = await list_documents(
+                beta, actor, page=1, page_size=20, status=None, category=None, search=None
+            )
             assert [doc.id for doc in listing.items] == [beta_id]
             assert await list_document_categories(beta, actor) == ["beta-only"]
             assert (await get_document(beta_id, beta, actor)).id == beta_id
-            evidence = KBDocumentValidationRequest(source_authority="Fixture", source_reference="Ref", source_version="v1")
+            evidence = KBDocumentValidationRequest(
+                source_authority="Fixture", source_reference="Ref", source_version="v1"
+            )
             for operation in (
                 lambda: get_document(alpha_id, beta, actor),
                 lambda: download_document_file(alpha_id, beta, actor),
@@ -79,9 +99,14 @@ async def test_document_operations_do_not_cross_tenant_schema():
             assert (await get_document(alpha_id, alpha, actor)).id == alpha_id
         async with engine.connect() as conn:
             for tenant, doc_id in ((alpha, alpha_id), (beta, beta_id)):
-                row = (await conn.execute(text(
-                    f"SELECT status::text, validated_at FROM {tenant.db_schema}.kb_documents WHERE id=:id"
-                ), {"id": doc_id})).one()
+                row = (
+                    await conn.execute(
+                        text(
+                            f"SELECT status::text, validated_at FROM {tenant.db_schema}.kb_documents WHERE id=:id"
+                        ),
+                        {"id": doc_id},
+                    )
+                ).one()
                 assert row == ("pending_validation", None)
     finally:
         async with engine.begin() as conn:

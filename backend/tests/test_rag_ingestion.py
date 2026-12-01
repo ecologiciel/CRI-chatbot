@@ -132,8 +132,13 @@ def _mock_db_session():
         if sql.startswith("SELECT kb_documents.") and "FOR UPDATE" in sql:
             result = MagicMock()
             result.scalar_one_or_none.return_value = SimpleNamespace(
-                validated_at=True, validated_by=uuid.uuid4(), status="pending", expires_at=None,
-                source_authority="Fixture", source_reference="Guide", source_version="v1",
+                validated_at=True,
+                validated_by=uuid.uuid4(),
+                status="pending",
+                expires_at=None,
+                source_authority="Fixture",
+                source_reference="Guide",
+                source_version="v1",
             )
             return result
         if "max(kb_chunks.index_version)" in sql:

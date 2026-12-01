@@ -23,9 +23,20 @@ from app.services.whatsapp.sender import WhatsAppSenderService
 TEST_TENANT_ID = uuid.uuid4()
 
 
-@pytest.mark.parametrize("response", [{}, {"messages": []}, {"messages": [{"id": ""}]}, {"messages": None}])
+@pytest.mark.parametrize(
+    "response", [{}, {"messages": []}, {"messages": [{"id": ""}]}, {"messages": None}]
+)
 def test_malformed_acceptance_marks_durable_send_uncertain_without_leaking_response(response):
-    claim = InboxClaim(id=uuid.uuid4(), tenant_id=TEST_TENANT_ID, phone_number_id="123", provider_message_id="id", key_version=1, ciphertext="fixture", lease_token=uuid.uuid4(), lease_until=MagicMock())
+    claim = InboxClaim(
+        id=uuid.uuid4(),
+        tenant_id=TEST_TENANT_ID,
+        phone_number_id="123",
+        provider_message_id="id",
+        key_version=1,
+        ciphertext="fixture",
+        lease_token=uuid.uuid4(),
+        lease_until=MagicMock(),
+    )
     response["private"] = "sensitive-fixture"
     with outbound_scope(claim, "fixture") as scope, pytest.raises(WhatsAppSendError) as exc:
         WhatsAppSenderService._extract_wamid(response)
@@ -252,12 +263,15 @@ class TestMetaErrorHandling:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("body", [
-    {"error": {"message": "PRIVATE-PHONE-AND-TOKEN", "code": 190}},
-    {"error": {"message": "PRIVATE-PHONE-AND-TOKEN", "code": "PRIVATE-PHONE-AND-TOKEN"}},
-    ["PRIVATE-PHONE-AND-TOKEN"],
-    None,
-])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"error": {"message": "PRIVATE-PHONE-AND-TOKEN", "code": 190}},
+        {"error": {"message": "PRIVATE-PHONE-AND-TOKEN", "code": "PRIVATE-PHONE-AND-TOKEN"}},
+        ["PRIVATE-PHONE-AND-TOKEN"],
+        None,
+    ],
+)
 async def test_provider_error_never_exposes_untrusted_response(body):
     request = httpx.Request("POST", "https://graph.facebook.com/messages")
     if body is None:
@@ -265,11 +279,20 @@ async def test_provider_error_never_exposes_untrusted_response(body):
     else:
         response = httpx.Response(400, json=body, request=request)
     mock_response = MagicMock()
-    mock_response.raise_for_status.side_effect = httpx.HTTPStatusError("PRIVATE-PHONE-AND-TOKEN", request=request, response=response)
-    with (patch("app.services.whatsapp.sender.httpx.AsyncClient", return_value=_make_mock_client(mock_response)),
-          pytest.raises(WhatsAppSendError) as failure):
+    mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+        "PRIVATE-PHONE-AND-TOKEN", request=request, response=response
+    )
+    with (
+        patch(
+            "app.services.whatsapp.sender.httpx.AsyncClient",
+            return_value=_make_mock_client(mock_response),
+        ),
+        pytest.raises(WhatsAppSendError) as failure,
+    ):
         await WhatsAppSenderService().send_text(_make_tenant_context(), "+212600000001", "fixture")
     assert "PRIVATE-PHONE-AND-TOKEN" not in str(failure.value)
     assert "PRIVATE-PHONE-AND-TOKEN" not in str(failure.value.details)
     assert failure.value.__suppress_context__
-    assert failure.value.details["meta_error_code"] == (190 if isinstance(body, dict) and body["error"]["code"] == 190 else None)
+    assert failure.value.details["meta_error_code"] == (
+        190 if isinstance(body, dict) and body["error"]["code"] == 190 else None
+    )

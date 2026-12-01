@@ -1,4 +1,5 @@
 """Race tests against a dedicated, disposable PostgreSQL database."""
+
 import asyncio
 import os
 import uuid
@@ -26,11 +27,18 @@ async def test_concurrent_web_contact_creation_and_tenant_isolation():
     try:
         async with engine.begin() as conn:
             await conn.execute(text("CREATE TYPE public.language AS ENUM ('fr', 'ar', 'en')"))
-            await conn.execute(text("CREATE TYPE public.optinstatus AS ENUM ('pending', 'opted_in', 'opted_out')"))
-            await conn.execute(text("CREATE TYPE public.contactsource AS ENUM ('web', 'whatsapp', 'import', 'manual')"))
+            await conn.execute(
+                text("CREATE TYPE public.optinstatus AS ENUM ('pending', 'opted_in', 'opted_out')")
+            )
+            await conn.execute(
+                text(
+                    "CREATE TYPE public.contactsource AS ENUM ('web', 'whatsapp', 'import', 'manual')"
+                )
+            )
             for schema in schemas:
                 await conn.execute(text(f"CREATE SCHEMA {schema}"))
-                await conn.execute(text(f"""CREATE TABLE {schema}.contacts (
+                await conn.execute(
+                    text(f"""CREATE TABLE {schema}.contacts (
                     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
                     phone varchar(20) NOT NULL UNIQUE, name varchar(255),
                     language public.language NOT NULL, cin varchar(20),
@@ -38,7 +46,9 @@ async def test_concurrent_web_contact_creation_and_tenant_isolation():
                     source public.contactsource NOT NULL, metadata jsonb,
                     created_at timestamptz NOT NULL DEFAULT now(),
                     updated_at timestamptz NOT NULL DEFAULT now()
-                )"""))
+                )""")
+                )
+
         def tenant_for(schema):
             @asynccontextmanager
             async def db_session():
@@ -46,10 +56,17 @@ async def test_concurrent_web_contact_creation_and_tenant_isolation():
                     async with session.begin():
                         await session.execute(text(f"SET LOCAL search_path TO {schema}, public"))
                         yield session
+
             return SimpleNamespace(db_session=db_session, slug=schema)
+
         service = ContactService()
         tenants = [tenant_for(schema) for schema in schemas]
-        results = await asyncio.gather(*(service.get_or_create_web_session(tenants[i % 2], "same-fixture-session") for i in range(20)))
+        results = await asyncio.gather(
+            *(
+                service.get_or_create_web_session(tenants[i % 2], "same-fixture-session")
+                for i in range(20)
+            )
+        )
         assert len({row.id for row in results[::2]}) == 1
         assert len({row.id for row in results[1::2]}) == 1
         assert results[0].id != results[1].id

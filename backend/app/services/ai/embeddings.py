@@ -58,6 +58,7 @@ EMBEDDING_LATENCY = Histogram(
     buckets=[0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0],
 )
 
+
 def _retry_embedding(exc: BaseException) -> bool:
     """Retry transient provider/transport errors, not permanent daily quotas."""
     return _is_retryable(exc) and not _daily_request_quota_exhausted(exc)
@@ -142,8 +143,10 @@ class EmbeddingService:
             if (
                 not isinstance(values, list)
                 or len(values) != self._dimension
-                or not all(isinstance(value, Real) and not isinstance(value, bool)
-                           and math.isfinite(value) for value in values)
+                or not all(
+                    isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
+                    for value in values
+                )
             ):
                 raise InvalidEmbeddingVectorError("Embedding provider returned an invalid vector")
             vectors.append(values)
@@ -205,8 +208,12 @@ class EmbeddingService:
                 async with asyncio.timeout(USAGE_TRACKING_TIMEOUT_SECONDS):
                     await self._track_cost(tenant, total_tokens)
             except Exception as exc:
-                self._logger.error("ai_usage_tracking_failed", tenant=tenant.slug,
-                                   operation="embedding", error_type=type(exc).__name__)
+                self._logger.error(
+                    "ai_usage_tracking_failed",
+                    tenant=tenant.slug,
+                    operation="embedding",
+                    error_type=type(exc).__name__,
+                )
                 raise UsageAccountingError() from None
             EMBEDDING_REQUESTS.labels(tenant=tenant.slug, model=self._model, status="success").inc()
 
@@ -238,15 +245,23 @@ class EmbeddingService:
                 trace_id=request.trace_id,
                 model=self._model,
                 error_type=type(exc).__name__,
-                provider_status=exc.code if isinstance(exc, genai_errors.APIError) and isinstance(exc.code, int) else None,
+                provider_status=exc.code
+                if isinstance(exc, genai_errors.APIError) and isinstance(exc.code, int)
+                else None,
                 latency_ms=round(latency_ms, 1),
                 tenant=tenant.slug,
             )
-            reason = ("usage accounting unavailable" if isinstance(exc, UsageAccountingError)
-                      else "request timed out" if isinstance(exc, TimeoutError)
-                      else "invalid batch count" if isinstance(exc, InvalidEmbeddingBatchError)
-                      else "invalid vector" if isinstance(exc, InvalidEmbeddingVectorError)
-                      else "provider failure")
+            reason = (
+                "usage accounting unavailable"
+                if isinstance(exc, UsageAccountingError)
+                else "request timed out"
+                if isinstance(exc, TimeoutError)
+                else "invalid batch count"
+                if isinstance(exc, InvalidEmbeddingBatchError)
+                else "invalid vector"
+                if isinstance(exc, InvalidEmbeddingVectorError)
+                else "provider failure"
+            )
             raise EmbeddingError(
                 message=f"Embedding generation failed: {reason}",
                 details={"model": self._model},

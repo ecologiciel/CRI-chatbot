@@ -60,11 +60,14 @@ class RAGEvaluationService:
         finally:
             self._slots.release()
 
-    async def _run_with_lock(self, tenant: TenantContext, triggered_by: uuid.UUID | None) -> RAGEvaluationRun:
+    async def _run_with_lock(
+        self, tenant: TenantContext, triggered_by: uuid.UUID | None
+    ) -> RAGEvaluationRun:
         # Transaction-scoped advisory lock: PostgreSQL releases it on session
         # failure or cancellation, including across multiple API processes.
-        digest = hashlib.blake2b(str(tenant.id).encode(), digest_size=8,
-                                 person=b"rag-eval-lock").digest()
+        digest = hashlib.blake2b(
+            str(tenant.id).encode(), digest_size=8, person=b"rag-eval-lock"
+        ).digest()
         key = int.from_bytes(digest, "big", signed=True)
         async with tenant.db_session() as lock_session:
             acquired = await lock_session.scalar(
@@ -98,10 +101,13 @@ class RAGEvaluationService:
                     worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
 
-    async def _run_locked(self, tenant: TenantContext, triggered_by: uuid.UUID | None) -> RAGEvaluationRun:
+    async def _run_locked(
+        self, tenant: TenantContext, triggered_by: uuid.UUID | None
+    ) -> RAGEvaluationRun:
         async with tenant.db_session() as session:
             result = await session.execute(
-                select(RAGEvaluationCase).where(RAGEvaluationCase.is_active.is_(True))
+                select(RAGEvaluationCase)
+                .where(RAGEvaluationCase.is_active.is_(True))
                 .order_by(RAGEvaluationCase.created_at, RAGEvaluationCase.id)
             )
             cases = list(result.scalars())
@@ -109,7 +115,9 @@ class RAGEvaluationService:
             all_expected = set()
             for case in cases:
                 try:
-                    expected = {uuid.UUID(str(value)) for value in (case.expected_document_ids or [])}
+                    expected = {
+                        uuid.UUID(str(value)) for value in (case.expected_document_ids or [])
+                    }
                 except (ValueError, TypeError, AttributeError):
                     expected = None
                 expected_by_case[case.id] = expected
@@ -122,9 +130,17 @@ class RAGEvaluationService:
 
         # Commit the run before external calls so a cancelled request leaves
         # an explicit incomplete record instead of silently losing all work.
-        run = RAGEvaluationRun(id=uuid.uuid4(), case_count=len(cases), triggered_by=triggered_by,
-                               metrics={"mode": "monitoring_non_blocking", "status": "running",
-                                        "processed_cases": 0, "case_results": []})
+        run = RAGEvaluationRun(
+            id=uuid.uuid4(),
+            case_count=len(cases),
+            triggered_by=triggered_by,
+            metrics={
+                "mode": "monitoring_non_blocking",
+                "status": "running",
+                "processed_cases": 0,
+                "case_results": [],
+            },
+        )
         async with tenant.db_session() as session:
             session.add(run)
             await session.flush()
@@ -141,40 +157,56 @@ class RAGEvaluationService:
         case_results: list[dict] = []
 
         async def checkpoint() -> None:
-            partial = {"mode": "monitoring_non_blocking", "status": "running",
-                       "processed_cases": len(case_results), "case_results": list(case_results)}
+            partial = {
+                "mode": "monitoring_non_blocking",
+                "status": "running",
+                "processed_cases": len(case_results),
+                "case_results": list(case_results),
+            }
             async with tenant.db_session() as session:
-                await session.execute(update(RAGEvaluationRun).where(RAGEvaluationRun.id == run.id)
-                                      .values(metrics=partial))
+                await session.execute(
+                    update(RAGEvaluationRun)
+                    .where(RAGEvaluationRun.id == run.id)
+                    .values(metrics=partial)
+                )
 
         for case in cases:
             expected = expected_by_case[case.id]
-            if (expected is None or case.expects_abstention == bool(expected)
-                    or (expected and not expected.issubset(eligible_ids))):
+            if (
+                expected is None
+                or case.expects_abstention == bool(expected)
+                or (expected and not expected.issubset(eligible_ids))
+            ):
                 invalid_labels += 1
-                case_results.append({
-                    "case_id": str(case.id),
-                    "skipped_reason": "invalid_or_unavailable_labels",
-                    "expected_document_rank": None,
-                    "recall_evaluated": False,
-                    "expects_abstention": case.expects_abstention,
-                    "low_confidence": None,
-                    "retrieved_document_ids": [],
-                })
+                case_results.append(
+                    {
+                        "case_id": str(case.id),
+                        "skipped_reason": "invalid_or_unavailable_labels",
+                        "expected_document_rank": None,
+                        "recall_evaluated": False,
+                        "expects_abstention": case.expects_abstention,
+                        "low_confidence": None,
+                        "retrieved_document_ids": [],
+                    }
+                )
                 await checkpoint()
                 continue
             out_of_time = budget_exhausted or time.monotonic() >= deadline
             if consecutive_failures >= MAX_CONSECUTIVE_RETRIEVAL_FAILURES or out_of_time:
                 not_attempted += 1
-                case_results.append({
-                    "case_id": str(case.id),
-                    "skipped_reason": "evaluation_time_limit" if out_of_time else "retrieval_failure_limit",
-                    "expected_document_rank": None,
-                    "recall_evaluated": False,
-                    "expects_abstention": case.expects_abstention,
-                    "low_confidence": None,
-                    "retrieved_document_ids": [],
-                })
+                case_results.append(
+                    {
+                        "case_id": str(case.id),
+                        "skipped_reason": "evaluation_time_limit"
+                        if out_of_time
+                        else "retrieval_failure_limit",
+                        "expected_document_rank": None,
+                        "recall_evaluated": False,
+                        "expects_abstention": case.expects_abstention,
+                        "low_confidence": None,
+                        "retrieved_document_ids": [],
+                    }
+                )
                 await checkpoint()
                 continue
             safe_query = get_pii_masker().mask(case.query).masked_text
@@ -185,24 +217,36 @@ class RAGEvaluationService:
             try:
                 async with timeout_scope:
                     retrieval = await get_retrieval_service().retrieve(
-                        tenant, safe_query, language=case.language, top_k=5, allow_language_fallback=True
+                        tenant,
+                        safe_query,
+                        language=case.language,
+                        top_k=5,
+                        allow_language_fallback=True,
                     )
             except (RetrievalError, TimeoutError) as exc:
-                if isinstance(exc, TimeoutError) and budget_limits_request and timeout_scope.expired():
+                if (
+                    isinstance(exc, TimeoutError)
+                    and budget_limits_request
+                    and timeout_scope.expired()
+                ):
                     budget_exhausted = True
                 consecutive_failures += 1
                 elapsed = (time.monotonic() - start) * 1000
                 failed_latencies.append(elapsed)
-                case_results.append({
-                    "case_id": str(case.id),
-                    "skipped_reason": "retrieval_timeout" if isinstance(exc, TimeoutError) else "retrieval_error",
-                    "retrieval_latency_ms": round(elapsed, 1),
-                    "expected_document_rank": None,
-                    "recall_evaluated": False,
-                    "expects_abstention": case.expects_abstention,
-                    "low_confidence": None,
-                    "retrieved_document_ids": [],
-                })
+                case_results.append(
+                    {
+                        "case_id": str(case.id),
+                        "skipped_reason": "retrieval_timeout"
+                        if isinstance(exc, TimeoutError)
+                        else "retrieval_error",
+                        "retrieval_latency_ms": round(elapsed, 1),
+                        "expected_document_rank": None,
+                        "recall_evaluated": False,
+                        "expects_abstention": case.expects_abstention,
+                        "low_confidence": None,
+                        "retrieved_document_ids": [],
+                    }
+                )
                 await checkpoint()
                 continue
             consecutive_failures = 0
@@ -275,7 +319,9 @@ class RAGEvaluationService:
             "answer_citation_accuracy": None,
             # This measures the confidence threshold only. Generation may
             # still answer with a warning, so it is not observed abstention.
-            "confidence_abstention_proxy": round(abstention_hits / evaluated, 4) if evaluated else None,
+            "confidence_abstention_proxy": round(abstention_hits / evaluated, 4)
+            if evaluated
+            else None,
             "evaluated_cases": evaluated,
             # Kept as all non-evaluated cases for compatibility with existing
             # consumers; the breakdown below distinguishes their causes.
@@ -284,7 +330,8 @@ class RAGEvaluationService:
             "invalid_label_cases": invalid_labels,
             "not_attempted_cases": not_attempted,
             "failed_retrieval_latency_p50_ms": round(statistics.median(failed_latencies), 1)
-            if failed_latencies else None,
+            if failed_latencies
+            else None,
             # Retain the legacy key for consumers, but never report a proxy as
             # observed answer behaviour. This evaluator does not generate.
             "abstention_accuracy": None,
@@ -306,8 +353,11 @@ class RAGEvaluationService:
             "completed_at": datetime.now(UTC).isoformat(),
         }
         async with tenant.db_session() as session:
-            await session.execute(update(RAGEvaluationRun).where(RAGEvaluationRun.id == run.id)
-                                  .values(metrics=metrics))
+            await session.execute(
+                update(RAGEvaluationRun)
+                .where(RAGEvaluationRun.id == run.id)
+                .values(metrics=metrics)
+            )
         run.metrics = metrics
         return run
 

@@ -48,7 +48,10 @@ async def test_subscription_revalidates_session_before_each_delivery(revoked):
     )
     with (
         patch("app.api.ws.escalation_ws.AuthService", return_value=service),
-        patch("app.api.ws.escalation_ws.TenantResolver.from_tenant_id_header", AsyncMock(return_value=tenant)),
+        patch(
+            "app.api.ws.escalation_ws.TenantResolver.from_tenant_id_header",
+            AsyncMock(return_value=tenant),
+        ),
         patch("app.api.ws.escalation_ws.ensure_admin_access", AsyncMock()),
         patch("app.api.ws.escalation_ws.get_redis", return_value=redis),
     ):
@@ -108,13 +111,18 @@ async def test_two_subscriptions_deliver_each_event_once_per_client():
     service = SimpleNamespace(verify_access_token=AsyncMock(return_value=admin))
     with (
         patch("app.api.ws.escalation_ws.AuthService", return_value=service),
-        patch("app.api.ws.escalation_ws.TenantResolver.from_tenant_id_header", AsyncMock(return_value=tenant)),
+        patch(
+            "app.api.ws.escalation_ws.TenantResolver.from_tenant_id_header",
+            AsyncMock(return_value=tenant),
+        ),
         patch("app.api.ws.escalation_ws.ensure_admin_access", AsyncMock()),
-        patch("app.api.ws.escalation_ws.get_redis", return_value=SimpleNamespace(pubsub=make_pubsub)),
+        patch(
+            "app.api.ws.escalation_ws.get_redis", return_value=SimpleNamespace(pubsub=make_pubsub)
+        ),
     ):
-        await asyncio.wait_for(asyncio.gather(*(
-            escalation_ws_endpoint(ws, "tenant-id") for ws in sockets
-        )), 2)
+        await asyncio.wait_for(
+            asyncio.gather(*(escalation_ws_endpoint(ws, "tenant-id") for ws in sockets)), 2
+        )
     for ws in sockets:
         assert ws.send_text.await_count == 2  # acknowledgement and one event
 
@@ -145,10 +153,19 @@ async def test_disconnect_during_subscription_cleanup_does_not_raise():
     admin = SimpleNamespace(sub="admin", role="supervisor")
     tenant = SimpleNamespace(id="tenant-id", slug="rabat")
     with (
-        patch("app.api.ws.escalation_ws.AuthService", return_value=SimpleNamespace(verify_access_token=AsyncMock(return_value=admin))),
-        patch("app.api.ws.escalation_ws.TenantResolver.from_tenant_id_header", AsyncMock(return_value=tenant)),
+        patch(
+            "app.api.ws.escalation_ws.AuthService",
+            return_value=SimpleNamespace(verify_access_token=AsyncMock(return_value=admin)),
+        ),
+        patch(
+            "app.api.ws.escalation_ws.TenantResolver.from_tenant_id_header",
+            AsyncMock(return_value=tenant),
+        ),
         patch("app.api.ws.escalation_ws.ensure_admin_access", AsyncMock()),
-        patch("app.api.ws.escalation_ws.get_redis", return_value=SimpleNamespace(pubsub=lambda: pubsub)),
+        patch(
+            "app.api.ws.escalation_ws.get_redis",
+            return_value=SimpleNamespace(pubsub=lambda: pubsub),
+        ),
     ):
         await escalation_ws_endpoint(ws, "tenant-id")
     pubsub.aclose.assert_awaited_once()
@@ -170,17 +187,23 @@ def test_websocket_first_frame_authenticates_without_token_in_url():
         yield  # pragma: no cover
 
     pubsub.listen = messages
-    service = SimpleNamespace(verify_access_token=AsyncMock(
-        return_value=SimpleNamespace(sub="admin", role="supervisor")
-    ))
+    service = SimpleNamespace(
+        verify_access_token=AsyncMock(return_value=SimpleNamespace(sub="admin", role="supervisor"))
+    )
     tenant = SimpleNamespace(id="tenant-id", slug="rabat")
     app = FastAPI()
     app.add_api_websocket_route("/ws/escalations/{tenant_id}", escalation_ws_endpoint)
     with (
         patch("app.api.ws.escalation_ws.AuthService", return_value=service),
-        patch("app.api.ws.escalation_ws.TenantResolver.from_tenant_id_header", AsyncMock(return_value=tenant)),
+        patch(
+            "app.api.ws.escalation_ws.TenantResolver.from_tenant_id_header",
+            AsyncMock(return_value=tenant),
+        ),
         patch("app.api.ws.escalation_ws.ensure_admin_access", AsyncMock()),
-        patch("app.api.ws.escalation_ws.get_redis", return_value=SimpleNamespace(pubsub=lambda: pubsub)),
+        patch(
+            "app.api.ws.escalation_ws.get_redis",
+            return_value=SimpleNamespace(pubsub=lambda: pubsub),
+        ),
         TestClient(app) as client,
         client.websocket_connect("/ws/escalations/tenant-id") as socket,
     ):
@@ -215,15 +238,21 @@ def test_websocket_rejects_other_tenant():
     from app.api.ws.escalation_ws import escalation_ws_endpoint
     from app.core.exceptions import AuthorizationError
 
-    service = SimpleNamespace(verify_access_token=AsyncMock(
-        return_value=SimpleNamespace(sub="admin", role="supervisor")
-    ))
+    service = SimpleNamespace(
+        verify_access_token=AsyncMock(return_value=SimpleNamespace(sub="admin", role="supervisor"))
+    )
     app = FastAPI()
     app.add_api_websocket_route("/ws/escalations/{tenant_id}", escalation_ws_endpoint)
     with (
         patch("app.api.ws.escalation_ws.AuthService", return_value=service),
-        patch("app.api.ws.escalation_ws.TenantResolver.from_tenant_id_header", AsyncMock(return_value=SimpleNamespace(id="other"))),
-        patch("app.api.ws.escalation_ws.ensure_admin_access", AsyncMock(side_effect=AuthorizationError("forbidden"))),
+        patch(
+            "app.api.ws.escalation_ws.TenantResolver.from_tenant_id_header",
+            AsyncMock(return_value=SimpleNamespace(id="other")),
+        ),
+        patch(
+            "app.api.ws.escalation_ws.ensure_admin_access",
+            AsyncMock(side_effect=AuthorizationError("forbidden")),
+        ),
         TestClient(app) as client,
         client.websocket_connect("/ws/escalations/other") as socket,
     ):
@@ -231,6 +260,7 @@ def test_websocket_rejects_other_tenant():
         with pytest.raises(WebSocketDisconnect) as closed:
             socket.receive_text()
         assert closed.value.code == 4003
+
 
 # ---------------------------------------------------------------------------
 # 1. Import tests

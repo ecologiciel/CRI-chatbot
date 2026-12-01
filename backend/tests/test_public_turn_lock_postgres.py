@@ -1,5 +1,5 @@
 """Public conversation locks on isolated PostgreSQL."""
-import asyncio
+
 import os
 import uuid
 from types import SimpleNamespace

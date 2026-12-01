@@ -15,8 +15,8 @@ from sqlalchemy import select
 from app.core.tenant import TenantContext
 from app.models.incitation import IncentiveCategory, IncentiveItem
 from app.services.orchestrator.state import ConversationState
-from app.services.whatsapp.sender import WhatsAppSenderService
 from app.services.whatsapp.outbound_fence import OutboundSupersededError
+from app.services.whatsapp.sender import WhatsAppSenderService
 
 logger = structlog.get_logger()
 

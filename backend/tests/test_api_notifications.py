@@ -287,10 +287,13 @@ class TestDurableNotificationRequestAccess:
                             transport=ASGITransport(app=app), base_url="http://test"
                         ) as client:
                             response = await client.post(
-                                "/api/v1/notifications/send", headers=_headers(),
-                                json={"contact_id": str(uuid.uuid4()),
-                                      "dossier_id": str(uuid.uuid4()),
-                                      "event_type": "decision_finale"},
+                                "/api/v1/notifications/send",
+                                headers=_headers(),
+                                json={
+                                    "contact_id": str(uuid.uuid4()),
+                                    "dossier_id": str(uuid.uuid4()),
+                                    "event_type": "decision_finale",
+                                },
                             )
                     sender.assert_not_called()
             assert response.status_code == 503

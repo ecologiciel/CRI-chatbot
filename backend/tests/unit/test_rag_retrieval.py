@@ -105,8 +105,9 @@ class TestRetrieveSuccess:
         service, embedder, qdrant = _make_service()
         service._published_point_ids.return_value = []
 
-        result = await service.retrieve(tenant_context, "Question", language="ar",
-                                        allow_language_fallback=True)
+        result = await service.retrieve(
+            tenant_context, "Question", language="ar", allow_language_fallback=True
+        )
 
         assert result.chunks == []
         assert result.confidence == 0.0
@@ -308,8 +309,13 @@ async def test_table_header_comes_only_from_authoritative_database(tenant_contex
 @pytest.mark.asyncio
 async def test_citation_metadata_never_falls_back_to_vector_payload(tenant_context):
     point = _make_qdrant_point("p1", 0.9, "forged content", doc_id="forged-doc")
-    point.payload.update(section_path=["forged section"], page_numbers=[42],
-                         start_char=999, summary="forged summary", title="forged title")
+    point.payload.update(
+        section_path=["forged section"],
+        page_numbers=[42],
+        start_char=999,
+        summary="forged summary",
+        title="forged title",
+    )
     service, _, _ = _make_service(qdrant_results=[point])
     service._load_published_chunks.return_value = {
         "p1": {"content": "published text", "document_id": "published-doc", "title": "Published"}

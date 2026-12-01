@@ -162,6 +162,7 @@ class TestIncentivesAgent:
 @pytest.mark.asyncio
 async def test_superseded_outbound_propagates():
     from app.services.whatsapp.outbound_fence import OutboundSupersededError
+
     agent, _ = _make_incentives_agent()
     agent._incentives.handle.side_effect = OutboundSupersededError("fixture")
     with pytest.raises(OutboundSupersededError):

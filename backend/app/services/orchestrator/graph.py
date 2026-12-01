@@ -52,7 +52,9 @@ from app.services.rag.prompts import PromptTemplates
 from app.services.whatsapp.outbound_fence import OutboundSupersededError
 
 logger = structlog.get_logger()
-_runtime_tenant: ContextVar[TenantContext | None] = ContextVar("conversation_runtime_tenant", default=None)
+_runtime_tenant: ContextVar[TenantContext | None] = ContextVar(
+    "conversation_runtime_tenant", default=None
+)
 
 
 # ---------------------------------------------------------------------------

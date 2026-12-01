@@ -37,17 +37,42 @@ async def test_stop_serializes_with_provider_request_and_suppresses_later_sends(
     factory = async_sessionmaker(engine, expire_on_commit=False)
     tenant_id = uuid.uuid4()
     phone = "212600000005"
-    tenant = TenantContext(tenant_id, "fixture_fence", "Fixture", "active", {"phone_number_id": "987", "access_token": "synthetic"})
+    tenant = TenantContext(
+        tenant_id,
+        "fixture_fence",
+        "Fixture",
+        "active",
+        {"phone_number_id": "987", "access_token": "synthetic"},
+    )
     async with engine.begin() as conn:
-        assert (await conn.execute(text("SELECT current_database()"))).scalar_one().startswith("ragtest_")
-        await conn.execute(text("INSERT INTO public.tenants (id,name,slug,region,status,whatsapp_config) VALUES (:id,'Fixture','fixture_fence','Test','active',CAST(:cfg AS jsonb))"), {"id": tenant_id, "cfg": '{"phone_number_id":"987"}'})
+        assert (
+            (await conn.execute(text("SELECT current_database()")))
+            .scalar_one()
+            .startswith("ragtest_")
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO public.tenants (id,name,slug,region,status,whatsapp_config) VALUES (:id,'Fixture','fixture_fence','Test','active',CAST(:cfg AS jsonb))"
+            ),
+            {"id": tenant_id, "cfg": '{"phone_number_id":"987"}'},
+        )
     with patch("app.services.tenant.provisioning.get_session_factory", return_value=factory):
         await TenantProvisioningService()._create_schema("fixture_fence")
     kms = KMSService(factory, AsyncMock(), "03" * 32)
     cipher = VersionedEnvelopeService(factory, "03" * 32)
     await kms.generate_tenant_key(tenant_id)
-    first = IncomingMessage.model_validate({"id": "first", "from": phone, "timestamp": "1", "type": "text", "text": {"body": "question"}})
-    stop = IncomingMessage.model_validate({"id": "stop", "from": phone, "timestamp": "2", "type": "text", "text": {"body": "STOP"}})
+    first = IncomingMessage.model_validate(
+        {
+            "id": "first",
+            "from": phone,
+            "timestamp": "1",
+            "type": "text",
+            "text": {"body": "question"},
+        }
+    )
+    stop = IncomingMessage.model_validate(
+        {"id": "stop", "from": phone, "timestamp": "2", "type": "text", "text": {"body": "STOP"}}
+    )
     started, release = asyncio.Event(), asyncio.Event()
     response = MagicMock()
     response.json.return_value = {"messages": [{"id": "synthetic-provider-id"}]}
@@ -86,12 +111,20 @@ async def test_stop_serializes_with_provider_request_and_suppresses_later_sends(
             client.post.assert_not_awaited()
             sending = asyncio.create_task(sender.send_text(tenant, phone, "fixture"))
             await asyncio.wait_for(started.wait(), timeout=10)
-            stopping = asyncio.create_task(persist_incoming_message(tenant, "987", stop, [], cipher=cipher))
+            stopping = asyncio.create_task(
+                persist_incoming_message(tenant, "987", stop, [], cipher=cipher)
+            )
             blocked = False
             try:
                 for _ in range(50):
                     async with engine.connect() as monitor:
-                        blocked = (await monitor.execute(text("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%pg_advisory_xact_lock%')"))).scalar_one()
+                        blocked = (
+                            await monitor.execute(
+                                text(
+                                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%pg_advisory_xact_lock%')"
+                                )
+                            )
+                        ).scalar_one()
                     if blocked or stopping.done():
                         break
                     await asyncio.sleep(0.1)
@@ -101,8 +134,19 @@ async def test_stop_serializes_with_provider_request_and_suppresses_later_sends(
             assert await asyncio.wait_for(sending, timeout=10) == "synthetic-provider-id"
             assert await asyncio.wait_for(stopping, timeout=10)
             async with engine.begin() as conn:
-                assert (await conn.execute(text("SELECT opt_in_status::text FROM tenant_fixture_fence.contacts WHERE phone=:phone"), {"phone": phone})).scalar_one() == "opted_out"
-                await conn.execute(text("ALTER TABLE public.audit_logs ADD CONSTRAINT fixture_reject_suppression CHECK (action <> 'wa_send_suppressed') NOT VALID"))
+                assert (
+                    await conn.execute(
+                        text(
+                            "SELECT opt_in_status::text FROM tenant_fixture_fence.contacts WHERE phone=:phone"
+                        ),
+                        {"phone": phone},
+                    )
+                ).scalar_one() == "opted_out"
+                await conn.execute(
+                    text(
+                        "ALTER TABLE public.audit_logs ADD CONSTRAINT fixture_reject_suppression CHECK (action <> 'wa_send_suppressed') NOT VALID"
+                    )
+                )
             try:
                 with outbound_scope(claim, phone) as failed_scope, pytest.raises(DBAPIError):
                     await sender.send_text(tenant, phone, "must-not-send")
@@ -110,14 +154,24 @@ async def test_stop_serializes_with_provider_request_and_suppresses_later_sends(
                 assert client.post.await_count == 1
             finally:
                 async with engine.begin() as conn:
-                    await conn.execute(text("ALTER TABLE public.audit_logs DROP CONSTRAINT fixture_reject_suppression"))
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE public.audit_logs DROP CONSTRAINT fixture_reject_suppression"
+                        )
+                    )
             with pytest.raises(OutboundSupersededError):
                 await sender.send_text(tenant, phone, "must-not-send")
             with pytest.raises(OutboundSupersededError):
                 await sender.send_text(tenant, phone, "still-must-not-send")
             assert scope.suppressed and client.post.await_count == 1
             async with engine.connect() as conn:
-                assert (await conn.execute(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_fence' AND action='wa_send_suppressed'"))).scalar_one() == 1
+                assert (
+                    await conn.execute(
+                        text(
+                            "SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_fence' AND action='wa_send_suppressed'"
+                        )
+                    )
+                ).scalar_one() == 1
         assert await finish_claim(claim.id, claim.lease_token, uncertain=False)
         with outbound_scope(claim, phone), pytest.raises(OutboundFenceError):
             await sender.send_text(tenant, phone, "claim-already-finished")
@@ -133,11 +187,31 @@ async def test_ambiguous_provider_send_stays_uncertain_after_later_stop():
     engine = create_async_engine(URL)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     tenant_id, event_id = uuid.uuid4(), uuid.uuid4()
-    tenant = TenantContext(tenant_id, "fixture_timeout", "Fixture", "active", {"phone_number_id": "654", "access_token": "synthetic"})
+    tenant = TenantContext(
+        tenant_id,
+        "fixture_timeout",
+        "Fixture",
+        "active",
+        {"phone_number_id": "654", "access_token": "synthetic"},
+    )
     async with engine.begin() as conn:
-        assert (await conn.execute(text("SELECT current_database()"))).scalar_one().startswith("ragtest_")
-        await conn.execute(text("INSERT INTO public.tenants (id,name,slug,region,status) VALUES (:id,'Fixture','fixture_timeout','Test','active')"), {"id": tenant_id})
-        await conn.execute(text("INSERT INTO public.whatsapp_inbox_events (id,tenant_id,provider_message_id,phone_number_id,ciphertext,key_version,sender_fingerprint) VALUES (:event,:tenant,'timeout-first','654','fixture',1,repeat('c',64))"), {"event": event_id, "tenant": tenant_id})
+        assert (
+            (await conn.execute(text("SELECT current_database()")))
+            .scalar_one()
+            .startswith("ragtest_")
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO public.tenants (id,name,slug,region,status) VALUES (:id,'Fixture','fixture_timeout','Test','active')"
+            ),
+            {"id": tenant_id},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO public.whatsapp_inbox_events (id,tenant_id,provider_message_id,phone_number_id,ciphertext,key_version,sender_fingerprint) VALUES (:event,:tenant,'timeout-first','654','fixture',1,repeat('c',64))"
+            ),
+            {"event": event_id, "tenant": tenant_id},
+        )
     client = AsyncMock()
     client.__aenter__.return_value = client
     client.post.side_effect = httpx.ReadTimeout("fixture timeout")
@@ -153,11 +227,23 @@ async def test_ambiguous_provider_send_stays_uncertain_after_later_stop():
                 await WhatsAppSenderService().send_text(tenant, "fixture-recipient", "fixture")
             assert scope.uncertain
             async with engine.begin() as conn:
-                await conn.execute(text("INSERT INTO public.whatsapp_inbox_events (id,tenant_id,provider_message_id,phone_number_id,ciphertext,key_version,sender_fingerprint,is_opt_out) VALUES (gen_random_uuid(),:tenant,'timeout-stop','654','fixture',1,repeat('c',64),true)"), {"tenant": tenant_id})
+                await conn.execute(
+                    text(
+                        "INSERT INTO public.whatsapp_inbox_events (id,tenant_id,provider_message_id,phone_number_id,ciphertext,key_version,sender_fingerprint,is_opt_out) VALUES (gen_random_uuid(),:tenant,'timeout-stop','654','fixture',1,repeat('c',64),true)"
+                    ),
+                    {"tenant": tenant_id},
+                )
             with pytest.raises(OutboundSupersededError):
-                await WhatsAppSenderService().send_text(tenant, "fixture-recipient", "must-not-send")
+                await WhatsAppSenderService().send_text(
+                    tenant, "fixture-recipient", "must-not-send"
+                )
             assert scope.suppressed and scope.uncertain and client.post.await_count == 1
         assert await finish_claim(claim.id, claim.lease_token, uncertain=scope.uncertain)
         async with engine.connect() as conn:
-            assert (await conn.execute(text("SELECT state FROM public.whatsapp_inbox_events WHERE id=:id"), {"id": event_id})).scalar_one() == "uncertain"
+            assert (
+                await conn.execute(
+                    text("SELECT state FROM public.whatsapp_inbox_events WHERE id=:id"),
+                    {"id": event_id},
+                )
+            ).scalar_one() == "uncertain"
     await engine.dispose()

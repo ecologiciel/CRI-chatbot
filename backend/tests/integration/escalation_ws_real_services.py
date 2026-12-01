@@ -95,8 +95,11 @@ async def main():
 
         @app.post("/api/fixture-login")
         async def fixture_login(request: Request):
-            tokens = await AuthService().login("test@example.invalid", "fixture-password", request.client.host)
+            tokens = await AuthService().login(
+                "test@example.invalid", "fixture-password", request.client.host
+            )
             return {"access_token": tokens.access_token}
+
     if proxy:
         port = 8000
     else:
@@ -125,7 +128,15 @@ async def main():
                 last_failure = "no response"
                 for _ in range(100):
                     try:
-                        response = await client.get("http://codex-ws-traefik:8080/api/fixture-peer", headers={"X-Forwarded-For": "203.0.113.99", "X-Internal-Client-IP-Proof": "attacker"} if proof_mode else {})
+                        response = await client.get(
+                            "http://codex-ws-traefik:8080/api/fixture-peer",
+                            headers={
+                                "X-Forwarded-For": "203.0.113.99",
+                                "X-Internal-Client-IP-Proof": "attacker",
+                            }
+                            if proof_mode
+                            else {},
+                        )
                         response.raise_for_status()
                         ip_address = response.json()["ip"]
                         break
@@ -143,13 +154,26 @@ async def main():
                 peer.connect(("codex-ws-traefik", 8080))
                 assert ip_address == peer.getsockname()[0] and ip_address != "203.0.113.99"
             async with httpx.AsyncClient(trust_env=False) as client:
-                login = await client.post("http://codex-ws-traefik:8080/api/fixture-login", headers={"X-Forwarded-For": "203.0.113.99", "X-Internal-Client-IP-Proof": "attacker"})
+                login = await client.post(
+                    "http://codex-ws-traefik:8080/api/fixture-login",
+                    headers={
+                        "X-Forwarded-For": "203.0.113.99",
+                        "X-Internal-Client-IP-Proof": "attacker",
+                    },
+                )
                 login.raise_for_status()
                 token = login.json()["access_token"]
         else:
             await sessions.register_session(str(admin_id), jti, ip_address)
-        headers = {"X-Forwarded-For": "203.0.113.99", "X-Internal-Client-IP-Proof": "attacker"} if proof_mode else None
-        async with connect(f"{url}/{tenant_id}", additional_headers=headers) as one, connect(f"{url}/{tenant_id}", additional_headers=headers) as two:
+        headers = (
+            {"X-Forwarded-For": "203.0.113.99", "X-Internal-Client-IP-Proof": "attacker"}
+            if proof_mode
+            else None
+        )
+        async with (
+            connect(f"{url}/{tenant_id}", additional_headers=headers) as one,
+            connect(f"{url}/{tenant_id}", additional_headers=headers) as two,
+        ):
             for ws in (one, two):
                 await ws.send(json.dumps({"type": "auth", "token": token}))
             for ws in (one, two):
@@ -163,7 +187,9 @@ async def main():
                     assert exc.code == 4003
             await redis.publish("fixture_a:escalations:new", json.dumps({"id": "synthetic"}))
             for ws in (one, two):
-                assert json.loads(await asyncio.wait_for(ws.recv(), 15))["data"]["id"] == "synthetic"
+                assert (
+                    json.loads(await asyncio.wait_for(ws.recv(), 15))["data"]["id"] == "synthetic"
+                )
                 try:
                     await asyncio.wait_for(ws.recv(), 0.25)
                     raise AssertionError("Duplicate event")
@@ -187,7 +213,11 @@ async def main():
                 ]
                 assert 429 in responses, "Proxy did not limit repeated connection attempts"
         print(
-            "REAL_WS_PROXY_PROOF_LOGIN_OK" if proof_mode else "REAL_WS_POSTGRES_REDIS_PROXY_OK" if proxy else "REAL_WS_POSTGRES_REDIS_ISOLATION_OK",
+            "REAL_WS_PROXY_PROOF_LOGIN_OK"
+            if proof_mode
+            else "REAL_WS_POSTGRES_REDIS_PROXY_OK"
+            if proxy
+            else "REAL_WS_POSTGRES_REDIS_ISOLATION_OK",
             flush=True,
         )
     finally:

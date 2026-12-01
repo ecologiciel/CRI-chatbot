@@ -29,9 +29,15 @@ async def seal_existing_channel_configs(
         raise ValueError("Invalid tenant migration limit")
     counts = {"sealed": 0, "already_sealed": 0, "without_config": 0}
     async with session_factory() as session, session.begin():
-        tenants = (await session.execute(
-            select(Tenant).order_by(Tenant.id).limit(max_tenants + 1).with_for_update()
-        )).scalars().all()
+        tenants = (
+            (
+                await session.execute(
+                    select(Tenant).order_by(Tenant.id).limit(max_tenants + 1).with_for_update()
+                )
+            )
+            .scalars()
+            .all()
+        )
         if len(tenants) > max_tenants:
             raise RuntimeError("Tenant count exceeds the configured migration limit")
         for tenant in tenants:
@@ -49,13 +55,15 @@ async def seal_existing_channel_configs(
             if await open_channel_config(tenant.id, sealed, cipher, session=session) != config:
                 raise RuntimeError("Channel encryption verification failed")
             tenant.whatsapp_config = sealed
-            session.add(AuditLog(
-                tenant_slug=tenant.slug,
-                user_type="system",
-                action="wa_config_sealed",
-                resource_type="tenant",
-                resource_id=str(tenant.id),
-                details={"key_version": sealed["_envelope"]["version"]},
-            ))
+            session.add(
+                AuditLog(
+                    tenant_slug=tenant.slug,
+                    user_type="system",
+                    action="wa_config_sealed",
+                    resource_type="tenant",
+                    resource_id=str(tenant.id),
+                    details={"key_version": sealed["_envelope"]["version"]},
+                )
+            )
             counts["sealed"] += 1
     return counts

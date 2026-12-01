@@ -310,11 +310,21 @@ class RetrievalService:
                 RETRIEVAL_REQUESTS.labels(tenant=tenant.slug, status="success").inc()
                 RETRIEVAL_LATENCY.labels(tenant=tenant.slug).observe(latency)
                 RETRIEVAL_CONFIDENCE.labels(tenant=tenant.slug).observe(0.0)
-                log.info("retrieval_complete", results=0, confidence=0.0,
-                         is_confident=False, language_fallback=False,
-                         latency_s=round(latency, 3))
-                return RetrievalResult(chunks=[], confidence=0.0, query_embedding=[],
-                                       total_results=0, is_confident=False)
+                log.info(
+                    "retrieval_complete",
+                    results=0,
+                    confidence=0.0,
+                    is_confident=False,
+                    language_fallback=False,
+                    latency_s=round(latency, 3),
+                )
+                return RetrievalResult(
+                    chunks=[],
+                    confidence=0.0,
+                    query_embedding=[],
+                    total_results=0,
+                    is_confident=False,
+                )
 
             # 1. Embed the query
             query_embedding = await self._embedder.embed_single(

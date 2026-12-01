@@ -52,7 +52,9 @@ class WhatsAppInboxEvent(UUIDMixin, Base):
         Index("uq_wa_inbox_arrival_sequence", "arrival_sequence", unique=True),
         Index(
             "ix_wa_inbox_conversation_order",
-            "tenant_id", "sender_fingerprint", "arrival_sequence",
+            "tenant_id",
+            "sender_fingerprint",
+            "arrival_sequence",
             postgresql_where=text("state IN ('pending', 'processing', 'uncertain', 'follow_up')"),
         ),
         Index(

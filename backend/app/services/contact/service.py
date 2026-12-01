@@ -80,16 +80,24 @@ class ContactService:
             # spellings. An insert that loses the race reloads the winner.
             statement = (
                 insert(Contact)
-                .values(phone=phone, name=name, language=language, source=ContactSource.whatsapp,
-                        opt_in_status=OptInStatus.pending, tags=[])
+                .values(
+                    phone=phone,
+                    name=name,
+                    language=language,
+                    source=ContactSource.whatsapp,
+                    opt_in_status=OptInStatus.pending,
+                    tags=[],
+                )
                 .on_conflict_do_nothing()
                 .returning(Contact)
             )
             contact = (await session.execute(statement)).scalar_one_or_none()
             if contact is None:
-                contact = (await session.execute(
-                    select(Contact).where(Contact.phone.in_(phone_variants(phone)))
-                )).scalar_one()
+                contact = (
+                    await session.execute(
+                        select(Contact).where(Contact.phone.in_(phone_variants(phone)))
+                    )
+                ).scalar_one()
                 if contact.name is None and name:
                     contact.name = name
                 return contact
@@ -126,17 +134,22 @@ class ContactService:
             # reloads it after PostgreSQL has resolved the conflict.
             statement = (
                 insert(Contact)
-                .values(phone=pseudo_phone, language=language, source=ContactSource.web,
-                        opt_in_status=OptInStatus.pending, tags=["demo-web"],
-                        metadata_={"pseudonymous": True})
+                .values(
+                    phone=pseudo_phone,
+                    language=language,
+                    source=ContactSource.web,
+                    opt_in_status=OptInStatus.pending,
+                    tags=["demo-web"],
+                    metadata_={"pseudonymous": True},
+                )
                 .on_conflict_do_nothing(index_elements=[Contact.phone])
                 .returning(Contact)
             )
             contact = (await session.execute(statement)).scalar_one_or_none()
             if contact is None:
-                return (await session.execute(
-                    select(Contact).where(Contact.phone == pseudo_phone)
-                )).scalar_one()
+                return (
+                    await session.execute(select(Contact).where(Contact.phone == pseudo_phone))
+                ).scalar_one()
             self._logger.info("web_contact_created", tenant=tenant.slug, contact_id=str(contact.id))
             return contact
 

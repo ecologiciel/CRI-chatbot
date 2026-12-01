@@ -48,7 +48,9 @@ async def collect_inventory(redis, minio) -> CutoverInventory:
     """Fail on any backend error instead of interpreting it as an empty store."""
     factory = get_session_factory()
     async with factory() as session:
-        tenants = (await session.execute(select(Tenant.id, Tenant.slug, Tenant.name, Tenant.status))).all()
+        tenants = (
+            await session.execute(select(Tenant.id, Tenant.slug, Tenant.name, Tenant.status))
+        ).all()
         provisioning = sum(row.status == TenantStatus.provisioning for row in tenants)
         counts = []
         for model in (DossierImportRequest, NotificationTransition, NotificationOutboxEvent):
@@ -76,9 +78,9 @@ async def collect_inventory(redis, minio) -> CutoverInventory:
             scheduled += sum(config.schedule_cron is not None for config in configs)
             unfinished += int(
                 await session.scalar(
-                    select(func.count()).select_from(SyncLog).where(
-                        SyncLog.status.in_((SyncStatus.pending, SyncStatus.running))
-                    )
+                    select(func.count())
+                    .select_from(SyncLog)
+                    .where(SyncLog.status.in_((SyncStatus.pending, SyncStatus.running)))
                 )
             )
         # An unqueued upload may have been accepted before a Redis failure. Do

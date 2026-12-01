@@ -658,11 +658,15 @@ async def test_cutover_inventory_detects_all_unreconciled_stores(environment, mo
         await redis.zadd(import_queue, {"synthetic job": 1})
         async with engine.begin() as conn:
             await conn.execute(
-                text(f"INSERT INTO {tenant.db_schema}.sync_configs (id,column_mapping,schedule_cron) VALUES (:id,'{{}}','0 6 * * *')"),
+                text(
+                    f"INSERT INTO {tenant.db_schema}.sync_configs (id,column_mapping,schedule_cron) VALUES (:id,'{{}}','0 6 * * *')"
+                ),
                 {"id": uuid.uuid4()},
             )
             await conn.execute(
-                text(f"INSERT INTO {tenant.db_schema}.sync_logs (id,source_type,status) VALUES (:id,'csv','pending')"),
+                text(
+                    f"INSERT INTO {tenant.db_schema}.sync_logs (id,source_type,status) VALUES (:id,'csv','pending')"
+                ),
                 {"id": uuid.uuid4()},
             )
         storage.pending = True
@@ -683,7 +687,9 @@ async def test_cutover_inventory_detects_all_unreconciled_stores(environment, mo
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(os.getenv("TEST_IMPORT_ARQ") != "1", reason="requires isolated storage fixture")
-async def test_cutover_inventory_distinguishes_real_empty_and_nonempty_buckets(environment, monkeypatch):
+async def test_cutover_inventory_distinguishes_real_empty_and_nonempty_buckets(
+    environment, monkeypatch
+):
     from redis.asyncio import Redis
 
     from app.scripts.check_dossier_cutover import collect_inventory
@@ -692,7 +698,12 @@ async def test_cutover_inventory_distinguishes_real_empty_and_nonempty_buckets(e
     monkeypatch.setattr("app.scripts.check_dossier_cutover.get_session_factory", lambda: sessions)
     host, port = _fixture_redis_address()
     redis = Redis(host=host, port=port, password="fixture-redis-2026")
-    storage = Minio(os.environ["TEST_IMPORT_S3_ENDPOINT"], access_key="fixtureadmin", secret_key="fixture-secret-2026", secure=False)
+    storage = Minio(
+        os.environ["TEST_IMPORT_S3_ENDPOINT"],
+        access_key="fixtureadmin",
+        secret_key="fixture-secret-2026",
+        secure=False,
+    )
     key = "imports/pending/fixture.csv"
     await storage.make_bucket(tenant.minio_bucket)
     try:
@@ -706,14 +717,18 @@ async def test_cutover_inventory_distinguishes_real_empty_and_nonempty_buckets(e
 
 
 @pytest.mark.asyncio
-async def test_legacy_import_exception_rolls_back_every_row_and_does_not_publish(environment, monkeypatch):
+async def test_legacy_import_exception_rolls_back_every_row_and_does_not_publish(
+    environment, monkeypatch
+):
     _, engine, tenant, _, _, _, _, _, dossier = environment
     sync_id = uuid.uuid4()
     settings = get_settings().model_copy(update={"notification_outbox_enabled": False})
     monkeypatch.setattr("app.services.dossier.import_service.get_settings", lambda: settings)
     async with engine.begin() as conn:
         await conn.execute(
-            text(f"INSERT INTO {tenant.db_schema}.sync_logs (id,source_type,status) VALUES (:id,'csv','pending')"),
+            text(
+                f"INSERT INTO {tenant.db_schema}.sync_logs (id,source_type,status) VALUES (:id,'csv','pending')"
+            ),
             {"id": sync_id},
         )
     service = DossierImportService()
@@ -734,19 +749,35 @@ async def test_legacy_import_exception_rolls_back_every_row_and_does_not_publish
         await service.import_dossiers(rows, sync_id, tenant)
     publish.assert_not_awaited()
     async with engine.connect() as conn:
-        assert await conn.scalar(
-            text(f"SELECT statut FROM {tenant.db_schema}.dossiers WHERE id=:id"), {"id": dossier}
-        ) == "rejete"
-        assert await conn.scalar(
-            text(f"SELECT count(*) FROM {tenant.db_schema}.dossiers WHERE numero='new-fixture'")
-        ) == 0
-        assert await conn.scalar(
-            text(f"SELECT count(*) FROM {tenant.db_schema}.dossier_history WHERE sync_log_id=:id"),
-            {"id": sync_id},
-        ) == 0
-        assert await conn.scalar(
-            text(f"SELECT status FROM {tenant.db_schema}.sync_logs WHERE id=:id"), {"id": sync_id}
-        ) == "pending"
+        assert (
+            await conn.scalar(
+                text(f"SELECT statut FROM {tenant.db_schema}.dossiers WHERE id=:id"),
+                {"id": dossier},
+            )
+            == "rejete"
+        )
+        assert (
+            await conn.scalar(
+                text(f"SELECT count(*) FROM {tenant.db_schema}.dossiers WHERE numero='new-fixture'")
+            )
+            == 0
+        )
+        assert (
+            await conn.scalar(
+                text(
+                    f"SELECT count(*) FROM {tenant.db_schema}.dossier_history WHERE sync_log_id=:id"
+                ),
+                {"id": sync_id},
+            )
+            == 0
+        )
+        assert (
+            await conn.scalar(
+                text(f"SELECT status FROM {tenant.db_schema}.sync_logs WHERE id=:id"),
+                {"id": sync_id},
+            )
+            == "pending"
+        )
 
 
 @pytest.mark.asyncio
@@ -794,7 +825,9 @@ async def test_durable_import_worker_applies_once_with_stable_journal(environmen
 
 
 @pytest.mark.asyncio
-async def test_durable_import_rejects_invalid_phone_with_auditable_row_error(environment, monkeypatch):
+async def test_durable_import_rejects_invalid_phone_with_auditable_row_error(
+    environment, monkeypatch
+):
     _, engine, tenant, _, _, _, _, _, dossier = environment
     async with engine.connect() as conn:
         previous = await conn.scalar(

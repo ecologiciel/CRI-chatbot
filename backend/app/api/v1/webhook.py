@@ -63,14 +63,18 @@ async def _tenant_for_webhook(slug: str):
 
 @router.get("/whatsapp/tenant/{slug}")
 async def verify_tenant_whatsapp_webhook(
-    slug: str, request: Request, x_demo_webhook_proxy: str | None = Header(default=None),
+    slug: str,
+    request: Request,
+    x_demo_webhook_proxy: str | None = Header(default=None),
 ) -> PlainTextResponse:
     """Verify one institution's token without reflecting failed parameters."""
     _require_proxy_secret(x_demo_webhook_proxy)
     await _tenant_webhook_ready()
     tenant = await _tenant_for_webhook(slug)
     params = request.query_params
-    if any(len(params.getlist(key)) != 1 for key in ("hub.mode", "hub.verify_token", "hub.challenge")):
+    if any(
+        len(params.getlist(key)) != 1 for key in ("hub.mode", "hub.verify_token", "hub.challenge")
+    ):
         raise HTTPException(status_code=403, detail="Webhook authentication failed")
     mode = params.get("hub.mode", "")
     token = params.get("hub.verify_token", "")
@@ -85,7 +89,9 @@ async def verify_tenant_whatsapp_webhook(
 
 @router.post("/whatsapp/tenant/{slug}")
 async def receive_tenant_whatsapp_webhook(
-    slug: str, request: Request, x_demo_webhook_proxy: str | None = Header(default=None),
+    slug: str,
+    request: Request,
+    x_demo_webhook_proxy: str | None = Header(default=None),
 ) -> JSONResponse:
     """Acknowledge only after authenticated tenant events are committed."""
     _require_proxy_secret(x_demo_webhook_proxy)
@@ -188,9 +194,7 @@ async def receive_whatsapp_webhook(
             content={"error": "Invalid signature", "message": exc.message},
         )
     except Exception as exc:
-        logger.error(
-            "whatsapp_intake_failed", durable=durable, error_type=type(exc).__name__
-        )
+        logger.error("whatsapp_intake_failed", durable=durable, error_type=type(exc).__name__)
         return JSONResponse(status_code=503, content={"error": "Webhook intake unavailable"})
 
     return JSONResponse(
@@ -202,5 +206,7 @@ async def receive_whatsapp_webhook(
 def _require_proxy_secret(provided: str | None) -> None:
     """Restrict webhook traffic to the configured relay when one is enabled."""
     configured = get_settings().webhook_proxy_shared_secret
-    if configured and not hmac.compare_digest(configured.encode("utf-8"), (provided or "").encode("utf-8")):
+    if configured and not hmac.compare_digest(
+        configured.encode("utf-8"), (provided or "").encode("utf-8")
+    ):
         raise HTTPException(status_code=403, detail="Webhook relay authentication failed")

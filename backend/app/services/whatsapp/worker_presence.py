@@ -20,10 +20,12 @@ async def publish_presence() -> None:
     if not get_settings().whatsapp_durable_inbox_enabled:
         return
     async with get_session_factory()() as session:
-        ready = await session.scalar(text(
-            "SELECT to_regclass('public.whatsapp_inbox_events') IS NOT NULL "
-            "AND to_regclass('public.whatsapp_status_events') IS NOT NULL"
-        ))
+        ready = await session.scalar(
+            text(
+                "SELECT to_regclass('public.whatsapp_inbox_events') IS NOT NULL "
+                "AND to_regclass('public.whatsapp_status_events') IS NOT NULL"
+            )
+        )
         if not ready:
             raise RuntimeError("WhatsApp inbox tables unavailable")
     await get_redis().set(HEARTBEAT_KEY, "1", ex=HEARTBEAT_TTL_SECONDS)

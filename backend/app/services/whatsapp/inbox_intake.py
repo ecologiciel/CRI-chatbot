@@ -22,7 +22,9 @@ class UnsupportedInboxEventError(ValueError):
 
 
 async def persist_tenant_authenticated_webhook(
-    tenant: TenantContext, raw_body: bytes, signature: str | None,
+    tenant: TenantContext,
+    raw_body: bytes,
+    signature: str | None,
 ) -> None:
     """Persist a tenant-bound batch; each write rechecks the signing secret.
 
@@ -38,12 +40,19 @@ async def persist_tenant_authenticated_webhook(
             phone = value.metadata.phone_number_id
             for message in value.messages or []:
                 await persist_incoming_message(
-                    tenant, phone, message, value.contacts, cipher=cipher,
+                    tenant,
+                    phone,
+                    message,
+                    value.contacts,
+                    cipher=cipher,
                     require_current_signing_secret=True,
                 )
             for status in value.statuses or []:
                 await persist_delivery_status(
-                    tenant, phone, status, cipher=cipher,
+                    tenant,
+                    phone,
+                    status,
+                    cipher=cipher,
                     fingerprint_key=bytes.fromhex(master_key),
                     require_current_signing_secret=True,
                 )

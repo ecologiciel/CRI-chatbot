@@ -47,47 +47,98 @@ async def test_channel_update_preserves_settings_and_audits_atomically():
     master = secrets.token_hex(32)
     settings = SimpleNamespace(kms_master_key=master, whatsapp_config_require_encryption=True)
     cipher = VersionedEnvelopeService(factory, master)
-    original = {"phone_number_id": "873456789", "access_token": "old-access", "verify_token": "old-verify", "notification_templates": {"status": "keep"}, "annual_message_limit": 1234}
-    change = WhatsAppChannelUpdate(phone_number_id="873456789", business_account_id="87654", access_token="new-access-secret", verify_token="new-verify-secret", app_secret="new-app-secret")
+    original = {
+        "phone_number_id": "873456789",
+        "access_token": "old-access",
+        "verify_token": "old-verify",
+        "notification_templates": {"status": "keep"},
+        "annual_message_limit": 1234,
+    }
+    change = WhatsAppChannelUpdate(
+        phone_number_id="873456789",
+        business_account_id="87654",
+        access_token="new-access-secret",
+        verify_token="new-verify-secret",
+        app_secret="new-app-secret",
+    )
     admin = MagicMock(sub=str(uuid.uuid4()))
     constraint = False
     try:
         async with engine.begin() as conn:
             assert (await conn.scalar(text("SELECT current_database()"))).startswith("ragtest_")
-            await conn.execute(text("INSERT INTO public.tenants (id,name,slug,region,status) VALUES (:id,'Fixture',:slug,'Test','active')"), {"id": tenant_id, "slug": slug})
+            await conn.execute(
+                text(
+                    "INSERT INTO public.tenants (id,name,slug,region,status) VALUES (:id,'Fixture',:slug,'Test','active')"
+                ),
+                {"id": tenant_id, "slug": slug},
+            )
         await KMSService(factory, AsyncMock(), master).generate_tenant_key(tenant_id)
         sealed = await seal_channel_config(tenant_id, original, cipher)
         async with engine.begin() as conn:
-            await conn.execute(text("UPDATE public.tenants SET whatsapp_config=CAST(:value AS jsonb) WHERE id=:id"), {"id": tenant_id, "value": json.dumps(sealed)})
+            await conn.execute(
+                text(
+                    "UPDATE public.tenants SET whatsapp_config=CAST(:value AS jsonb) WHERE id=:id"
+                ),
+                {"id": tenant_id, "value": json.dumps(sealed)},
+            )
         with (
             patch("app.api.v1.tenant.get_settings", return_value=settings),
             patch("app.api.v1.tenant.get_session_factory", return_value=factory),
         ):
             async with engine.begin() as conn:
-                await conn.execute(text("ALTER TABLE public.audit_logs ADD CONSTRAINT fixture_reject_wa_channel_update CHECK (action <> 'wa_channel_update') NOT VALID"))
+                await conn.execute(
+                    text(
+                        "ALTER TABLE public.audit_logs ADD CONSTRAINT fixture_reject_wa_channel_update CHECK (action <> 'wa_channel_update') NOT VALID"
+                    )
+                )
                 constraint = True
             with pytest.raises(IntegrityError):
                 await update_whatsapp_channel(tenant_id, change, admin)
             async with engine.begin() as conn:
-                stored = await conn.scalar(text("SELECT whatsapp_config FROM public.tenants WHERE id=:id"), {"id": tenant_id})
+                stored = await conn.scalar(
+                    text("SELECT whatsapp_config FROM public.tenants WHERE id=:id"),
+                    {"id": tenant_id},
+                )
                 assert stored == sealed
-                await conn.execute(text("ALTER TABLE public.audit_logs DROP CONSTRAINT fixture_reject_wa_channel_update"))
+                await conn.execute(
+                    text(
+                        "ALTER TABLE public.audit_logs DROP CONSTRAINT fixture_reject_wa_channel_update"
+                    )
+                )
                 constraint = False
             result = await update_whatsapp_channel(tenant_id, change, admin)
-            app.dependency_overrides[get_current_admin] = lambda: SimpleNamespace(role="super_admin", sub=admin.sub)
+            app.dependency_overrides[get_current_admin] = lambda: SimpleNamespace(
+                role="super_admin", sub=admin.sub
+            )
             try:
-                with patch("app.core.audit_middleware._fire_audit", new=AsyncMock(return_value=True)):
-                    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                        response = await client.put(f"/api/v1/tenants/{tenant_id}/whatsapp-channel", json=change.model_dump())
+                with patch(
+                    "app.core.audit_middleware._fire_audit", new=AsyncMock(return_value=True)
+                ):
+                    async with AsyncClient(
+                        transport=ASGITransport(app=app), base_url="http://test"
+                    ) as client:
+                        response = await client.put(
+                            f"/api/v1/tenants/{tenant_id}/whatsapp-channel",
+                            json=change.model_dump(),
+                        )
                 assert response.status_code == 200 and "secret" not in response.text
             finally:
                 app.dependency_overrides.pop(get_current_admin, None)
         assert result.phone_number_id == change.phone_number_id
         assert "secret" not in repr(result.model_dump())
         async with engine.connect() as conn:
-            stored = await conn.scalar(text("SELECT whatsapp_config FROM public.tenants WHERE id=:id"), {"id": tenant_id})
-            audit = await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug=:slug AND action='wa_channel_update'"), {"slug": slug})
-        assert "new-access-secret" not in json.dumps(stored) and "new-app-secret" not in json.dumps(stored)
+            stored = await conn.scalar(
+                text("SELECT whatsapp_config FROM public.tenants WHERE id=:id"), {"id": tenant_id}
+            )
+            audit = await conn.scalar(
+                text(
+                    "SELECT count(*) FROM public.audit_logs WHERE tenant_slug=:slug AND action='wa_channel_update'"
+                ),
+                {"slug": slug},
+            )
+        assert "new-access-secret" not in json.dumps(stored) and "new-app-secret" not in json.dumps(
+            stored
+        )
         decoded = await open_channel_config(tenant_id, stored, cipher)
         assert decoded["notification_templates"] == {"status": "keep"}
         assert decoded["annual_message_limit"] == 1234 and decoded["app_secret"] == "new-app-secret"
@@ -95,8 +146,17 @@ async def test_channel_update_preserves_settings_and_audits_atomically():
     finally:
         async with engine.begin() as conn:
             if constraint:
-                await conn.execute(text("ALTER TABLE public.audit_logs DROP CONSTRAINT fixture_reject_wa_channel_update"))
-            await conn.execute(text("DELETE FROM public.audit_logs WHERE tenant_slug=:slug AND action='wa_channel_update'"), {"slug": slug})
+                await conn.execute(
+                    text(
+                        "ALTER TABLE public.audit_logs DROP CONSTRAINT fixture_reject_wa_channel_update"
+                    )
+                )
+            await conn.execute(
+                text(
+                    "DELETE FROM public.audit_logs WHERE tenant_slug=:slug AND action='wa_channel_update'"
+                ),
+                {"slug": slug},
+            )
             await conn.execute(text("DELETE FROM public.tenants WHERE id=:id"), {"id": tenant_id})
         await engine.dispose()
 
@@ -114,10 +174,18 @@ async def test_strict_startup_rejects_plaintext_and_tampered_channels():
     try:
         async with engine.begin() as conn:
             assert (await conn.scalar(text("SELECT current_database()"))).startswith("ragtest_")
-            await conn.execute(text("INSERT INTO public.tenants (id,name,slug,region,status,whatsapp_config) VALUES (:id,'Fixture',:slug,'Test','active',CAST(:config AS jsonb))"), {"id": tenant_id, "slug": slug, "config": json.dumps(config)})
+            await conn.execute(
+                text(
+                    "INSERT INTO public.tenants (id,name,slug,region,status,whatsapp_config) VALUES (:id,'Fixture',:slug,'Test','active',CAST(:config AS jsonb))"
+                ),
+                {"id": tenant_id, "slug": slug, "config": json.dumps(config)},
+            )
         with (
             patch("app.services.whatsapp.config_startup_guard.get_settings", return_value=settings),
-            patch("app.services.whatsapp.config_startup_guard.get_session_factory", return_value=factory),
+            patch(
+                "app.services.whatsapp.config_startup_guard.get_session_factory",
+                return_value=factory,
+            ),
             patch("app.core.config.get_settings", return_value=settings),
             patch("app.core.tenant.get_session_factory", return_value=factory),
         ):
@@ -126,11 +194,21 @@ async def test_strict_startup_rejects_plaintext_and_tampered_channels():
             await KMSService(factory, AsyncMock(), master).generate_tenant_key(tenant_id)
             sealed = await seal_channel_config(tenant_id, config, cipher)
             async with engine.begin() as conn:
-                await conn.execute(text("UPDATE public.tenants SET whatsapp_config=CAST(:config AS jsonb) WHERE id=:id"), {"id": tenant_id, "config": json.dumps(sealed)})
+                await conn.execute(
+                    text(
+                        "UPDATE public.tenants SET whatsapp_config=CAST(:config AS jsonb) WHERE id=:id"
+                    ),
+                    {"id": tenant_id, "config": json.dumps(sealed)},
+                )
             await verify_channel_configs_on_startup()
             altered = dict(sealed, phone_number_id="999999")
             async with engine.begin() as conn:
-                await conn.execute(text("UPDATE public.tenants SET whatsapp_config=CAST(:config AS jsonb) WHERE id=:id"), {"id": tenant_id, "config": json.dumps(altered)})
+                await conn.execute(
+                    text(
+                        "UPDATE public.tenants SET whatsapp_config=CAST(:config AS jsonb) WHERE id=:id"
+                    ),
+                    {"id": tenant_id, "config": json.dumps(altered)},
+                )
             with pytest.raises(RuntimeError, match="Channel configuration validation failed"):
                 await verify_channel_configs_on_startup()
     finally:
@@ -148,27 +226,47 @@ async def test_stored_envelope_survives_key_rotation_and_is_tenant_bound():
     master = secrets.token_hex(32)
     kms = KMSService(factory, AsyncMock(), master)
     cipher = VersionedEnvelopeService(factory, master)
-    config = {"phone_number_id": "123456", "access_token": "synthetic-credential", "verify_token": "synthetic-verifier", "custom": {"secret": "synthetic-extra"}}
+    config = {
+        "phone_number_id": "123456",
+        "access_token": "synthetic-credential",
+        "verify_token": "synthetic-verifier",
+        "custom": {"secret": "synthetic-extra"},
+    }
     try:
         async with engine.begin() as conn:
             assert (await conn.scalar(text("SELECT current_database()"))).startswith("ragtest_")
-            await conn.execute(text("INSERT INTO public.tenants (id,name,slug,region,status) VALUES (:a,'A',:sa,'Test','active'),(:b,'B',:sb,'Test','active')"), {"a": tenant, "b": other, "sa": slug, "sb": other_slug})
+            await conn.execute(
+                text(
+                    "INSERT INTO public.tenants (id,name,slug,region,status) VALUES (:a,'A',:sa,'Test','active'),(:b,'B',:sb,'Test','active')"
+                ),
+                {"a": tenant, "b": other, "sa": slug, "sb": other_slug},
+            )
         await kms.generate_tenant_key(tenant)
         await kms.generate_tenant_key(other)
         envelope = await seal_channel_config(tenant, config, cipher)
         async with engine.begin() as conn:
-            await conn.execute(text("UPDATE public.tenants SET whatsapp_config=CAST(:config AS jsonb) WHERE id=:id"), {"config": json.dumps(envelope), "id": tenant})
+            await conn.execute(
+                text(
+                    "UPDATE public.tenants SET whatsapp_config=CAST(:config AS jsonb) WHERE id=:id"
+                ),
+                {"config": json.dumps(envelope), "id": tenant},
+            )
         async with engine.connect() as conn:
-            stored = await conn.scalar(text("SELECT whatsapp_config FROM public.tenants WHERE id=:id"), {"id": tenant})
+            stored = await conn.scalar(
+                text("SELECT whatsapp_config FROM public.tenants WHERE id=:id"), {"id": tenant}
+            )
         assert "synthetic-credential" not in repr(stored)
         assert "synthetic-verifier" not in repr(stored)
         assert "synthetic-extra" not in repr(stored)
         assert await open_channel_config(tenant, stored, cipher) == config
         with (
             patch("app.core.tenant.get_session_factory", return_value=factory),
-            patch("app.core.config.get_settings", return_value=SimpleNamespace(
-                kms_master_key=master, whatsapp_config_require_encryption=True
-            )),
+            patch(
+                "app.core.config.get_settings",
+                return_value=SimpleNamespace(
+                    kms_master_key=master, whatsapp_config_require_encryption=True
+                ),
+            ),
         ):
             for resolved in (
                 await TenantResolver.from_phone_number_id("123456"),
@@ -178,11 +276,21 @@ async def test_stored_envelope_survives_key_rotation_and_is_tenant_bound():
                 assert resolved.id == tenant and resolved.whatsapp_config == config
             altered = dict(stored, phone_number_id="999999")
             async with engine.begin() as conn:
-                await conn.execute(text("UPDATE public.tenants SET whatsapp_config=CAST(:config AS jsonb) WHERE id=:id"), {"config": json.dumps(altered), "id": tenant})
+                await conn.execute(
+                    text(
+                        "UPDATE public.tenants SET whatsapp_config=CAST(:config AS jsonb) WHERE id=:id"
+                    ),
+                    {"config": json.dumps(altered), "id": tenant},
+                )
             with pytest.raises(CRIDecryptionError):
                 await TenantResolver.from_phone_number_id("999999")
             async with engine.begin() as conn:
-                await conn.execute(text("UPDATE public.tenants SET whatsapp_config=CAST(:config AS jsonb) WHERE id=:id"), {"config": json.dumps(envelope), "id": tenant})
+                await conn.execute(
+                    text(
+                        "UPDATE public.tenants SET whatsapp_config=CAST(:config AS jsonb) WHERE id=:id"
+                    ),
+                    {"config": json.dumps(envelope), "id": tenant},
+                )
         with pytest.raises(CRIDecryptionError):
             await open_channel_config(other, stored, cipher)
         await kms.rotate_key(tenant, slug)
@@ -192,7 +300,9 @@ async def test_stored_envelope_survives_key_rotation_and_is_tenant_bound():
         assert await open_channel_config(tenant, new_envelope, cipher) == config
     finally:
         async with engine.begin() as conn:
-            await conn.execute(text("DELETE FROM public.tenants WHERE id IN (:a,:b)"), {"a": tenant, "b": other})
+            await conn.execute(
+                text("DELETE FROM public.tenants WHERE id IN (:a,:b)"), {"a": tenant, "b": other}
+            )
         await engine.dispose()
 
 
@@ -206,26 +316,51 @@ async def test_sealed_channel_api_updates_preserve_encryption_and_hide_credentia
     settings = SimpleNamespace(kms_master_key=master, whatsapp_config_require_encryption=True)
     kms = KMSService(factory, AsyncMock(), master)
     cipher = VersionedEnvelopeService(factory, master)
-    config = {"phone_number_id": "843210", "access_token": "synthetic-before", "verify_token": "synthetic-verifier", "business_account_id": "fixture-biz"}
+    config = {
+        "phone_number_id": "843210",
+        "access_token": "synthetic-before",
+        "verify_token": "synthetic-verifier",
+        "business_account_id": "fixture-biz",
+    }
     admin = MagicMock(role="super_admin", sub=str(uuid.uuid4()))
     try:
         async with engine.begin() as conn:
             assert (await conn.scalar(text("SELECT current_database()"))).startswith("ragtest_")
-            await conn.execute(text("INSERT INTO public.tenants (id,name,slug,region,status) VALUES (:id,'Fixture',:slug,'Test','active')"), {"id": tenant_id, "slug": slug})
+            await conn.execute(
+                text(
+                    "INSERT INTO public.tenants (id,name,slug,region,status) VALUES (:id,'Fixture',:slug,'Test','active')"
+                ),
+                {"id": tenant_id, "slug": slug},
+            )
         await kms.generate_tenant_key(tenant_id)
         envelope = await seal_channel_config(tenant_id, config, cipher)
         async with engine.begin() as conn:
-            await conn.execute(text("UPDATE public.tenants SET whatsapp_config=CAST(:config AS jsonb) WHERE id=:id"), {"config": json.dumps(envelope), "id": tenant_id})
+            await conn.execute(
+                text(
+                    "UPDATE public.tenants SET whatsapp_config=CAST(:config AS jsonb) WHERE id=:id"
+                ),
+                {"config": json.dumps(envelope), "id": tenant_id},
+            )
         with (
             patch("app.api.v1.tenant.get_session_factory", return_value=factory),
-            patch("app.api.v1.tenant.get_settings", return_value=SimpleNamespace(
-                kms_master_key="", whatsapp_config_require_encryption=True
-            )),
+            patch(
+                "app.api.v1.tenant.get_settings",
+                return_value=SimpleNamespace(
+                    kms_master_key="", whatsapp_config_require_encryption=True
+                ),
+            ),
         ):
             with pytest.raises(CRIEncryptionError):
-                await update_tenant(tenant_id, TenantUpdate(name="must-roll-back", whatsapp_config=config), admin)
+                await update_tenant(
+                    tenant_id, TenantUpdate(name="must-roll-back", whatsapp_config=config), admin
+                )
         async with engine.connect() as conn:
-            unchanged = (await conn.execute(text("SELECT name, whatsapp_config FROM public.tenants WHERE id=:id"), {"id": tenant_id})).one()
+            unchanged = (
+                await conn.execute(
+                    text("SELECT name, whatsapp_config FROM public.tenants WHERE id=:id"),
+                    {"id": tenant_id},
+                )
+            ).one()
             assert unchanged.name == "Fixture" and unchanged.whatsapp_config == envelope
         with (
             patch("app.core.tenant.get_session_factory", return_value=factory),
@@ -246,9 +381,16 @@ async def test_sealed_channel_api_updates_preserve_encryption_and_hide_credentia
             assert "synthetic-after" not in repr(response.model_dump())
             context = await TenantResolver.from_tenant_id_header(str(tenant_id))
             assert context.whatsapp_config["access_token"] == "synthetic-after"
-            await update_template("status_update", NotificationTemplateUpdate(template_name="fixture_template"), context, admin)
+            await update_template(
+                "status_update",
+                NotificationTemplateUpdate(template_name="fixture_template"),
+                context,
+                admin,
+            )
         async with engine.connect() as conn:
-            stored = await conn.scalar(text("SELECT whatsapp_config FROM public.tenants WHERE id=:id"), {"id": tenant_id})
+            stored = await conn.scalar(
+                text("SELECT whatsapp_config FROM public.tenants WHERE id=:id"), {"id": tenant_id}
+            )
         assert "synthetic-after" not in repr(stored) and "fixture_template" not in repr(stored)
         opened = await open_channel_config(tenant_id, stored, cipher)
         assert opened["access_token"] == "synthetic-after"
@@ -273,8 +415,14 @@ async def test_strict_provisioning_never_commits_plaintext_and_preserves_key_aft
 
     def create_data(name, phone):
         return TenantCreate(
-            name="Fixture", slug=name, region="Test",
-            whatsapp_config={"phone_number_id": phone, "access_token": "synthetic-provision-secret", "verify_token": "synthetic-verifier"},
+            name="Fixture",
+            slug=name,
+            region="Test",
+            whatsapp_config={
+                "phone_number_id": phone,
+                "access_token": "synthetic-provision-secret",
+                "verify_token": "synthetic-verifier",
+            },
         )
 
     @asynccontextmanager
@@ -295,11 +443,19 @@ async def test_strict_provisioning_never_commits_plaintext_and_preserves_key_aft
             patch("app.services.tenant.provisioning.get_settings", return_value=settings),
             patch("app.services.tenant.provisioning.protect_removal", unlocked),
         ):
-            with patch("app.services.tenant.provisioning.seal_channel_config", new=AsyncMock(side_effect=RuntimeError("fixture failure"))):
+            with patch(
+                "app.services.tenant.provisioning.seal_channel_config",
+                new=AsyncMock(side_effect=RuntimeError("fixture failure")),
+            ):
                 with pytest.raises(RuntimeError):
                     await service._create_tenant_record(create_data(aborted_slug, phone_base + "1"))
             async with engine.connect() as conn:
-                assert (await conn.scalar(text("SELECT count(*) FROM public.tenants WHERE slug=:slug"), {"slug": aborted_slug})) == 0
+                assert (
+                    await conn.scalar(
+                        text("SELECT count(*) FROM public.tenants WHERE slug=:slug"),
+                        {"slug": aborted_slug},
+                    )
+                ) == 0
             results = await asyncio.gather(
                 service._create_tenant_record(create_data(race_a, phone_base + "4")),
                 service._create_tenant_record(create_data(race_b, phone_base + "4")),
@@ -308,21 +464,45 @@ async def test_strict_provisioning_never_commits_plaintext_and_preserves_key_aft
             assert sum(isinstance(result, DuplicateResourceError) for result in results) == 1
             assert sum(not isinstance(result, BaseException) for result in results) == 1
             async with engine.connect() as conn:
-                assert (await conn.scalar(text("SELECT count(*) FROM public.tenants WHERE slug IN (:a,:b)"), {"a": race_a, "b": race_b})) == 1
+                assert (
+                    await conn.scalar(
+                        text("SELECT count(*) FROM public.tenants WHERE slug IN (:a,:b)"),
+                        {"a": race_a, "b": race_b},
+                    )
+                ) == 1
             tenant = await service.provision_tenant(create_data(slug, phone_base + "2"))
             assert tenant.status.value == "active"
             assert "synthetic-provision-secret" not in repr(tenant.whatsapp_config)
-            assert (await open_channel_config(tenant.id, tenant.whatsapp_config, cipher))["access_token"] == "synthetic-provision-secret"
+            assert (await open_channel_config(tenant.id, tenant.whatsapp_config, cipher))[
+                "access_token"
+            ] == "synthetic-provision-secret"
             service._create_qdrant_collection.side_effect = RuntimeError("fixture failure")
             with pytest.raises(TenantProvisioningError):
                 await service.provision_tenant(create_data(failed_slug, phone_base + "3"))
         async with engine.connect() as conn:
-            failed = (await conn.execute(text("SELECT id,status::text,whatsapp_config FROM public.tenants WHERE slug=:slug"), {"slug": failed_slug})).one()
+            failed = (
+                await conn.execute(
+                    text(
+                        "SELECT id,status::text,whatsapp_config FROM public.tenants WHERE slug=:slug"
+                    ),
+                    {"slug": failed_slug},
+                )
+            ).one()
             assert failed.status == "inactive"
             assert "synthetic-provision-secret" not in repr(failed.whatsapp_config)
-            assert (await conn.scalar(text("SELECT count(*) FROM public.tenant_keys WHERE tenant_id=:id"), {"id": failed.id})) == 1
-        assert (await open_channel_config(failed.id, failed.whatsapp_config, cipher))["access_token"] == "synthetic-provision-secret"
+            assert (
+                await conn.scalar(
+                    text("SELECT count(*) FROM public.tenant_keys WHERE tenant_id=:id"),
+                    {"id": failed.id},
+                )
+            ) == 1
+        assert (await open_channel_config(failed.id, failed.whatsapp_config, cipher))[
+            "access_token"
+        ] == "synthetic-provision-secret"
     finally:
         async with engine.begin() as conn:
-            await conn.execute(text("DELETE FROM public.tenants WHERE slug IN (:a,:b,:c,:d,:e)"), {"a": slug, "b": failed_slug, "c": aborted_slug, "d": race_a, "e": race_b})
+            await conn.execute(
+                text("DELETE FROM public.tenants WHERE slug IN (:a,:b,:c,:d,:e)"),
+                {"a": slug, "b": failed_slug, "c": aborted_slug, "d": race_a, "e": race_b},
+            )
         await engine.dispose()

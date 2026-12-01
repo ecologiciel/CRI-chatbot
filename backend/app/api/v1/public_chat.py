@@ -56,21 +56,30 @@ async def _public_turn_guard(tenant: TenantContext, session_id: str):
     try:
         await asyncio.wait_for(_WEB_TURN_SLOTS.acquire(), timeout=0.1)
     except TimeoutError:
-        raise HTTPException(status_code=503, detail="La démonstration est occupée. Réessayez dans un instant.") from None
+        raise HTTPException(
+            status_code=503, detail="La démonstration est occupée. Réessayez dans un instant."
+        ) from None
     try:
         digest = hashlib.sha256(f"{tenant.id}:{session_id}".encode()).digest()
         key = int.from_bytes(digest[:8], "big", signed=True)
         factory = get_session_factory()
-        async with factory() as lock_session:
-            async with lock_session.begin():
-                locked = await lock_session.scalar(text("SELECT pg_catalog.pg_try_advisory_xact_lock(:key)"), {"key": key})
-                if not locked:
-                    raise HTTPException(status_code=409, detail="Une réponse est déjà en cours pour cette conversation.")
-                try:
-                    async with asyncio.timeout(_WEB_TURN_TIMEOUT_SECONDS):
-                        yield
-                except TimeoutError:
-                    raise HTTPException(status_code=504, detail="Le résultat n’a pas pu être confirmé. Vérifiez avant de réessayer.") from None
+        async with factory() as lock_session, lock_session.begin():
+            locked = await lock_session.scalar(
+                text("SELECT pg_catalog.pg_try_advisory_xact_lock(:key)"), {"key": key}
+            )
+            if not locked:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Une réponse est déjà en cours pour cette conversation.",
+                )
+            try:
+                async with asyncio.timeout(_WEB_TURN_TIMEOUT_SECONDS):
+                    yield
+            except TimeoutError:
+                raise HTTPException(
+                    status_code=504,
+                    detail="Le résultat n’a pas pu être confirmé. Vérifiez avant de réessayer.",
+                ) from None
     finally:
         _WEB_TURN_SLOTS.release()
 
@@ -183,7 +192,9 @@ async def send_message(
         return await _process_public_message(tenant, tenant_record, payload, demo_chat_session)
 
 
-async def _process_public_message(tenant: TenantContext, tenant_record: Tenant, payload: PublicChatRequest, demo_chat_session: str) -> PublicChatResponse:
+async def _process_public_message(
+    tenant: TenantContext, tenant_record: Tenant, payload: PublicChatRequest, demo_chat_session: str
+) -> PublicChatResponse:
     language = Language(payload.language) if payload.language else Language.fr
     contacts = get_contact_service()
     conversations = get_conversation_service()

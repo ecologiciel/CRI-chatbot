@@ -14,16 +14,29 @@ from collections import Counter
 
 _ALLOWED_DATA_SERVICES = frozenset(
     {
-        "postgres", "redis", "qdrant", "minio", "backend", "ingestion-worker",
-        "learning-worker", "purge-worker", "agent-reply-worker", "whatsapp-inbox-worker",
+        "postgres",
+        "redis",
+        "qdrant",
+        "minio",
+        "backend",
+        "ingestion-worker",
+        "learning-worker",
+        "purge-worker",
+        "agent-reply-worker",
+        "whatsapp-inbox-worker",
     }
 )
 _REQUIRED_INFRA = frozenset({"postgres", "redis", "qdrant", "minio"})
 
 
 def validate(
-    containers: list[dict], project: str, data_network: str, *,
-    api_stopped: bool, durable: bool = False, api_either: bool = False,
+    containers: list[dict],
+    project: str,
+    data_network: str,
+    *,
+    api_stopped: bool,
+    durable: bool = False,
+    api_either: bool = False,
 ) -> None:
     if not project or not data_network or not isinstance(containers, list):
         raise ValueError("Invalid container inventory")
@@ -43,7 +56,11 @@ def validate(
         owner = labels.get("com.docker.compose.project")
         if data_network not in networks:
             # A known old worker is forbidden even if it uses another network.
-            if owner == project and service in {"dossier-import-worker", "dossier-outbox-worker", "notification-worker"}:
+            if owner == project and service in {
+                "dossier-import-worker",
+                "dossier-outbox-worker",
+                "notification-worker",
+            }:
                 raise ValueError("Dossier worker must be stopped")
             continue
         durable_services = {"dossier-import-worker", "dossier-outbox-worker"} if durable else set()
@@ -82,8 +99,14 @@ def main() -> int:
     try:
         if args.api_either and not args.durable:
             raise ValueError("Flexible API state requires durable recovery")
-        validate(json.load(sys.stdin), args.project, args.network, api_stopped=args.api_stopped,
-                 durable=args.durable, api_either=args.api_either)
+        validate(
+            json.load(sys.stdin),
+            args.project,
+            args.network,
+            api_stopped=args.api_stopped,
+            durable=args.durable,
+            api_either=args.api_either,
+        )
     except (ValueError, TypeError, json.JSONDecodeError):
         print("CUTOVER_CONTAINER_INVENTORY_REJECTED", file=sys.stderr)
         return 1

@@ -37,7 +37,8 @@ async def test_account_cannot_switch_tenant(role, matching, allowed):
         type="access",
     )
     request = SimpleNamespace(
-        client=SimpleNamespace(host="127.0.0.1"), state=SimpleNamespace(tenant=SimpleNamespace(id=target_id))
+        client=SimpleNamespace(host="127.0.0.1"),
+        state=SimpleNamespace(tenant=SimpleNamespace(id=target_id)),
     )
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="test")
     session = AsyncMock()
@@ -79,8 +80,14 @@ async def test_websocket_rejects_other_tenant_before_subscription():
     websocket.receive_text.return_value = '{"type":"auth","token":"synthetic"}'
     tenant = SimpleNamespace(id=uuid.uuid4())
     with (
-        patch("app.api.ws.escalation_ws.AuthService.verify_access_token", AsyncMock(return_value=admin)),
-        patch("app.api.ws.escalation_ws.TenantResolver.from_tenant_id_header", AsyncMock(return_value=tenant)),
+        patch(
+            "app.api.ws.escalation_ws.AuthService.verify_access_token",
+            AsyncMock(return_value=admin),
+        ),
+        patch(
+            "app.api.ws.escalation_ws.TenantResolver.from_tenant_id_header",
+            AsyncMock(return_value=tenant),
+        ),
         patch(
             "app.api.ws.escalation_ws.ensure_admin_access",
             AsyncMock(side_effect=AuthorizationError("denied")),

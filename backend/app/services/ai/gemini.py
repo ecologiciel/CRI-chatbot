@@ -94,9 +94,9 @@ _primary_has_fallback: ContextVar[bool] = ContextVar("primary_has_fallback", def
 
 
 def _is_rate_limited(exc: BaseException) -> bool:
-    return (
-        isinstance(exc, genai_errors.APIError) and exc.code == 429
-    ) or isinstance(exc, _RATE_LIMIT_EXCEPTIONS)
+    return (isinstance(exc, genai_errors.APIError) and exc.code == 429) or isinstance(
+        exc, _RATE_LIMIT_EXCEPTIONS
+    )
 
 
 def _daily_request_quota_exhausted(exc: BaseException) -> bool:
@@ -110,7 +110,10 @@ def _daily_request_quota_exhausted(exc: BaseException) -> bool:
     if not isinstance(error, dict) or not isinstance(error.get("details"), list):
         return False
     for item in error["details"]:
-        if not isinstance(item, dict) or item.get("@type") != "type.googleapis.com/google.rpc.QuotaFailure":
+        if (
+            not isinstance(item, dict)
+            or item.get("@type") != "type.googleapis.com/google.rpc.QuotaFailure"
+        ):
             continue
         violations = item.get("violations")
         if not isinstance(violations, list):
@@ -224,7 +227,9 @@ class GeminiService:
                     # only within the original deadline, and never loop.
                     if not (_is_rate_limited(exc) and _is_rate_limited(fallback_exc)):
                         raise
-                    if _daily_request_quota_exhausted(exc) and _daily_request_quota_exhausted(fallback_exc):
+                    if _daily_request_quota_exhausted(exc) and _daily_request_quota_exhausted(
+                        fallback_exc
+                    ):
                         raise
                     remaining = self._timeout - (time.monotonic() - start_time)
                     if remaining <= 0:
@@ -247,14 +252,22 @@ class GeminiService:
                 "gemini_error",
                 trace_id=trace_id,
                 error_type=type(exc).__name__,
-                provider_status=exc.code if isinstance(exc, genai_errors.APIError) and isinstance(exc.code, int) else None,
-                quota_scope="daily_requests" if _daily_request_quota_exhausted(exc) else "other_or_unknown",
+                provider_status=exc.code
+                if isinstance(exc, genai_errors.APIError) and isinstance(exc.code, int)
+                else None,
+                quota_scope="daily_requests"
+                if _daily_request_quota_exhausted(exc)
+                else "other_or_unknown",
                 latency_ms=round(latency_ms, 1),
                 tenant=tenant.slug,
             )
-            reason = ("usage accounting unavailable" if isinstance(exc, UsageAccountingError)
-                      else "request timed out" if isinstance(exc, TimeoutError)
-                      else "provider unavailable")
+            reason = (
+                "usage accounting unavailable"
+                if isinstance(exc, UsageAccountingError)
+                else "request timed out"
+                if isinstance(exc, TimeoutError)
+                else "provider unavailable"
+            )
             raise GeminiError(
                 message=f"Gemini generation failed: {reason}",
                 details={"model": self._model, "trace_id": trace_id},
@@ -326,8 +339,12 @@ class GeminiService:
             async with asyncio.timeout(USAGE_TRACKING_TIMEOUT_SECONDS):
                 await self._track_cost(tenant, input_tokens, output_tokens)
         except Exception as exc:
-            self._logger.error("ai_usage_tracking_failed", tenant=tenant.slug,
-                               operation="generation", error_type=type(exc).__name__)
+            self._logger.error(
+                "ai_usage_tracking_failed",
+                tenant=tenant.slug,
+                operation="generation",
+                error_type=type(exc).__name__,
+            )
             raise UsageAccountingError() from None
 
         # This is a non-streaming, text-only request. A missing or non-STOP
@@ -335,10 +352,21 @@ class GeminiService:
         # even non-empty text must not become an institutional answer.
         if finish_reason != "STOP":
             GEMINI_REQUESTS.labels(tenant=tenant.slug, model=model, status="incomplete").inc()
-            safe_reason = finish_reason if finish_reason in {"MAX_TOKENS", "SAFETY", "RECITATION", "SPII"} else "OTHER_OR_MISSING"
-            self._logger.warning("gemini_incomplete", tenant=tenant.slug, trace_id=trace_id,
-                                 model=model, finish_reason=safe_reason)
-            raise GeminiError("Gemini generation did not finish normally", details={"trace_id": trace_id})
+            safe_reason = (
+                finish_reason
+                if finish_reason in {"MAX_TOKENS", "SAFETY", "RECITATION", "SPII"}
+                else "OTHER_OR_MISSING"
+            )
+            self._logger.warning(
+                "gemini_incomplete",
+                tenant=tenant.slug,
+                trace_id=trace_id,
+                model=model,
+                finish_reason=safe_reason,
+            )
+            raise GeminiError(
+                "Gemini generation did not finish normally", details={"trace_id": trace_id}
+            )
         content = response.text or ""
         if not content.strip():
             GEMINI_REQUESTS.labels(tenant=tenant.slug, model=model, status="empty").inc()

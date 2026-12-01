@@ -41,6 +41,7 @@ class IssuedChallenge:
     code: str = field(repr=False)
     handle: str = field(repr=False)
 
+
 # Each script runs entirely within Redis. A generation budget is independent
 # of the verification budget; creating a new code cannot remove that budget.
 _GENERATE = """
@@ -200,8 +201,10 @@ class AtomicDossierOTPService(DossierOTPService):
             # Do not delete a newer challenge generated concurrently.
             try:
                 await redis.eval(
-                    _DELETE_CHALLENGE, 1,
-                    self._redis_key(tenant, "dossier_otp", phone), challenge,
+                    _DELETE_CHALLENGE,
+                    1,
+                    self._redis_key(tenant, "dossier_otp", phone),
+                    challenge,
                 )
             except Exception:
                 self._logger.warning("otp_challenge_cleanup_failed", tenant=tenant.slug)
@@ -216,8 +219,10 @@ class AtomicDossierOTPService(DossierOTPService):
         if not re.fullmatch(re.escape(digest) + r":[0-9a-f]{32}", challenge.handle, re.ASCII):
             raise ValueError("Invalid challenge")
         removed = await get_redis().eval(
-            _DELETE_CHALLENGE, 1,
-            self._redis_key(tenant, "dossier_otp", phone), challenge.handle,
+            _DELETE_CHALLENGE,
+            1,
+            self._redis_key(tenant, "dossier_otp", phone),
+            challenge.handle,
         )
         await self._audit(tenant, "otp_cancel", phone, details={"removed": bool(removed)})
         return removed == 1
@@ -230,8 +235,10 @@ class AtomicDossierOTPService(DossierOTPService):
         if not re.fullmatch(re.escape(digest) + r":[0-9a-f]{32}", challenge.handle, re.ASCII):
             raise ValueError("Invalid challenge")
         activated = await get_redis().eval(
-            _ACTIVATE_CHALLENGE, 1,
-            self._redis_key(tenant, "dossier_otp", phone), challenge.handle,
+            _ACTIVATE_CHALLENGE,
+            1,
+            self._redis_key(tenant, "dossier_otp", phone),
+            challenge.handle,
         )
         return activated == 1
 
@@ -267,7 +274,9 @@ class AtomicDossierOTPService(DossierOTPService):
         OTP_ATTEMPTS.labels(tenant=tenant.slug).inc()
         if result != 1:
             OTP_FAILURES.labels(tenant=tenant.slug).inc()
-            await self._audit(tenant, "otp_verify_fail", phone, details={"reason": "invalid_or_expired"})
+            await self._audit(
+                tenant, "otp_verify_fail", phone, details={"reason": "invalid_or_expired"}
+            )
             return None
         OTP_SUCCESS.labels(tenant=tenant.slug).inc()
         try:
@@ -276,8 +285,10 @@ class AtomicDossierOTPService(DossierOTPService):
             # Never revoke a newer session from a concurrent successful flow.
             try:
                 await get_redis().eval(
-                    _DELETE_SESSION, 1,
-                    self._redis_key(tenant, "dossier_session", phone), session_digest,
+                    _DELETE_SESSION,
+                    1,
+                    self._redis_key(tenant, "dossier_session", phone),
+                    session_digest,
                 )
             except Exception:
                 self._logger.warning("otp_session_cleanup_failed", tenant=tenant.slug)

@@ -43,10 +43,17 @@ TEST_TENANT = TenantContext(
 @pytest.mark.asyncio
 async def test_concurrent_conversations_keep_credentials_out_of_state_and_isolated():
     tenants = [
-        TenantContext(uuid.uuid4(), f"fixture{i}", f"Fixture {i}", "active", {
-            "access_token": f"synthetic-secret-{i}", "verify_token": f"synthetic-verify-{i}",
-            "additional_secret": f"synthetic-extra-{i}",
-        })
+        TenantContext(
+            uuid.uuid4(),
+            f"fixture{i}",
+            f"Fixture {i}",
+            "active",
+            {
+                "access_token": f"synthetic-secret-{i}",
+                "verify_token": f"synthetic-verify-{i}",
+                "additional_secret": f"synthetic-extra-{i}",
+            },
+        )
         for i in range(2)
     ]
     reached = 0
@@ -67,7 +74,9 @@ async def test_concurrent_conversations_keep_credentials_out_of_state_and_isolat
     graph.add_node("fixture", _wrap_tenant_node(node, "fixture"))
     graph.set_entry_point("fixture")
     graph.add_edge("fixture", END)
-    with patch("app.services.orchestrator.graph.get_conversation_graph", return_value=graph.compile()):
+    with patch(
+        "app.services.orchestrator.graph.get_conversation_graph", return_value=graph.compile()
+    ):
         results = await asyncio.gather(*(run_conversation(t, "fixture", "test") for t in tenants))
     assert [item["response"] for item in results] == [item.slug for item in tenants]
     assert _runtime_tenant.get() is None
@@ -85,7 +94,9 @@ def test_runtime_context_rejects_cross_tenant_state():
 
 
 def test_tenant_cache_conversion_cannot_store_or_restore_credentials():
-    tenant = TenantContext(uuid.uuid4(), "cachefixture", "Fixture", "active", {"access_token": "synthetic-secret"})
+    tenant = TenantContext(
+        uuid.uuid4(), "cachefixture", "Fixture", "active", {"access_token": "synthetic-secret"}
+    )
     data = TenantResolver._context_to_dict(tenant)
     assert "whatsapp_config" not in data
     data["whatsapp_config"] = {"access_token": "untrusted-secret"}
@@ -101,7 +112,11 @@ async def test_node_error_does_not_disclose_sensitive_exception(tenant_node):
     async def failed(*args):
         raise ValueError(secret)
 
-    wrapper = _wrap_tenant_node(failed, "fixture") if tenant_node else _wrap_simple_node(failed, "fixture")
+    wrapper = (
+        _wrap_tenant_node(failed, "fixture")
+        if tenant_node
+        else _wrap_simple_node(failed, "fixture")
+    )
     with patch("app.services.orchestrator.graph.logger") as log:
         result = await wrapper(_make_state())
     assert result["error"] == "fixture: execution failed"
@@ -132,8 +147,10 @@ async def test_graph_error_does_not_disclose_sensitive_exception():
     secret = "synthetic-private-citizen-123456"
     graph = AsyncMock()
     graph.ainvoke.side_effect = ValueError(secret)
-    with patch("app.services.orchestrator.graph.get_conversation_graph", return_value=graph), \
-         patch("app.services.orchestrator.graph.logger") as log:
+    with (
+        patch("app.services.orchestrator.graph.get_conversation_graph", return_value=graph),
+        patch("app.services.orchestrator.graph.logger") as log,
+    ):
         result = await run_conversation(TEST_TENANT, "+212600000000", "fixture")
     assert result["error"] == "conversation graph execution failed"
     assert secret not in repr(result)
@@ -188,10 +205,13 @@ def _mock_intent_detector(intent: str, language: str = "fr", is_safe: bool = Tru
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("language,query", [
-    ("fr", "Quel est le délai ?"),
-    ("ar", "ما هي مدة معالجة الطلب؟"),
-])
+@pytest.mark.parametrize(
+    "language,query",
+    [
+        ("fr", "Quel est le délai ?"),
+        ("ar", "ما هي مدة معالجة الطلب؟"),
+    ],
+)
 async def test_graph_empty_knowledge_returns_localized_abstention(language, query):
     """Exercise the real FAQ and output guard after retrieval returns no evidence."""
     from app.schemas.rag import RetrievalResult
@@ -204,18 +224,38 @@ async def test_graph_empty_knowledge_returns_localized_abstention(language, quer
         chunks=[], confidence=0.0, query_embedding=[], total_results=0, is_confident=False
     )
     with (
-        patch("app.services.orchestrator.graph.get_intent_detector",
-              return_value=_mock_intent_detector(IntentType.FAQ, language)),
-        patch("app.services.orchestrator.graph.get_faq_agent",
-              return_value=FAQAgent(retrieval, generation)),
-        patch("app.services.orchestrator.graph.get_response_validator",
-              return_value=ResponseValidator(OutputGuardService())),
-        patch("app.services.orchestrator.graph.get_feedback_collector",
-              return_value=_mock_feedback_collector()),
-        patch("app.services.orchestrator.graph.get_incentives_agent", return_value=_mock_incentives_agent()),
-        patch("app.services.orchestrator.graph.get_internal_agent", return_value=_mock_internal_agent()),
-        patch("app.services.orchestrator.graph.get_escalation_handler", return_value=_mock_escalation_handler()),
-        patch("app.services.orchestrator.graph.get_tracking_agent", return_value=_mock_tracking_agent()),
+        patch(
+            "app.services.orchestrator.graph.get_intent_detector",
+            return_value=_mock_intent_detector(IntentType.FAQ, language),
+        ),
+        patch(
+            "app.services.orchestrator.graph.get_faq_agent",
+            return_value=FAQAgent(retrieval, generation),
+        ),
+        patch(
+            "app.services.orchestrator.graph.get_response_validator",
+            return_value=ResponseValidator(OutputGuardService()),
+        ),
+        patch(
+            "app.services.orchestrator.graph.get_feedback_collector",
+            return_value=_mock_feedback_collector(),
+        ),
+        patch(
+            "app.services.orchestrator.graph.get_incentives_agent",
+            return_value=_mock_incentives_agent(),
+        ),
+        patch(
+            "app.services.orchestrator.graph.get_internal_agent",
+            return_value=_mock_internal_agent(),
+        ),
+        patch(
+            "app.services.orchestrator.graph.get_escalation_handler",
+            return_value=_mock_escalation_handler(),
+        ),
+        patch(
+            "app.services.orchestrator.graph.get_tracking_agent",
+            return_value=_mock_tracking_agent(),
+        ),
     ):
         graph = build_conversation_graph()
     state = _make_state(query=query, channel="web", sources=[], conversation_id=None)
@@ -396,7 +436,8 @@ class TestConversationGraph:
 
         service = AsyncMock()
         graph, _ = _build_graph_with_mocks(
-            intent=IntentType.ESCALADE, escalation_handler=EscalationHandler(service),
+            intent=IntentType.ESCALADE,
+            escalation_handler=EscalationHandler(service),
         )
         result = await graph.ainvoke(_make_state(query="Parler à un conseiller", channel="web"))
 

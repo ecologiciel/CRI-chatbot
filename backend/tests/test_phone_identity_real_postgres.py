@@ -31,15 +31,25 @@ async def test_new_tenant_inherits_phone_identity_constraint():
         await TenantProvisioningService()._create_schema("fixture_phone_a")
         await TenantProvisioningService()._create_schema("fixture_phone_b")
     async with engine.begin() as conn:
-        await conn.execute(text("INSERT INTO tenant_fixture_phone_a.contacts (phone) VALUES ('212600000011'),('web_fixture_a')"))
-        await conn.execute(text("INSERT INTO tenant_fixture_phone_b.contacts (phone) VALUES ('+212600000011')"))
+        await conn.execute(
+            text(
+                "INSERT INTO tenant_fixture_phone_a.contacts (phone) VALUES ('212600000011'),('web_fixture_a')"
+            )
+        )
+        await conn.execute(
+            text("INSERT INTO tenant_fixture_phone_b.contacts (phone) VALUES ('+212600000011')")
+        )
     with pytest.raises(IntegrityError):
         async with engine.begin() as conn:
-            await conn.execute(text("INSERT INTO tenant_fixture_phone_a.contacts (phone) VALUES ('+212600000011')"))
+            await conn.execute(
+                text("INSERT INTO tenant_fixture_phone_a.contacts (phone) VALUES ('+212600000011')")
+            )
     tenant = TenantContext(uuid.uuid4(), "fixture_phone_a", "Fixture", "active", None)
     audit = AsyncMock()
-    with (patch("app.core.tenant.get_session_factory", return_value=factory),
-          patch("app.services.audit.service.get_audit_service", return_value=audit)):
+    with (
+        patch("app.core.tenant.get_session_factory", return_value=factory),
+        patch("app.services.audit.service.get_audit_service", return_value=audit),
+    ):
         contact = await ContactService().get_or_create(tenant, "+212600000011")
         assert contact.phone == "212600000011"
         assert await SegmentationService().process_stop_command(tenant, "+212600000011")
@@ -58,7 +68,17 @@ async def test_new_tenant_inherits_phone_identity_constraint():
         )
         assert first.id == second.id
     async with engine.connect() as conn:
-        assert (await conn.scalar(text("SELECT count(*) FROM tenant_fixture_phone_a.contacts"))) == 4
-        assert (await conn.scalar(text("SELECT count(*) FROM tenant_fixture_phone_b.contacts"))) == 1
-        assert (await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_phone_a.contacts WHERE phone='212600000011'"))) == "opted_out"
+        assert (
+            await conn.scalar(text("SELECT count(*) FROM tenant_fixture_phone_a.contacts"))
+        ) == 4
+        assert (
+            await conn.scalar(text("SELECT count(*) FROM tenant_fixture_phone_b.contacts"))
+        ) == 1
+        assert (
+            await conn.scalar(
+                text(
+                    "SELECT opt_in_status::text FROM tenant_fixture_phone_a.contacts WHERE phone='212600000011'"
+                )
+            )
+        ) == "opted_out"
     await engine.dispose()

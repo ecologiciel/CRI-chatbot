@@ -369,9 +369,12 @@ class GenerationService:
             # Only show a section shared by every passage, otherwise the first
             # section would misleadingly appear to locate the whole citation.
             path = metadata.get("section_path")
-            path = list(path) if isinstance(path, list | tuple) and all(
-                isinstance(part, str) and part.strip() for part in path
-            ) else []
+            path = (
+                list(path)
+                if isinstance(path, list | tuple)
+                and all(isinstance(part, str) and part.strip() for part in path)
+                else []
+            )
             if chunk.document_id in by_document:
                 source = by_document[chunk.document_id]
                 source["page_numbers"] = sorted(set(source["page_numbers"]) | set(pages))

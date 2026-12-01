@@ -75,7 +75,10 @@ async def availability(
                         ),
                     ),
                     func.count().filter(WhatsAppInboxEvent.state.in_(["uncertain", "follow_up"])),
-                    func.count().filter(WhatsAppInboxEvent.state == "pending", WhatsAppInboxEvent.not_before > func.clock_timestamp()),
+                    func.count().filter(
+                        WhatsAppInboxEvent.state == "pending",
+                        WhatsAppInboxEvent.not_before > func.clock_timestamp(),
+                    ),
                 ).where(WhatsAppInboxEvent.tenant_id == tenant.id)
             )
         ).one()
@@ -122,7 +125,9 @@ async def list_events(
                     model.created_at,
                     model.updated_at,
                     model.redacted_at,
-                    (model.sender_fingerprint.is_(None) if kind == "message" else literal(False)).label("requires_reconciliation"),
+                    (
+                        model.sender_fingerprint.is_(None) if kind == "message" else literal(False)
+                    ).label("requires_reconciliation"),
                 )
                 .where(model.tenant_id == tenant.id, model.state == state)
                 .order_by(model.created_at, model.id)
@@ -259,7 +264,10 @@ async def review_event(
         if event.state not in allowed:
             raise HTTPException(status_code=409, detail="État de l’événement modifié")
         if kind == "message" and data.action == "resolve" and event.sender_fingerprint is None:
-            raise HTTPException(status_code=409, detail="Message ancien non identifié : rapprochement requis avant clôture")
+            raise HTTPException(
+                status_code=409,
+                detail="Message ancien non identifié : rapprochement requis avant clôture",
+            )
         previous = event.state
         event.state = "follow_up" if data.action == "follow_up" else "resolved"
         event.updated_at = func.clock_timestamp()

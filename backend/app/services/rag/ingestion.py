@@ -395,7 +395,9 @@ class IngestionService:
                 try:
                     ensure_validated(document)
                 except ValidationError:
-                    raise IngestionError("Document absent ou non autorisé pour l’indexation") from None
+                    raise IngestionError(
+                        "Document absent ou non autorisé pour l’indexation"
+                    ) from None
                 document.status = status
                 await session.flush()
                 return

@@ -50,15 +50,25 @@ def test_public_source_preserves_section_path():
     assert source.language == "fr"
 
 
-@pytest.mark.parametrize("url", [
-    "javascript:alert(1)", "data:text/html,unsafe", "//example.org/path",
-    "https://user:password@example.org/", "https://example.org/\nnext", "x" * 1001,
-])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "javascript:alert(1)",
+        "data:text/html,unsafe",
+        "//example.org/path",
+        "https://user:password@example.org/",
+        "https://example.org/\nnext",
+        "x" * 1001,
+    ],
+)
 def test_unsafe_legacy_citation_urls_are_not_returned(url):
     from app.services.rag.generation import GenerationService
 
     chunk = RetrievedChunk(
-        chunk_id="point", document_id="doc", content="test", score=0.9,
+        chunk_id="point",
+        document_id="doc",
+        content="test",
+        score=0.9,
         metadata={"title": "Document", "source_url": url},
     )
     assert GenerationService._build_sources([chunk])[0]["url"] is None
@@ -68,7 +78,10 @@ def test_valid_citation_url_is_preserved():
     from app.services.rag.generation import GenerationService
 
     chunk = RetrievedChunk(
-        chunk_id="point", document_id="doc", content="test", score=0.9,
+        chunk_id="point",
+        document_id="doc",
+        content="test",
+        score=0.9,
         metadata={"title": "Document", "source_url": "https://www.onssa.gov.ma/"},
     )
     assert GenerationService._build_sources([chunk])[0]["url"] == "https://www.onssa.gov.ma/"
@@ -102,20 +115,30 @@ def test_source_merges_verified_pages_for_the_same_document():
     assert sources[1].page_numbers == []
 
 
-@pytest.mark.parametrize(("paths", "expected"), [
-    ([["Guide", "Export"], ["Guide", "Import"]], ["Guide"]),
-    ([["Guide", "Export"], ["Guide", "Export", "Étape"]], ["Guide", "Export"]),
-    ([["Guide", "Export"], ["Autre"]], []),
-    ([["Guide", "Export"], None], []),
-    ([["Guide", "Export"], ["Guide", 42]], []),
-    ([["Guide", "Export"], ["Guide", "Import"], ["Autre"]], []),
-])
+@pytest.mark.parametrize(
+    ("paths", "expected"),
+    [
+        ([["Guide", "Export"], ["Guide", "Import"]], ["Guide"]),
+        ([["Guide", "Export"], ["Guide", "Export", "Étape"]], ["Guide", "Export"]),
+        ([["Guide", "Export"], ["Autre"]], []),
+        ([["Guide", "Export"], None], []),
+        ([["Guide", "Export"], ["Guide", 42]], []),
+        ([["Guide", "Export"], ["Guide", "Import"], ["Autre"]], []),
+    ],
+)
 def test_same_document_citation_only_shows_section_common_to_all_passages(paths, expected):
     from app.services.rag.generation import GenerationService
 
-    chunks = [RetrievedChunk(chunk_id=str(i), document_id="doc", content="texte", score=0.9,
-                             metadata={"section_path": path, "page_numbers": [i + 1]})
-              for i, path in enumerate(paths)]
+    chunks = [
+        RetrievedChunk(
+            chunk_id=str(i),
+            document_id="doc",
+            content="texte",
+            score=0.9,
+            metadata={"section_path": path, "page_numbers": [i + 1]},
+        )
+        for i, path in enumerate(paths)
+    ]
     source = GenerationService._build_sources(chunks)[0]
     assert source["section_path"] == expected
     assert source["page_numbers"] == list(range(1, len(paths) + 1))
@@ -309,18 +332,27 @@ class TestGenerationConfidence:
     async def test_discarded_document_cannot_increase_answer_confidence(self, provided_chunks):
         chunks = [
             RetrievedChunk(
-                chunk_id=f"chunk-{i}", document_id=f"doc-{i}",
-                content=f"passage {i}", score=score, metadata={"title": f"Document {i}"},
+                chunk_id=f"chunk-{i}",
+                document_id=f"doc-{i}",
+                content=f"passage {i}",
+                score=score,
+                metadata={"title": f"Document {i}"},
             )
             for i, score in enumerate([0.6, 0.6, 0.6, 0.99])
         ]
         retrieval = MagicMock()
-        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(
-            chunks=chunks, confidence=0.73, is_confident=True,
-        ))
+        retrieval.retrieve = AsyncMock(
+            return_value=_make_retrieval_result(
+                chunks=chunks,
+                confidence=0.73,
+                is_confident=True,
+            )
+        )
         service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
         request = GenerationRequest(
-            query="Question", language="fr", chunks=chunks if provided_chunks else None,
+            query="Question",
+            language="fr",
+            chunks=chunks if provided_chunks else None,
         )
         response = await service.generate(TEST_TENANT, request)
 
@@ -356,13 +388,22 @@ class TestGenerationConfidence:
     async def test_very_weak_evidence_abstains_without_model(self, language, provided_chunks):
         chunks = _make_chunks(2, score=0.45)
         retrieval = MagicMock()
-        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(
-            chunks=chunks, confidence=0.425, is_confident=False,
-        ))
+        retrieval.retrieve = AsyncMock(
+            return_value=_make_retrieval_result(
+                chunks=chunks,
+                confidence=0.425,
+                is_confident=False,
+            )
+        )
         service, _, model, _ = _make_generation_service(mock_retrieval=retrieval)
-        response = await service.generate(TEST_TENANT, GenerationRequest(
-            query="Question", language=language, chunks=chunks if provided_chunks else None,
-        ))
+        response = await service.generate(
+            TEST_TENANT,
+            GenerationRequest(
+                query="Question",
+                language=language,
+                chunks=chunks if provided_chunks else None,
+            ),
+        )
         assert response.answer == PromptTemplates.get_message("no_answer", language)
         assert response.is_confident is False
         assert response.model == "none"
@@ -475,13 +516,20 @@ class TestAnonymization:
 class TestPromptTemplates:
     @pytest.mark.asyncio
     async def test_document_title_and_unknown_history_role_are_not_sent_raw(self):
-        chunks = [RetrievedChunk(
-            chunk_id="c1", document_id="d1", content="Texte public.", score=0.9,
-            metadata={"title": "Dossier info@example.com +212612345678"},
-        )]
+        chunks = [
+            RetrievedChunk(
+                chunk_id="c1",
+                document_id="d1",
+                content="Texte public.",
+                score=0.9,
+                metadata={"title": "Dossier info@example.com +212612345678"},
+            )
+        ]
         service, _, mock_gemini, _ = _make_generation_service()
         request = GenerationRequest(
-            query="Que dit le document ?", language="fr", chunks=chunks,
+            query="Que dit le document ?",
+            language="fr",
+            chunks=chunks,
             conversation_history=[{"role": "secret@example.com", "content": "Bonjour"}],
         )
         response = await service.generate(TEST_TENANT, request)
@@ -622,13 +670,16 @@ async def test_repeated_weak_evidence_routes_to_escalation_without_generation():
 
     chunks = _make_chunks(2, score=0.4)
     retrieval = MagicMock()
-    retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(
-        chunks=chunks, confidence=0.375, is_confident=False,
-    ))
+    retrieval.retrieve = AsyncMock(
+        return_value=_make_retrieval_result(
+            chunks=chunks,
+            confidence=0.375,
+            is_confident=False,
+        )
+    )
     generation, _, model, _ = _make_generation_service(mock_retrieval=retrieval)
     agent = FAQAgent(retrieval, generation)
-    state = {"query": "Question", "language": "fr", "messages": [],
-             "consecutive_low_confidence": 0}
+    state = {"query": "Question", "language": "fr", "messages": [], "consecutive_low_confidence": 0}
     first = await agent.handle(state, TEST_TENANT)
     assert first["response"] == PromptTemplates.get_message("no_answer", "fr")
     assert first["consecutive_low_confidence"] == 1
@@ -643,11 +694,17 @@ async def test_repeated_weak_evidence_routes_to_escalation_without_generation():
 @pytest.mark.parametrize("score", [float("nan"), float("inf"), float("-inf")])
 async def test_nonfinite_confidence_fails_closed(score):
     retrieval = MagicMock()
-    retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(
-        chunks=_make_chunks(1), confidence=score, is_confident=True,
-    ))
+    retrieval.retrieve = AsyncMock(
+        return_value=_make_retrieval_result(
+            chunks=_make_chunks(1),
+            confidence=score,
+            is_confident=True,
+        )
+    )
     generation, _, model, _ = _make_generation_service(mock_retrieval=retrieval)
-    response = await generation.generate(TEST_TENANT, GenerationRequest(query="Question", language="fr"))
+    response = await generation.generate(
+        TEST_TENANT, GenerationRequest(query="Question", language="fr")
+    )
     assert response.confidence == 0.0
     assert response.answer == PromptTemplates.get_message("no_answer", "fr")
     assert response.is_confident is False
@@ -657,11 +714,17 @@ async def test_nonfinite_confidence_fails_closed(score):
 @pytest.mark.asyncio
 async def test_nonfinite_chunk_score_fails_closed_even_with_finite_aggregate():
     retrieval = MagicMock()
-    retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(
-        chunks=_make_chunks(1, score=float("nan")), confidence=0.9, is_confident=True,
-    ))
+    retrieval.retrieve = AsyncMock(
+        return_value=_make_retrieval_result(
+            chunks=_make_chunks(1, score=float("nan")),
+            confidence=0.9,
+            is_confident=True,
+        )
+    )
     generation, _, model, _ = _make_generation_service(mock_retrieval=retrieval)
-    response = await generation.generate(TEST_TENANT, GenerationRequest(query="Question", language="fr"))
+    response = await generation.generate(
+        TEST_TENANT, GenerationRequest(query="Question", language="fr")
+    )
     assert response.confidence == 0.0
     assert response.model == "none"
     model.generate.assert_not_awaited()

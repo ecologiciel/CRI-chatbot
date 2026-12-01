@@ -14,7 +14,7 @@ from sqlalchemy import select, text
 from app.core.database import get_session_factory
 from app.core.redis import get_redis
 from app.core.tenant import TenantContext, TenantResolver
-from app.models.enums import AgentType, Language, MessageDirection, MessageType
+from app.models.enums import AgentType, Language, MessageDirection, MessageType, TenantStatus
 from app.models.tenant import Tenant
 from app.schemas.public_chat import (
     PublicChatRequest,
@@ -79,6 +79,29 @@ DEFAULT_DISCLAIMER = (
     "Prototype de démonstration non officiel. Les réponses reposent sur une sélection "
     "de sources publiques et ne remplacent pas les informations officielles de l’institution."
 )
+
+
+@asynccontextmanager
+async def _public_delivery_guard(tenant: TenantContext):
+    """Serialize the final decision with updates to the tenant's access state.
+
+    No database row is held during the external AI call. A disabling update
+    that commits while generation runs is observed before publishing a reply.
+    """
+    factory = get_session_factory()
+    async with factory() as session, session.begin():
+        result = await session.execute(
+            select(Tenant).where(Tenant.id == tenant.id).with_for_update(read=True)
+        )
+        current = result.scalar_one_or_none()
+        if (
+            current is None
+            or current.status != TenantStatus.active
+            or not isinstance(current.public_config, dict)
+            or not current.public_config.get("web_enabled", False)
+        ):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Démo introuvable")
+        yield current
 
 
 async def _resolve_public_tenant(slug: str) -> tuple[TenantContext, Tenant]:
@@ -208,44 +231,45 @@ async def _process_public_message(tenant: TenantContext, tenant_record: Tenant, 
         channel="web",
     )
 
-    suppressed = result.get("suppress_auto_response", False)
-    answer = (
-        "Cette conversation n’est plus disponible. Veuillez démarrer une nouvelle session."
-        if suppressed
-        else result.get("response")
-        or "Je ne dispose pas d’une information fiable pour répondre à cette question."
-    )
-    raw_sources = [] if suppressed else result.get("sources", [])
-    sources = [
-        PublicSource.model_validate(source)
-        for source in raw_sources[:3]
-        if isinstance(source, dict)
-    ]
-    await conversations.add_message(
-        tenant,
-        conversation.id,
-        MessageDirection.outbound,
-        MessageType.text,
-        answer,
-        chunk_ids=[] if suppressed else result.get("chunk_ids", []),
-        metadata={
-            "intent": result.get("intent"),
-            "language": result.get("language"),
-            "confidence": result.get("confidence"),
-            "sources": [source.model_dump() for source in sources],
-            "channel": "web",
-        },
-    )
-    await conversations.update_metadata(
-        tenant,
-        conversation.id,
-        {"incentive_state": result.get("incentive_state", {}), "channel": "web"},
-    )
+    async with _public_delivery_guard(tenant) as current_record:
+        suppressed = result.get("suppress_auto_response", False)
+        answer = (
+            "Cette conversation n’est plus disponible. Veuillez démarrer une nouvelle session."
+            if suppressed
+            else result.get("response")
+            or "Je ne dispose pas d’une information fiable pour répondre à cette question."
+        )
+        raw_sources = [] if suppressed else result.get("sources", [])
+        sources = [
+            PublicSource.model_validate(source)
+            for source in raw_sources[:3]
+            if isinstance(source, dict)
+        ]
+        await conversations.add_message(
+            tenant,
+            conversation.id,
+            MessageDirection.outbound,
+            MessageType.text,
+            answer,
+            chunk_ids=[] if suppressed else result.get("chunk_ids", []),
+            metadata={
+                "intent": result.get("intent"),
+                "language": result.get("language"),
+                "confidence": result.get("confidence"),
+                "sources": [source.model_dump() for source in sources],
+                "channel": "web",
+            },
+        )
+        await conversations.update_metadata(
+            tenant,
+            conversation.id,
+            {"incentive_state": result.get("incentive_state", {}), "channel": "web"},
+        )
 
-    disclaimer = tenant_record.public_config.get("disclaimer", DEFAULT_DISCLAIMER)
-    return PublicChatResponse(
-        answer=answer,
-        language=result.get("language", language.value),
-        sources=sources,
-        disclaimer=disclaimer,
-    )
+        disclaimer = current_record.public_config.get("disclaimer", DEFAULT_DISCLAIMER)
+        return PublicChatResponse(
+            answer=answer,
+            language=result.get("language", language.value),
+            sources=sources,
+            disclaimer=disclaimer,
+        )

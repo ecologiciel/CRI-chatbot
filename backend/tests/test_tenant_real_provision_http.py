@@ -284,6 +284,13 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             # Disable A while a response is being generated. The provider has
             # already received the synthetic request, but its result must not
             # be published after the disabling update commits.
+            from sqlalchemy import func
+            from app.core.tenant import TenantContext
+            from app.models.conversation import Message
+            from app.models.enums import MessageDirection
+            context = TenantContext(tenant_ids[0], slugs[0], "Fixture", "active", None)
+            async with context.db_session() as session:
+                outbound_before = await session.scalar(select(func.count()).select_from(Message).where(Message.direction == MessageDirection.outbound))
             pending = asyncio.create_task(public.post(f"/api/v1/public/{slugs[0]}/messages",
                 json={"message": "Quelle est la source ? PAUSE_TEST", "language": "fr"}))
             try:
@@ -295,6 +302,9 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 finish_generation.set()
             inflight = await asyncio.wait_for(pending, timeout=10)
             assert inflight.status_code == 404
+            async with context.db_session() as session:
+                outbound_after = await session.scalar(select(func.count()).select_from(Message).where(Message.direction == MessageDirection.outbound))
+            assert outbound_after == outbound_before
             calls = provider.generate.await_count
             assert (await public.post(f"/api/v1/public/{slugs[0]}/session")).status_code == 404
             assert (await public.post(f"/api/v1/public/{slugs[0]}/messages",

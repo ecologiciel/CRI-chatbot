@@ -19,9 +19,15 @@ async def _fake_turn_guard(*_args):
     yield
 
 
+@asynccontextmanager
+async def _fake_delivery_guard(*_args):
+    yield SimpleNamespace(public_config={})
+
+
 @pytest.fixture(autouse=True)
 def mock_turn_guard():
-    with patch("app.api.v1.public_chat._public_turn_guard", _fake_turn_guard):
+    with (patch("app.api.v1.public_chat._public_turn_guard", _fake_turn_guard),
+          patch("app.api.v1.public_chat._public_delivery_guard", _fake_delivery_guard)):
         yield
 
 

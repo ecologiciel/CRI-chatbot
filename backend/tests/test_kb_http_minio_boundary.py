@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.core.tenant import TenantContext
 from app.main import app
 from app.models.admin import Admin
+from app.models.audit import AuditLog
 from app.models.enums import AdminRole, KBDocumentStatus, TenantStatus
 from app.models.kb import KBChunk, KBDocument
 from app.models.tenant import Tenant
@@ -33,7 +34,7 @@ pytestmark = pytest.mark.skipif(not DB_URL or not REDIS_URL or not MINIO_ENDPOIN
 
 
 @pytest.mark.asyncio
-async def test_authenticated_downloads_use_the_correct_institution_bucket():
+async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
     database = make_url(DB_URL)
     if not database.database.startswith("ragtest_") or database.host != "fixture-db":
         raise RuntimeError("Refusing non-fixture PostgreSQL")
@@ -54,6 +55,7 @@ async def test_authenticated_downloads_use_the_correct_institution_bucket():
         async with engine.begin() as conn:
             await conn.run_sync(lambda c: Tenant.__table__.create(c, checkfirst=True))
             await conn.run_sync(lambda c: Admin.__table__.create(c, checkfirst=True))
+            await conn.run_sync(lambda c: AuditLog.__table__.create(c, checkfirst=True))
             for tenant in (a, b):
                 await conn.execute(text(f"CREATE SCHEMA {tenant.db_schema}"))
                 await conn.execute(text(f"SET LOCAL search_path TO {tenant.db_schema}, public"))
@@ -74,10 +76,12 @@ async def test_authenticated_downloads_use_the_correct_institution_bucket():
         for tenant, content in ((a, b"alpha-private-fixture"), (b, b"beta-private-fixture")):
             await minio.make_bucket(tenant.minio_bucket)
             await minio.put_object(tenant.minio_bucket, "kb/fixture.txt", io.BytesIO(content), len(content))
+        queue = AsyncMock()
         with patch("app.core.tenant.get_session_factory", return_value=factory), \
              patch("app.core.rbac.get_session_factory", return_value=factory), \
              patch("app.services.auth.session_manager.get_session_manager", return_value=manager), \
              patch("app.core.audit_middleware._fire_audit", AsyncMock(return_value=True)), \
+             patch("app.api.v1.kb._enqueue_ingestion", queue), \
              patch("app.api.v1.kb.get_minio", MagicMock(return_value=minio)) as get_store, \
              patch("app.core.minio.get_minio", return_value=minio), \
              patch("app.api.v1.kb.scan_document", AsyncMock()):
@@ -116,6 +120,36 @@ async def test_authenticated_downloads_use_the_correct_institution_bucket():
                     row = await session.get(KBDocument, document_id)
                     assert row.status == KBDocumentStatus.pending_validation
                     assert row.validated_at is None
+            async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test") as client:
+                uploaded = await client.post(
+                    "/api/v1/kb/documents", headers=headers_a,
+                    data={"title": "Synthetic public document", "language": "fr"},
+                    files={"file": ("fixture.txt", b"Synthetic document for institution A", "text/plain")},
+                )
+                assert uploaded.status_code == 202, uploaded.text
+                new_id = uploaded.json()["id"]
+                assert uploaded.json()["status"] == "pending_validation"
+                queue.assert_not_awaited()
+                own_file = await client.get(f"/api/v1/kb/documents/{new_id}/file", headers=headers_a)
+                assert own_file.status_code == 200 and own_file.content == b"Synthetic document for institution A"
+                assert (await client.get(f"/api/v1/kb/documents/{new_id}/file", headers=headers_b)).status_code == 404
+                evidence = {"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1"}
+                assert (await client.post(f"/api/v1/kb/documents/{new_id}/validate", headers=headers_b, json=evidence)).status_code == 404
+                queue.assert_not_awaited()
+                accepted = await client.post(f"/api/v1/kb/documents/{new_id}/validate", headers=headers_a, json=evidence)
+                assert accepted.status_code == 202, accepted.text
+                assert accepted.json()["status"] == "pending"
+                assert queue.await_count == 1
+                queued = queue.await_args.args
+                assert queued[0].id == a.id and str(queued[1]) == new_id and queued[2] == "ingest_document_task"
+                assert (await client.post(f"/api/v1/kb/documents/{new_id}/validate", headers=headers_a, json=evidence)).status_code == 422
+                assert queue.await_count == 1
+            async with engine.connect() as conn:
+                audit = (await conn.execute(text(
+                    "SELECT tenant_slug, user_id, details FROM public.audit_logs WHERE action='kb_validate' AND resource_id=:id"
+                ), {"id": new_id})).one()
+                assert audit.tenant_slug == a.slug and audit.user_id == admin_a
+                assert audit.details == {"decision": "approved"}
     finally:
         await redis.aclose()
         async with engine.begin() as conn:

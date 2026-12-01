@@ -121,8 +121,7 @@ class TestUserMessageRateLimiting:
     async def test_user_allows_10_messages(self, test_tenant):
         """10th message is not rate limited."""
         mock_redis = AsyncMock()
-        mock_redis.incr = AsyncMock(return_value=10)
-        mock_redis.expire = AsyncMock()
+        mock_redis.eval = AsyncMock(return_value=10)
 
         with patch("app.services.whatsapp.handler.get_redis", return_value=mock_redis):
             from app.services.whatsapp.handler import MessageHandler
@@ -130,13 +129,13 @@ class TestUserMessageRateLimiting:
             result = await MessageHandler._check_user_rate_limit(test_tenant, "212600000001")
 
         assert result is False  # Not rate limited
+        mock_redis.eval.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_user_rejects_11th_message(self, test_tenant):
         """11th message is rate limited."""
         mock_redis = AsyncMock()
-        mock_redis.incr = AsyncMock(return_value=11)
-        mock_redis.expire = AsyncMock()
+        mock_redis.eval = AsyncMock(return_value=11)
 
         with patch("app.services.whatsapp.handler.get_redis", return_value=mock_redis):
             from app.services.whatsapp.handler import MessageHandler
@@ -144,3 +143,4 @@ class TestUserMessageRateLimiting:
             result = await MessageHandler._check_user_rate_limit(test_tenant, "212600000001")
 
         assert result is True  # Rate limited
+        mock_redis.eval.assert_awaited_once()

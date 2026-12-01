@@ -267,3 +267,29 @@ async def test_provider_failure_does_not_leak_document_content(embedding_service
         await service.embed(EmbeddingRequest(texts=["document"]), TEST_TENANT)
     assert "private-document-content" not in "".join(traceback.format_exception(caught.value))
     assert "private-document-content" not in repr(service._logger.error.call_args)
+
+@pytest.mark.asyncio
+async def test_completed_batch_is_recorded_even_when_later_batch_fails(small_batch_service, mock_redis):
+    service, client = small_batch_service
+    pipe = mock_redis[1]
+    client.aio.models.embed_content = AsyncMock(side_effect=[
+        _make_mock_embed_response(2), RuntimeError("synthetic provider failure"),
+    ])
+    with pytest.raises(EmbeddingError, match="provider failure"):
+        await service.embed(EmbeddingRequest(texts=["one", "two", "three"]), TEST_TENANT)
+    assert client.aio.models.embed_content.await_count == 2
+    pipe.execute.assert_awaited_once()
+    calls = [(call.args[1], call.args[2]) for call in pipe.hincrby.call_args_list]
+    assert ("embedding_tokens", 2) in calls
+    assert ("request_count", 1) in calls
+
+
+@pytest.mark.asyncio
+async def test_usage_recording_failure_stops_before_next_provider_batch(small_batch_service, mock_redis):
+    service, client = small_batch_service
+    client.aio.models.embed_content = AsyncMock(return_value=_make_mock_embed_response(2))
+    mock_redis[1].execute.side_effect = RuntimeError("private-redis-error")
+    with pytest.raises(EmbeddingError, match="usage accounting unavailable") as error:
+        await service.embed(EmbeddingRequest(texts=["one", "two", "three"]), TEST_TENANT)
+    assert client.aio.models.embed_content.await_count == 1
+    assert "private-redis-error" not in str(error.value)

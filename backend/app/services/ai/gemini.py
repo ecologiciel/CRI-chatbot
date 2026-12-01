@@ -32,13 +32,9 @@ from app.core.exceptions import GeminiError
 from app.core.redis import get_redis
 from app.core.tenant import TenantContext
 from app.schemas.ai import CostSnapshot, GeminiRequest, GeminiResponse
+from app.services.ai.usage_tracking import USAGE_TRACKING_TIMEOUT_SECONDS, UsageAccountingError
 
 logger = structlog.get_logger()
-USAGE_TRACKING_TIMEOUT_SECONDS = 2.0
-
-
-class UsageAccountingError(Exception):
-    """Provider usage could not be recorded after an AI request."""
 
 # ---------------------------------------------------------------------------
 # Prometheus metrics

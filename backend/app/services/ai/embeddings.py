@@ -30,12 +30,8 @@ from app.core.exceptions import EmbeddingError
 from app.core.redis import get_redis
 from app.core.tenant import TenantContext
 from app.schemas.ai import EmbeddingRequest, EmbeddingResponse
-from app.services.ai.gemini import (
-    USAGE_TRACKING_TIMEOUT_SECONDS,
-    UsageAccountingError,
-    _daily_request_quota_exhausted,
-    _is_retryable,
-)
+from app.services.ai.gemini import _daily_request_quota_exhausted, _is_retryable
+from app.services.ai.usage_tracking import USAGE_TRACKING_TIMEOUT_SECONDS, UsageAccountingError
 
 logger = structlog.get_logger()
 

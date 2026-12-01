@@ -116,7 +116,7 @@ export function DemoChat({ tenantSlug }: { tenantSlug: string }) {
         <header className="border-b border-slate-200 bg-emerald-800 px-6 py-5 text-white">
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-emerald-100">Démonstration non officielle</p>
           <h1 className="mt-1 text-2xl font-semibold">Assistant documentaire{institution ? ` — ${institution}` : ""}</h1>
-          <p className="mt-2 text-sm text-emerald-100">Réponses fondées sur les sources validées de la base de connaissances.</p>
+          <p className="mt-2 text-sm text-emerald-100">Les réponses sont générées à partir des documents disponibles et peuvent contenir des erreurs.</p>
         </header>
 
         <div className="flex-1 space-y-5 overflow-y-auto bg-slate-50 p-5" aria-live="polite">

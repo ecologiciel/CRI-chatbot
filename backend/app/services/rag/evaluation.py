@@ -87,13 +87,14 @@ class RAGEvaluationService:
             start = time.monotonic()
             remaining = max(0, deadline - start)
             budget_limits_request = remaining <= RETRIEVAL_TIMEOUT_SECONDS
+            timeout_scope = asyncio.timeout(min(RETRIEVAL_TIMEOUT_SECONDS, remaining))
             try:
-                async with asyncio.timeout(min(RETRIEVAL_TIMEOUT_SECONDS, remaining)):
+                async with timeout_scope:
                     retrieval = await get_retrieval_service().retrieve(
                         tenant, safe_query, language=case.language, top_k=5, allow_language_fallback=True
                     )
             except (RetrievalError, TimeoutError) as exc:
-                if isinstance(exc, TimeoutError) and budget_limits_request:
+                if isinstance(exc, TimeoutError) and budget_limits_request and timeout_scope.expired():
                     budget_exhausted = True
                 consecutive_failures += 1
                 elapsed = (time.monotonic() - start) * 1000

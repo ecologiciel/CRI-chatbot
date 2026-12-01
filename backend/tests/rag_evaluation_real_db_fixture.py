@@ -61,6 +61,22 @@ async def main():
         assert saved["retrieval_failed_cases"] == 3 and saved["not_attempted_cases"] == 2
         assert "synthetic-private-error" not in str(saved)
         assert other == 0
+        async def blocked(*args, **kwargs):
+            await asyncio.sleep(60)
+        retriever.retrieve = AsyncMock(side_effect=blocked)
+        with patch.object(TenantContext, "db_session", scoped), \
+             patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever), \
+             patch("app.services.rag.evaluation.EVALUATION_BUDGET_SECONDS", 0.05):
+            timed = await RAGEvaluationService().run(tenant, uuid.uuid4())
+        assert retriever.retrieve.await_count == 1
+        assert timed.metrics["case_results"][0]["skipped_reason"] == "retrieval_timeout"
+        assert timed.metrics["not_attempted_cases"] == 4
+        async with engine.connect() as conn:
+            saved_timeout = (await conn.execute(text(
+                "SELECT metrics FROM tenant_alpha.rag_evaluation_runs WHERE id=:id"),
+                {"id": timed.id})).scalar_one()
+        assert saved_timeout["case_results"][1]["skipped_reason"] == "evaluation_time_limit"
+        print("PASS: deadline timeout and unattempted cases persisted")
         print("PASS: PostgreSQL persisted partial results in the correct tenant; provider simulated")
     finally:
         await engine.dispose()

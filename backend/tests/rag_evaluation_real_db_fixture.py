@@ -100,6 +100,34 @@ async def main():
                 WHERE metrics->>'status' = 'running'"""))).scalar_one()
         assert partial["processed_cases"] == 1 and len(partial["case_results"]) == 1
         print("PASS: cancellation retained one committed result with incomplete status")
+        # Exercise the real HTTP routes and response serialization while
+        # explicitly replacing authentication and tenant resolution.
+        from fastapi import FastAPI
+        from httpx import ASGITransport, AsyncClient
+
+        from app.api.v1.rag_evaluations import router
+        from app.core.rbac import get_current_admin
+        from app.core.tenant import get_current_tenant
+        from app.schemas.auth import AdminTokenPayload
+
+        http_app = FastAPI()
+        http_app.include_router(router)
+        identity = AdminTokenPayload(sub=str(uuid.uuid4()), role="admin_tenant", tenant_id=str(tenant.id),
+                                     exp=9999999999, iat=0, jti="fixture", type="access")
+        http_app.dependency_overrides[get_current_admin] = lambda: identity
+        http_app.dependency_overrides[get_current_tenant] = lambda: tenant
+        retriever.retrieve = AsyncMock(side_effect=RetrievalError("fixture error"))
+        with patch.object(TenantContext, "db_session", scoped), \
+             patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever):
+            async with AsyncClient(transport=ASGITransport(app=http_app), base_url="http://fixture") as client:
+                response = await client.post("/kb/evaluations/runs")
+                assert response.status_code == 201, response.text
+                assert response.json()["metrics"]["retrieval_failed_cases"] == 3
+                listed = await client.get("/kb/evaluations/runs")
+                assert listed.status_code == 200
+                assert any(item["metrics"].get("status") == "running" for item in listed.json())
+                assert any(item["id"] == response.json()["id"] for item in listed.json())
+        print("PASS: HTTP run and listing serialize partial outcomes; authentication overridden")
         print("PASS: PostgreSQL persisted partial results in the correct tenant; provider simulated")
     finally:
         await engine.dispose()

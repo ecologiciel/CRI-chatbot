@@ -365,9 +365,22 @@ class GenerationService:
                 if isinstance(pages, list)
                 else []
             )
+            # A single document-level citation may represent several passages.
+            # Only show a section shared by every passage, otherwise the first
+            # section would misleadingly appear to locate the whole citation.
+            path = metadata.get("section_path")
+            path = list(path) if isinstance(path, list | tuple) and all(
+                isinstance(part, str) and part.strip() for part in path
+            ) else []
             if chunk.document_id in by_document:
                 source = by_document[chunk.document_id]
                 source["page_numbers"] = sorted(set(source["page_numbers"]) | set(pages))
+                common = []
+                for previous, current in zip(source["section_path"], path, strict=False):
+                    if previous != current:
+                        break
+                    common.append(previous)
+                source["section_path"] = common
                 continue
             if len(sources) == 3:
                 continue
@@ -379,7 +392,7 @@ class GenerationService:
                 "version": metadata.get("source_version"),
                 "published_at": metadata.get("published_at"),
                 "url": GenerationService._safe_source_url(metadata.get("source_url")),
-                "section_path": metadata.get("section_path") or [],
+                "section_path": path,
                 "page_numbers": pages,
                 "language": metadata.get("language") or None,
             }

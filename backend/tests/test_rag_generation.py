@@ -102,6 +102,25 @@ def test_source_merges_verified_pages_for_the_same_document():
     assert sources[1].page_numbers == []
 
 
+@pytest.mark.parametrize(("paths", "expected"), [
+    ([["Guide", "Export"], ["Guide", "Import"]], ["Guide"]),
+    ([["Guide", "Export"], ["Guide", "Export", "Étape"]], ["Guide", "Export"]),
+    ([["Guide", "Export"], ["Autre"]], []),
+    ([["Guide", "Export"], None], []),
+    ([["Guide", "Export"], ["Guide", 42]], []),
+    ([["Guide", "Export"], ["Guide", "Import"], ["Autre"]], []),
+])
+def test_same_document_citation_only_shows_section_common_to_all_passages(paths, expected):
+    from app.services.rag.generation import GenerationService
+
+    chunks = [RetrievedChunk(chunk_id=str(i), document_id="doc", content="texte", score=0.9,
+                             metadata={"section_path": path, "page_numbers": [i + 1]})
+              for i, path in enumerate(paths)]
+    source = GenerationService._build_sources(chunks)[0]
+    assert source["section_path"] == expected
+    assert source["page_numbers"] == list(range(1, len(paths) + 1))
+
+
 def _make_chunks(n: int = 3, score: float = 0.9) -> list[RetrievedChunk]:
     """Create sample RetrievedChunk instances."""
     return [

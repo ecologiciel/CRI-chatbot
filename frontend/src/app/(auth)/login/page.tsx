@@ -28,7 +28,6 @@ export default function LoginPage() {
   React.useEffect(() => {
     if (sessionStorage.getItem("cri_logout_unconfirmed") === "1") {
       setLogoutUnconfirmed(true);
-      sessionStorage.removeItem("cri_logout_unconfirmed");
     }
   }, []);
 
@@ -51,6 +50,7 @@ export default function LoginPage() {
   async function onSubmit(data: LoginFormValues) {
     try {
       const profile = await login(data);
+      sessionStorage.removeItem("cri_logout_unconfirmed");
       router.push(profile.role === "super_admin" ? "/sa/tenants" : profile.role === "document_importer" || profile.role === "document_validator" ? "/kb" : "/dashboard");
     } catch (error) {
       if (error instanceof ApiError) {

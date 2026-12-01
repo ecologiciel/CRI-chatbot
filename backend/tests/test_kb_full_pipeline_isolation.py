@@ -97,6 +97,7 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
             for tenant, doc_id in ((a, doc_a), (b, doc_b)):
                 async with tenant.db_session() as session:
                     session.add(KBDocument(id=doc_id, title=f"Fixture {tenant.name}", language="fr",
+                                           category=f"category-{tenant.name[-1]}",
                                            file_path="kb/fixture.txt", status=KBDocumentStatus.pending_validation))
             tokens = {}
             for admin_id, tenant in ((admin_a, a), (admin_b, b)):
@@ -106,6 +107,22 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
             headers_a = {"X-Tenant-ID": str(a.id), "Authorization": f"Bearer {tokens[a.id]}"}
             headers_b = {"X-Tenant-ID": str(b.id), "Authorization": f"Bearer {tokens[b.id]}"}
             async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test") as client:
+                for tenant, own_id, other_id, own_category, other_category in (
+                    (a, doc_a, doc_b, "category-A", "category-B"),
+                    (b, doc_b, doc_a, "category-B", "category-A"),
+                ):
+                    headers = headers_a if tenant.id == a.id else headers_b
+                    listing = await client.get("/api/v1/kb/documents", headers=headers)
+                    assert listing.status_code == 200
+                    assert listing.json()["total"] == 1
+                    assert [item["id"] for item in listing.json()["items"]] == [str(own_id)]
+                    assert str(other_id) not in listing.text
+                    categories = await client.get("/api/v1/kb/documents/categories", headers=headers)
+                    assert categories.status_code == 200 and categories.json() == [own_category]
+                    assert other_category not in categories.text
+                    filtered = await client.get("/api/v1/kb/documents", headers=headers,
+                                                params={"category": other_category})
+                    assert filtered.status_code == 200 and filtered.json()["total"] == 0
                 own = await client.get(f"/api/v1/kb/documents/{doc_a}", headers=headers_a)
                 assert own.status_code == 200 and own.json()["id"] == str(doc_a)
                 a_file = await client.get(f"/api/v1/kb/documents/{doc_a}/file", headers=headers_a)

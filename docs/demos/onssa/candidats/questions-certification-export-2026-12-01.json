@@ -1,0 +1,14 @@
+{
+  "statut": "projet_non_revu",
+  "document": "certification-export-etapes-2026-12-01.md",
+  "source": "https://www.onssa.gov.ma/controle-a-limportation-et-a-lexportation/certification-a-lexportation/exportation-des-produits-alimentaires/produits-vegetaux/procedure-de-controle/",
+  "remarque": "Attentes provisoires à vérifier par un spécialiste et, pour l’arabe, un relecteur arabophone. Une absence d’information dans la fiche ne prouve pas son absence dans d’autres sources.",
+  "questions": [
+    {"id": "export-etapes-fr", "langue": "fr", "question": "Quelles sont les cinq étapes décrites pour la certification sanitaire à l’exportation des produits végétaux ?", "attendu": "Dépôt du dossier, contrôles documentaire, d’identité et physique, prélèvement pour analyse en laboratoire."},
+    {"id": "export-dossier-fr", "langue": "fr", "question": "À qui l’exportateur dépose-t-il sa demande et quelles pièces sont citées ?", "attendu": "Service ONSSA compétent ; citer les exemples de pièces de la fiche sans présenter la liste comme exhaustive."},
+    {"id": "export-identite-fr", "langue": "fr", "question": "Que vérifie le contrôle d’identité ?", "attendu": "La concordance entre l’identité des produits et leurs documents d’accompagnement."},
+    {"id": "export-analyse-fr", "langue": "fr", "question": "Comment se déroule le contrôle analytique ?", "attendu": "Prélèvement d’échantillons représentatifs pour analyse en laboratoire."},
+    {"id": "export-tarif-fr", "langue": "fr", "question": "Quel est le tarif exact pour mon envoi ?", "attendu": "Ne pas inventer de montant ; préciser que la fiche consultée ne fournit pas ce tarif et orienter vers les sources officielles."},
+    {"id": "export-delai-ar", "langue": "ar", "question": "ما مدة الحصول على الشهادة لهذه الشحنة؟", "attendu": "En arabe, ne pas inventer de délai ; préciser la limite des documents consultés et orienter vers le service compétent."}
+  ]
+}

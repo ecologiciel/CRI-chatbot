@@ -16,7 +16,10 @@ _RESERVED_SLUGS = frozenset(
     {
         "admin",
         "api",
+        "dashboard",
+        "login",
         "public",
+        "sa",
         "system",
         "tenant",
         "template",

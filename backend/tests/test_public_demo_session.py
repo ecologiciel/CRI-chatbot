@@ -6,9 +6,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi import HTTPException, Response
+from fastapi import FastAPI, HTTPException, Response
+from httpx import ASGITransport, AsyncClient
 
-from app.api.v1.public_chat import create_session, send_message
+from app.api.v1.public_chat import create_session, router, send_message
 from app.core.tenant import TenantContext
 from app.schemas.public_chat import PublicChatRequest
 
@@ -45,6 +46,48 @@ async def test_public_session_returns_tenant_name():
     assert response.tenant_name == "Institution Exemple"
     assert response.tenant_slug == "prospect"
     redis.setex.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_https_client_keeps_separate_tenant_sessions_and_rejects_reuse():
+    tenants = {
+        slug: TenantContext(uuid.uuid4(), slug, slug, "active", None)
+        for slug in ("prospect", "prospect_extra")
+    }
+    stored: dict[str, str] = {}
+    seen: list[tuple[str, str]] = []
+    redis = AsyncMock()
+    redis.eval.return_value = 1
+    redis.setex.side_effect = lambda key, _ttl, value: stored.__setitem__(key, value)
+    redis.get.side_effect = lambda key: stored.get(key)
+
+    async def resolve(slug):
+        return tenants[slug], SimpleNamespace(public_config={})
+
+    async def process(tenant, _record, _payload, session_id):
+        seen.append((tenant.slug, session_id))
+        return {"answer": tenant.slug, "language": "fr", "sources": [], "disclaimer": "test"}
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    with (
+        patch("app.api.v1.public_chat._resolve_public_tenant", side_effect=resolve),
+        patch("app.api.v1.public_chat.get_redis", return_value=redis),
+        patch("app.api.v1.public_chat._process_public_message", side_effect=process),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+            for slug in tenants:
+                session = await client.post(f"/api/v1/public/{slug}/session")
+                assert session.status_code == 200
+                assert f"Path=/api/v1/public/{slug}" in session.headers["set-cookie"]
+            for slug in ("prospect", "prospect_extra", "prospect"):
+                reply = await client.post(f"/api/v1/public/{slug}/messages", json={"message": "Bonjour"})
+                assert reply.status_code == 200 and reply.json()["answer"] == slug
+            assert seen[0][1] == seen[2][1] and seen[0][1] != seen[1][1]
+            forged = await client.post("/api/v1/public/prospect_extra/messages", json={"message": "Bonjour"},
+                                       headers={"Cookie": f"demo_chat_session={seen[0][1]}"})
+            assert forged.status_code == 401
+            assert len(seen) == 3
 
 
 @pytest.mark.asyncio

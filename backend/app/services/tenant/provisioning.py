@@ -254,7 +254,7 @@ class TenantProvisioningService:
                 rollback_stack.append(
                     ("redis_mapping", lambda: self._delete_redis_mapping(phone_number_id))
                 )
-                log.info("step_completed", step="redis_mapping", phone_number_id=phone_number_id)
+                log.info("step_completed", step="redis_mapping")
 
             # Step 5: Create MinIO bucket
             await self._create_minio_bucket(data.slug)
@@ -392,7 +392,7 @@ class TenantProvisioningService:
             await self._empty_and_remove_bucket(slug)
             log.info("step_completed", step="minio_removed")
         except Exception as exc:
-            log.error("deprovision_step_failed", step="minio", error=str(exc))
+            log.error("deprovision_step_failed", step="minio", error_type=type(exc).__name__)
             failures.append("minio")
 
         # 3. Delete Redis mappings
@@ -409,7 +409,7 @@ class TenantProvisioningService:
             removed = await _clear_tenant_redis_keys(redis, slug)
             log.info("step_completed", step="redis_cleaned", keys_removed=removed)
         except Exception as exc:
-            log.error("deprovision_step_failed", step="redis", error=str(exc))
+            log.error("deprovision_step_failed", step="redis", error_type=type(exc).__name__)
             failures.append("redis")
 
         # 4. Delete KMS encryption keys
@@ -424,7 +424,7 @@ class TenantProvisioningService:
                 await kms.delete_tenant_key(tenant.id, slug)
                 log.info("step_completed", step="kms_key_deleted")
         except Exception as exc:
-            log.error("deprovision_step_failed", step="kms", error=str(exc))
+            log.error("deprovision_step_failed", step="kms", error_type=type(exc).__name__)
             failures.append("kms")
 
         # 5. Delete Qdrant collection
@@ -432,7 +432,7 @@ class TenantProvisioningService:
             await self._delete_qdrant_collection(slug)
             log.info("step_completed", step="qdrant_removed")
         except Exception as exc:
-            log.error("deprovision_step_failed", step="qdrant", error=str(exc))
+            log.error("deprovision_step_failed", step="qdrant", error_type=type(exc).__name__)
             failures.append("qdrant")
 
         # 6. Drop PostgreSQL schema
@@ -440,7 +440,7 @@ class TenantProvisioningService:
             await self._drop_schema(slug)
             log.info("step_completed", step="schema_dropped")
         except Exception as exc:
-            log.error("deprovision_step_failed", step="pg_schema", error=str(exc))
+            log.error("deprovision_step_failed", step="pg_schema", error_type=type(exc).__name__)
             failures.append("pg_schema")
 
         if failures:
@@ -462,7 +462,7 @@ class TenantProvisioningService:
                 await session.commit()
             log.info("step_completed", step="record_deleted")
         except Exception as exc:
-            log.error("deprovision_step_failed", step="db_record", error=str(exc))
+            log.error("deprovision_step_failed", step="db_record", error_type=type(exc).__name__)
             raise TenantProvisioningError(f"Tenant record cleanup failed for {slug}") from exc
 
         log.info("tenant_deprovisioned")

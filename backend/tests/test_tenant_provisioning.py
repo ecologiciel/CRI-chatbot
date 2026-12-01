@@ -181,8 +181,12 @@ class TestProvisionTenantSuccess:
             patch("app.services.tenant.provisioning.get_minio", return_value=mock_minio),
         ):
             service = TenantProvisioningService()
+            safe_log = MagicMock()
+            service.logger = MagicMock()
+            service.logger.bind.return_value = safe_log
             result = await service.provision_tenant(data)
 
+        assert "123456789" not in str(safe_log.mock_calls)
         # Provisioning persists both the tenant and its encryption key.
         added = [call.args[0] for call in mock_session.add.call_args_list]
         assert sum(isinstance(item, Tenant) for item in added) == 1
@@ -620,3 +624,50 @@ class TestTenantRedisCleanup:
             "DELETE FROM public.tenants" in str(call.args[0])
             for call in session.execute.await_args_list
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed_step", ["minio", "redis", "kms", "qdrant", "pg_schema", "db_record"])
+async def test_cleanup_logs_do_not_record_provider_exception_contents(failed_step):
+    tenant = _make_tenant_orm(status=TenantStatus.active, whatsapp_config=None)
+    session = AsyncMock()
+    session.add = MagicMock()
+    session.scalar.return_value = False
+    session.__aenter__.return_value = session
+    result = MagicMock(scalar_one_or_none=lambda: tenant, rowcount=1)
+    secret = "fixture-sensitive-provider-url-or-token"
+
+    async def execute(statement, *args, **kwargs):
+        if failed_step == "db_record" and str(statement).startswith("DELETE FROM public.tenants"):
+            raise RuntimeError(secret)
+        return result
+
+    session.execute.side_effect = execute
+    service = TenantProvisioningService()
+    log = MagicMock()
+    service.logger = MagicMock()
+    service.logger.bind.return_value = log
+    failure = RuntimeError(secret)
+    with (
+        patch("app.services.tenant.provisioning.get_session_factory", return_value=lambda: session),
+        patch("app.services.tenant.provisioning.get_redis", return_value=AsyncMock()),
+        patch("app.services.tenant.provisioning._clear_tenant_redis_keys",
+              AsyncMock(side_effect=failure if failed_step == "redis" else None)),
+        patch.object(service, "_empty_and_remove_bucket",
+                     AsyncMock(side_effect=failure if failed_step == "minio" else None)),
+        patch.object(service, "_delete_qdrant_collection",
+                     AsyncMock(side_effect=failure if failed_step == "qdrant" else None)),
+        patch.object(service, "_drop_schema",
+                     AsyncMock(side_effect=failure if failed_step == "pg_schema" else None)),
+        patch("app.services.tenant.provisioning.get_settings") as settings,
+        patch("app.services.tenant.provisioning.KMSService") as kms,
+    ):
+        settings.return_value.kms_master_key = "fixture" if failed_step == "kms" else ""
+        kms.return_value.delete_tenant_key = AsyncMock(side_effect=failure)
+        with pytest.raises(TenantProvisioningError) as error:
+            await service.deprovision_tenant("rabat", tenant_id=tenant.id, actor_id=uuid.uuid4())
+    assert secret not in str(error.value)
+    assert secret not in str(log.mock_calls)
+    error_call = next(call for call in log.error.call_args_list
+                      if call.kwargs.get("step") == failed_step)
+    assert error_call.kwargs["error_type"] == "RuntimeError"

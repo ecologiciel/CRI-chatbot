@@ -24,6 +24,7 @@ from app.core.minio import get_minio, get_object_bytes
 from app.core.rbac import require_role
 from app.core.tenant import TenantContext, get_current_tenant
 from app.core.uploads import validate_docx_archive, validate_upload_filename
+from app.models.audit import AuditLog
 from app.models.enums import AdminRole, KBDocumentStatus
 from app.models.kb import KBDocument
 from app.schemas.auth import AdminTokenPayload
@@ -212,7 +213,11 @@ async def validate_document(
 ) -> KBDocumentResponse:
     """Approve source evidence and enqueue an otherwise quarantined document."""
     async with tenant.db_session() as session:
-        result = await session.execute(select(KBDocument).where(KBDocument.id == document_id))
+        # Serialize competing approvals so only the first validator records
+        # the transition and enqueues ingestion.
+        result = await session.execute(
+            select(KBDocument).where(KBDocument.id == document_id).with_for_update()
+        )
         document = result.scalar_one_or_none()
         if document is None:
             raise ResourceNotFoundError("Document introuvable.")
@@ -231,6 +236,17 @@ async def validate_document(
         _ensure_publishable(document)
         document.status = KBDocumentStatus.pending
         document.error_message = None
+        # Approval must not be committed without its actor and audit event.
+        # Keep free-text source metadata out of the shared audit log.
+        session.add(AuditLog(
+            tenant_slug=tenant.slug,
+            user_id=uuid.UUID(str(admin.sub)),
+            user_type="admin",
+            action="kb_validate",
+            resource_type="kb_document",
+            resource_id=str(document_id),
+            details={"decision": "approved"},
+        ))
         await session.flush()
         await session.refresh(document)
         response = KBDocumentResponse.model_validate(document)

@@ -34,8 +34,6 @@ logger = structlog.get_logger()
 
 router = APIRouter(prefix="/auth/admins", tags=["admin-management"])
 
-MAX_ADMINS_PER_TENANT = 10
-
 
 # ---------------------------------------------------------------------------
 # List admins for caller's tenant
@@ -99,8 +97,8 @@ async def create_admin(
 ) -> AdminResponse:
     """Create a new administrator for the caller's tenant.
 
-    Enforces max 10 admins per tenant. Non-super-admins can only
-    create supervisor or viewer roles within their own tenant.
+    Enforces the institution's active-account limit. Non-super-admins cannot
+    create admin_tenant or super_admin roles.
 
     Raises:
         ValidationError: Max admin limit reached or invalid role.
@@ -119,26 +117,15 @@ async def create_admin(
     async with factory() as session:
         # Serialize account creation with tenant deactivation. Without this
         # lock a new active account can be inserted while deletion is running.
-        tenant_status = (
+        tenant = (
             await session.execute(
-                select(Tenant.status).where(Tenant.id == effective_tenant_id).with_for_update()
+                select(Tenant).where(Tenant.id == effective_tenant_id).with_for_update()
             )
         ).scalar_one_or_none()
-        if tenant_status != TenantStatus.active:
+        if tenant is None or tenant.status != TenantStatus.active:
             raise ValidationError("Impossible de créer un compte pour une institution inactive.")
 
-        # Enforce max 10 per tenant
-        count_q = select(func.count()).where(
-            Admin.tenant_id == effective_tenant_id,
-            Admin.is_active.is_(True),
-        )
-        active_count = (await session.execute(count_q)).scalar_one()
-
-        if active_count >= MAX_ADMINS_PER_TENANT:
-            raise ValidationError(
-                f"Maximum {MAX_ADMINS_PER_TENANT} active administrators per tenant",
-                details={"current_count": active_count, "limit": MAX_ADMINS_PER_TENANT},
-            )
+        await _enforce_admin_limit(session, effective_tenant_id, tenant.max_admins)
 
         # Check email uniqueness
         existing = (
@@ -230,14 +217,17 @@ async def update_admin(
             key=str,
         )
         statuses = {}
+        limits = {}
         if tenant_ids:
             rows = await session.execute(
-                select(Tenant.id, Tenant.status)
+                select(Tenant.id, Tenant.status, Tenant.max_admins)
                 .where(Tenant.id.in_(tenant_ids))
                 .order_by(Tenant.id)
                 .with_for_update()
             )
-            statuses = {row.id: row.status for row in rows.all()}
+            tenant_rows = rows.all()
+            statuses = {row.id: row.status for row in tenant_rows}
+            limits = {row.id: row.max_admins for row in tenant_rows}
         await session.refresh(target, with_for_update=True)
         if (target.role, target.tenant_id, target.is_active) != original:
             raise HTTPException(status_code=409, detail="Ce compte a changé. Réessayez.")
@@ -261,6 +251,13 @@ async def update_admin(
             and statuses.get(effective_tenant_id) != TenantStatus.active
         ):
             raise ValidationError("Impossible d'activer un compte pour une institution inactive.")
+        # Only transitions that add an active account consume another slot.
+        if (
+            effective_active
+            and effective_tenant_id is not None
+            and (not target.is_active or target.tenant_id != effective_tenant_id)
+        ):
+            await _enforce_admin_limit(session, effective_tenant_id, limits[effective_tenant_id])
 
         for field, value in update_fields.items():
             setattr(target, field, value)
@@ -316,6 +313,20 @@ async def deactivate_admin(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+async def _enforce_admin_limit(session, tenant_id: uuid.UUID, limit: int) -> None:
+    """Check capacity while the caller holds the destination tenant row lock."""
+    count_q = select(func.count()).where(
+        Admin.tenant_id == tenant_id,
+        Admin.is_active.is_(True),
+    )
+    active_count = (await session.execute(count_q)).scalar_one()
+    if active_count >= limit:
+        raise ValidationError(
+            f"Maximum {limit} active administrators per tenant",
+            details={"current_count": active_count, "limit": limit},
+        )
 
 
 def _resolve_tenant_id(

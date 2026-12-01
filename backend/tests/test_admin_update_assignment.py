@@ -41,7 +41,7 @@ def context():
     session = AsyncMock()
     session.__aenter__.return_value = session
     session.execute.return_value = MagicMock(
-        all=lambda: [SimpleNamespace(id=tenant_id, status=TenantStatus.inactive)]
+        all=lambda: [SimpleNamespace(id=tenant_id, status=TenantStatus.inactive, max_admins=10)]
     )
     return target, caller, session
 
@@ -105,9 +105,10 @@ async def test_null_role_rejected(context):
 @pytest.mark.asyncio
 async def test_reactivation_of_active_tenant_succeeds(context):
     target, caller, session = context
-    session.execute.return_value = MagicMock(
-        all=lambda: [SimpleNamespace(id=target.tenant_id, status=TenantStatus.active)]
-    )
+    session.execute.side_effect = [
+        MagicMock(all=lambda: [SimpleNamespace(id=target.tenant_id, status=TenantStatus.active, max_admins=10)]),
+        MagicMock(scalar_one=lambda: 0),
+    ]
     with (
         patch("app.api.v1.admins.get_session_factory", return_value=lambda: session),
         patch("app.api.v1.admins._get_admin_in_tenant", AsyncMock(return_value=target)),

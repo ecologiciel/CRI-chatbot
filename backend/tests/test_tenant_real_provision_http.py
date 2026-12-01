@@ -103,6 +103,7 @@ async def test_http_creates_isolated_institution_resources():
                 # Create tenant-bound accounts through the real admin endpoint.
                 emails = [f"fixture{suffix}{i}@example.com" for i in (0, 1)]
                 password = "Fixture-Password-42!"
+                created_admin_ids = []
                 for tenant_id, email in zip(tenant_ids, emails, strict=True):
                     created = await client.post("/api/v1/auth/admins", headers=headers, json={
                         "email": email, "password": password, "full_name": "Fixture admin",
@@ -110,6 +111,7 @@ async def test_http_creates_isolated_institution_resources():
                     })
                     assert created.status_code == 201, created.text
                     assert created.json()["tenant_id"] == str(tenant_id)
+                    created_admin_ids.append(created.json()["id"])
                 login = await client.post("/api/v1/auth/login", json={
                     "email": emails[0], "password": password,
                 })
@@ -129,6 +131,8 @@ async def test_http_creates_isolated_institution_resources():
                 )
                 assert other_admins.status_code == 200
                 assert [item["email"] for item in other_admins.json()["items"]] == [emails[0]]
+                if os.getenv("TEST_PROVISION_ADMIN_LIMITS") == "1":
+                    await _check_account_limits(client, factory, headers, tenant_ids, created_admin_ids, suffix)
                 if os.getenv("TEST_PROVISION_WITH_WORKER") == "1":
                     document_ids = []
                     for index, (tenant_id, email) in enumerate(zip(tenant_ids, emails, strict=True)):
@@ -248,3 +252,38 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 assert [source["url"] for source in reply.json()["sources"]] == [f"https://example.com/fixture/{i}"]
     sender.send_buttons.assert_not_awaited()
     unused_agent.handle.assert_not_awaited()
+
+
+async def _check_account_limits(client, factory, headers, tenant_ids, created_admin_ids, suffix):
+    limited, larger = tenant_ids
+    response = await client.patch(f"/api/v1/tenants/{limited}", headers=headers, json={"max_admins": 2})
+    assert response.status_code == 200
+    def payload(email):
+        return {"email": email, "password": "Fixture-Password-42!", "full_name": "Fixture",
+                "role": "viewer", "tenant_id": str(limited)}
+    with patch("app.api.v1.admins.AuthService.hash_password", return_value="fixture-hash"):
+        results = await asyncio.gather(*[
+            client.post("/api/v1/auth/admins", headers=headers, json=payload(f"race{suffix}{i}@example.com"))
+            for i in (0, 1)
+        ])
+        assert sorted(result.status_code for result in results) == [201, 422]
+        first_id = next(result.json()["id"] for result in results if result.status_code == 201)
+        assert (await client.patch(f"/api/v1/auth/admins/{first_id}", headers=headers, json={"is_active": False})).status_code == 200
+        replacement = await client.post("/api/v1/auth/admins", headers=headers,
+                                        json=payload(f"replacement{suffix}@example.com"))
+        assert replacement.status_code == 201
+        assert (await client.patch(f"/api/v1/auth/admins/{first_id}", headers=headers, json={"is_active": True})).status_code == 422
+        assert (await client.patch(f"/api/v1/auth/admins/{created_admin_ids[1]}", headers=headers,
+                                   json={"tenant_id": str(limited)})).status_code == 422
+        assert (await client.patch(f"/api/v1/auth/admins/{created_admin_ids[0]}", headers=headers,
+                                   json={"full_name": "Updated fixture"})).status_code == 200
+        # A configured limit above ten must be respected as well.
+        assert (await client.patch(f"/api/v1/tenants/{larger}", headers=headers, json={"max_admins": 11})).status_code == 200
+        async with factory() as session:
+            session.add_all([Admin(id=uuid.uuid4(), email=f"seed{suffix}{i}@example.com", password_hash="fixture",
+                                   full_name="Fixture", role=AdminRole.viewer, tenant_id=larger, is_active=True)
+                             for i in range(9)])
+            await session.commit()
+        extra = payload(f"eleventh{suffix}@example.com")
+        extra["tenant_id"] = str(larger)
+        assert (await client.post("/api/v1/auth/admins", headers=headers, json=extra)).status_code == 201

@@ -221,6 +221,8 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
     provider = AsyncMock()
     provider.classify_intent.return_value = "faq"
     provider.generate_simple.return_value = "fr"
+    generation_started = asyncio.Event()
+    finish_generation = asyncio.Event()
     async def fake_generate(request, tenant):
         if "classificateur de pertinence" in (request.system_instruction or ""):
             return GeminiResponse(text="oui", input_tokens=1, output_tokens=1,
@@ -228,6 +230,9 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
         index = slugs.index(tenant.slug)
         assert f"institution {index}" in request.contents
         assert f"institution {1 - index}" not in request.contents
+        if "PAUSE_TEST" in request.contents:
+            generation_started.set()
+            await asyncio.wait_for(finish_generation.wait(), timeout=10)
         return GeminiResponse(text=f"Réponse fixture {index}", input_tokens=1,
                               output_tokens=1, total_tokens=2, model="fixture", latency_ms=1)
     provider.generate.side_effect = fake_generate
@@ -276,11 +281,20 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 json={"message": "Quelle est la source ?", "language": "fr"})
             assert foreign.status_code == 401
             assert provider.generate.await_count == calls
-            # Disable A through the real super-admin endpoint: a previously
-            # issued cookie must no longer authorize new messages or sessions.
-            disabled = await client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=headers,
-                json={"public_config": {"web_enabled": False}})
-            assert disabled.status_code == 200
+            # Disable A while a response is being generated. The provider has
+            # already received the synthetic request, but its result must not
+            # be published after the disabling update commits.
+            pending = asyncio.create_task(public.post(f"/api/v1/public/{slugs[0]}/messages",
+                json={"message": "Quelle est la source ? PAUSE_TEST", "language": "fr"}))
+            try:
+                await asyncio.wait_for(generation_started.wait(), timeout=10)
+                disabled = await client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=headers,
+                    json={"public_config": {"web_enabled": False}})
+                assert disabled.status_code == 200
+            finally:
+                finish_generation.set()
+            inflight = await asyncio.wait_for(pending, timeout=10)
+            assert inflight.status_code == 404
             calls = provider.generate.await_count
             assert (await public.post(f"/api/v1/public/{slugs[0]}/session")).status_code == 404
             assert (await public.post(f"/api/v1/public/{slugs[0]}/messages",

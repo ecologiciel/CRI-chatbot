@@ -3,6 +3,7 @@
 Uses real JWT signing, tenant resolution, account checks and Redis sessions.
 Real object storage is used; antivirus and audit writes are simulated.
 """
+import asyncio
 import io
 import os
 import uuid
@@ -206,12 +207,28 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                  patch("app.workers.ingestion.get_settings", return_value=MagicMock(extraction_service_url="")):
                 service = IngestionService()
                 service._enrich_metadata = AsyncMock(side_effect=lambda texts, tenant: [{} for _ in texts])
-                with patch("app.services.rag.ingestion.get_ingestion_service", return_value=service):
-                    worker = Worker([ingest_document_task], redis_pool=queue, burst=True,
-                                    handle_signals=False, poll_delay=0.01)
-                    await worker.async_run()
-                    assert worker.jobs_complete == 2
-                    assert worker.jobs_failed == 0
+                if os.getenv("TEST_KB_EXTERNAL_WORKER") == "1":
+                    async def wait_for_external_worker():
+                        while True:
+                            async with a.db_session() as session:
+                                document_a = await session.get(KBDocument, uuid.UUID(new_id))
+                                status_a = document_a.status
+                            async with b.db_session() as session:
+                                document_b = await session.get(KBDocument, uuid.UUID(id_b))
+                                status_b = document_b.status
+                            if status_a == status_b == KBDocumentStatus.indexed:
+                                return
+                            if KBDocumentStatus.error in (status_a, status_b):
+                                raise AssertionError("External worker reported document error")
+                            await asyncio.sleep(0.2)
+                    await asyncio.wait_for(wait_for_external_worker(), timeout=50)
+                else:
+                    with patch("app.services.rag.ingestion.get_ingestion_service", return_value=service):
+                        worker = Worker([ingest_document_task], redis_pool=queue, burst=True,
+                                        handle_signals=False, poll_delay=0.01)
+                        await worker.async_run()
+                        assert worker.jobs_complete == 2
+                        assert worker.jobs_failed == 0
                 assert await queue.queued_jobs() == []
                 retrieval = RetrievalService()
                 result_a = await retrieval.retrieve(a, "question", language="fr")

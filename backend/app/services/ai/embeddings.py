@@ -30,7 +30,12 @@ from app.core.exceptions import EmbeddingError
 from app.core.redis import get_redis
 from app.core.tenant import TenantContext
 from app.schemas.ai import EmbeddingRequest, EmbeddingResponse
-from app.services.ai.gemini import _daily_request_quota_exhausted, _is_retryable
+from app.services.ai.gemini import (
+    USAGE_TRACKING_TIMEOUT_SECONDS,
+    UsageAccountingError,
+    _daily_request_quota_exhausted,
+    _is_retryable,
+)
 
 logger = structlog.get_logger()
 
@@ -194,14 +199,20 @@ class EmbeddingService:
             latency_ms = (time.monotonic() - start_time) * 1000
 
             # Prometheus metrics
-            EMBEDDING_REQUESTS.labels(tenant=tenant.slug, model=self._model, status="success").inc()
             EMBEDDING_TOKENS.labels(tenant=tenant.slug, model=self._model).inc(total_tokens)
             EMBEDDING_LATENCY.labels(tenant=tenant.slug, model=self._model).observe(
                 latency_ms / 1000
             )
 
             # Cost tracking per tenant in Redis
-            await self._track_cost(tenant, total_tokens)
+            try:
+                async with asyncio.timeout(USAGE_TRACKING_TIMEOUT_SECONDS):
+                    await self._track_cost(tenant, total_tokens)
+            except Exception as exc:
+                self._logger.error("ai_usage_tracking_failed", tenant=tenant.slug,
+                                   operation="embedding", error_type=type(exc).__name__)
+                raise UsageAccountingError() from None
+            EMBEDDING_REQUESTS.labels(tenant=tenant.slug, model=self._model, status="success").inc()
 
             self._logger.info(
                 "embeddings_generated",
@@ -235,7 +246,8 @@ class EmbeddingService:
                 latency_ms=round(latency_ms, 1),
                 tenant=tenant.slug,
             )
-            reason = ("request timed out" if isinstance(exc, TimeoutError)
+            reason = ("usage accounting unavailable" if isinstance(exc, UsageAccountingError)
+                      else "request timed out" if isinstance(exc, TimeoutError)
                       else "invalid batch count" if isinstance(exc, InvalidEmbeddingBatchError)
                       else "invalid vector" if isinstance(exc, InvalidEmbeddingVectorError)
                       else "provider failure")

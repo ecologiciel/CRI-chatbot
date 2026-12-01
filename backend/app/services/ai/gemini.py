@@ -34,6 +34,11 @@ from app.core.tenant import TenantContext
 from app.schemas.ai import CostSnapshot, GeminiRequest, GeminiResponse
 
 logger = structlog.get_logger()
+USAGE_TRACKING_TIMEOUT_SECONDS = 2.0
+
+
+class UsageAccountingError(Exception):
+    """Provider usage could not be recorded after an AI request."""
 
 # ---------------------------------------------------------------------------
 # Prometheus metrics
@@ -251,7 +256,9 @@ class GeminiService:
                 latency_ms=round(latency_ms, 1),
                 tenant=tenant.slug,
             )
-            reason = "request timed out" if isinstance(exc, TimeoutError) else "provider unavailable"
+            reason = ("usage accounting unavailable" if isinstance(exc, UsageAccountingError)
+                      else "request timed out" if isinstance(exc, TimeoutError)
+                      else "provider unavailable")
             raise GeminiError(
                 message=f"Gemini generation failed: {reason}",
                 details={"model": self._model, "trace_id": trace_id},
@@ -319,7 +326,13 @@ class GeminiService:
         GEMINI_TOKENS.labels(tenant=tenant.slug, model=model, direction="input").inc(input_tokens)
         GEMINI_TOKENS.labels(tenant=tenant.slug, model=model, direction="output").inc(output_tokens)
         GEMINI_LATENCY.labels(tenant=tenant.slug, model=model).observe(latency_ms / 1000)
-        await self._track_cost(tenant, input_tokens, output_tokens)
+        try:
+            async with asyncio.timeout(USAGE_TRACKING_TIMEOUT_SECONDS):
+                await self._track_cost(tenant, input_tokens, output_tokens)
+        except Exception as exc:
+            self._logger.error("ai_usage_tracking_failed", tenant=tenant.slug,
+                               operation="generation", error_type=type(exc).__name__)
+            raise UsageAccountingError() from None
 
         # This is a non-streaming, text-only request. A missing or non-STOP
         # reason can indicate truncation, safety filtering, or other failures;

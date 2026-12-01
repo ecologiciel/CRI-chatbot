@@ -1,5 +1,6 @@
 """Tests for EmbeddingService — all mocked, no real API calls."""
 
+import asyncio
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -101,6 +102,30 @@ def small_batch_service(mock_redis):
 
 
 # --- Tests ---
+
+
+@pytest.mark.asyncio
+async def test_usage_tracking_failure_is_distinct_from_embedding_provider_failure(embedding_service, mock_redis):
+    service, client = embedding_service
+    client.aio.models.embed_content = AsyncMock(return_value=_make_mock_embed_response(1))
+    mock_redis[1].execute.side_effect = RuntimeError("synthetic-secret")
+    with pytest.raises(EmbeddingError, match="usage accounting unavailable") as error:
+        await service.embed(EmbeddingRequest(texts=["test"]), TEST_TENANT)
+    assert "synthetic-secret" not in str(error.value)
+    assert client.aio.models.embed_content.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_embedding_usage_tracking_timeout_is_bounded(embedding_service):
+    service, client = embedding_service
+    client.aio.models.embed_content = AsyncMock(return_value=_make_mock_embed_response(1))
+    async def stuck(*args):
+        await asyncio.sleep(60)
+    with patch.object(service, "_track_cost", side_effect=stuck), \
+         patch("app.services.ai.embeddings.USAGE_TRACKING_TIMEOUT_SECONDS", 0.02):
+        with pytest.raises(EmbeddingError, match="usage accounting unavailable"):
+            await service.embed(EmbeddingRequest(texts=["test"]), TEST_TENANT)
+    assert client.aio.models.embed_content.await_count == 1
 
 
 @pytest.mark.asyncio

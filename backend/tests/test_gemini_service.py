@@ -1,5 +1,6 @@
 """Tests for GeminiService — all mocked, no real API calls."""
 
+import asyncio
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -90,6 +91,30 @@ def gemini_service(mock_redis):
 
 
 # --- Tests ---
+
+
+@pytest.mark.asyncio
+async def test_usage_tracking_failure_is_not_reported_as_provider_failure(gemini_service, mock_redis):
+    service, client = gemini_service
+    client.aio.models.generate_content = AsyncMock(return_value=_make_mock_response())
+    mock_redis[1].execute.side_effect = RuntimeError("synthetic-secret")
+    with pytest.raises(GeminiError, match="usage accounting unavailable") as error:
+        await service.generate(GeminiRequest(contents="test"), TEST_TENANT)
+    assert "synthetic-secret" not in str(error.value)
+    assert client.aio.models.generate_content.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_usage_tracking_timeout_is_bounded_without_retry(gemini_service):
+    service, client = gemini_service
+    client.aio.models.generate_content = AsyncMock(return_value=_make_mock_response())
+    async def stuck(*args):
+        await asyncio.sleep(60)
+    with patch.object(service, "_track_cost", side_effect=stuck), \
+         patch("app.services.ai.gemini.USAGE_TRACKING_TIMEOUT_SECONDS", 0.02):
+        with pytest.raises(GeminiError, match="usage accounting unavailable"):
+            await service.generate(GeminiRequest(contents="test"), TEST_TENANT)
+    assert client.aio.models.generate_content.await_count == 1
 
 
 @pytest.mark.asyncio

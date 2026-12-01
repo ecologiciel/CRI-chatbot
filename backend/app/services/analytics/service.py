@@ -384,6 +384,16 @@ class AnalyticsService:
         for q in top_q:
             ws4.append([q["question"], q["count"], q["status"]])
 
+        # Questions and other labels can originate from visitors. openpyxl
+        # interprets strings beginning with '=' as formulas unless the cell is
+        # explicitly marked as text. Keep the literal value, including its
+        # leading characters, and apply the same rule to every sheet.
+        for sheet in wb:
+            for row in sheet.iter_rows():
+                for cell in row:
+                    if isinstance(cell.value, str):
+                        cell.data_type = "s"
+
         buf = BytesIO()
         wb.save(buf)
         buf.seek(0)

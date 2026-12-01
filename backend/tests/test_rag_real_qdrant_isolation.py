@@ -109,6 +109,30 @@ async def test_real_qdrant_retrieval_is_bounded_by_tenant_and_published_db():
                     assert original.status == values["status"]
             service._enrich_metadata.assert_not_awaited()
             embedding.embed_batch.assert_not_awaited()
+            revoked_id = uuid.uuid4()
+            async with a.db_session() as session:
+                session.add(KBDocument(
+                    id=revoked_id, title="Revoked fixture", language="fr",
+                    status=KBDocumentStatus.pending, source_authority="Fixture",
+                    source_reference="Guide", source_version="v1",
+                    validated_at=datetime.now(UTC), validated_by=uuid.uuid4(),
+                ))
+
+            async def revoke_during_enrichment(*args, **kwargs):
+                async with a.db_session() as session:
+                    document = await session.get(KBDocument, revoked_id)
+                    document.status = KBDocumentStatus.rejected
+                return [{}]
+
+            service._enrich_metadata.side_effect = revoke_during_enrichment
+            with pytest.raises(IngestionError, match="non autorisé"):
+                await service.ingest_document(a, revoked_id, "Texte fictif révoqué.", "Revoked")
+            embedding.embed_batch.assert_not_awaited()
+            async with a.db_session() as session:
+                revoked = await session.get(KBDocument, revoked_id)
+                assert revoked.status == KBDocumentStatus.rejected
+                assert revoked.active_index_version is None
+            service._enrich_metadata.side_effect = None
             retrieval = RetrievalService()
             a_result = await retrieval.retrieve(a, "question", language="fr")
             b_result = await retrieval.retrieve(b, "question", language="fr")

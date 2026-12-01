@@ -211,6 +211,10 @@ class IngestionService:
                 tenant,
             )
 
+            # Approval may have been withdrawn while enrichment was running.
+            # Recheck before sending the text in another provider request.
+            await self._assert_document_approved(tenant, document_id)
+
             # 6. Generate embeddings for all chunks
             vectors = await self._embedder.embed_batch(
                 safe_chunk_contents,
@@ -408,6 +412,22 @@ class IngestionService:
                 )
             await session.execute(statement.values(**values))
             await session.commit()
+
+    async def _assert_document_approved(
+        self, tenant: TenantContext, document_id: uuid.UUID
+    ) -> None:
+        """Recheck approval immediately before an additional provider call."""
+        async with tenant.db_session() as session:
+            result = await session.execute(
+                select(KBDocument).where(KBDocument.id == document_id).with_for_update()
+            )
+            document = result.scalar_one_or_none()
+            if document is None:
+                raise IngestionError("Document absent ou non autorisé pour l’indexation")
+            try:
+                ensure_validated(document)
+            except ValidationError:
+                raise IngestionError("Document absent ou non autorisé pour l’indexation") from None
 
     async def _is_duplicate(
         self,

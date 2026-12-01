@@ -23,6 +23,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useDocumentCategories, useUploadDocument } from "@/hooks/use-documents";
+import { DocumentAiNotice } from "./document-ai-notice";
 
 interface UploadModalProps {
   open: boolean;
@@ -142,6 +143,7 @@ export function UploadModal({ open, onOpenChange }: UploadModalProps) {
         </DialogHeader>
 
         <div className="space-y-4 py-2">
+          <DocumentAiNotice />
           {/* Drop zone */}
           <div
             onDragEnter={handleDrag}

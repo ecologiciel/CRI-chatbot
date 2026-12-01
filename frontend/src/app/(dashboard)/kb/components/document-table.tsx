@@ -47,6 +47,7 @@ import {
 } from "@/hooks/use-documents";
 import type { KBDocumentStatus } from "@/types/kb";
 import type { KBDocument } from "@/types/kb";
+import { DocumentAiNotice } from "./document-ai-notice";
 import { useApiClient, useAuth } from "@/hooks/use-auth";
 
 const statusConfig: Record<
@@ -481,6 +482,7 @@ export function DocumentTable() {
           </DialogHeader>
           {selectedDocument && (
             <div className="space-y-4 text-sm">
+              {canValidate && selectedDocument.status === "pending_validation" && <DocumentAiNotice />}
               <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {[
                   ["Catégorie", selectedDocument.category],

@@ -110,15 +110,15 @@ class PromptTemplates:
         },
         "no_answer": {
             "fr": (
-                "Je ne dispose pas d'informations suffisantes pour répondre à cette "
-                "question. Veuillez contacter l'institution par ses canaux officiels."
+                "Je ne peux pas confirmer cette information à partir des documents disponibles. "
+                "Veuillez contacter l'institution par ses canaux officiels."
             ),
             "ar": (
-                "لا أملك معلومات كافية للإجابة على هذا السؤال. أدعوكم للاتصال "
-                "بالمؤسسة عبر قنواتها الرسمية."
+                "لا أستطيع تأكيد هذه المعلومة اعتماداً على الوثائق المتاحة. "
+                "يرجى الاتصال بالمؤسسة عبر قنواتها الرسمية."
             ),
             "en": (
-                "I don't have sufficient information to answer this question. "
+                "I cannot confirm this information from the available documents. "
                 "Please contact the institution through its official channels."
             ),
         },

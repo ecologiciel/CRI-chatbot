@@ -400,6 +400,27 @@ class TestGenerationConfidence:
 
 class TestAnonymization:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("language", "content", "guidance"),
+        [
+            ("fr", "Le tarif public est de 200 DH.", "n'est pas une preuve"),
+            ("ar", "الرسم المعلن هو ٢٠٠ درهم.", "لا يثبت غياب المعلومة"),
+            ("en", "The published fee is 200 MAD.", "does not prove"),
+        ],
+    )
+    async def test_masked_amount_is_not_treated_as_evidence_of_absence(
+        self, language, content, guidance
+    ):
+        chunk = RetrievedChunk(chunk_id="c1", document_id="d1", content=content,
+                               score=0.9, metadata={"title": "Test"})
+        service, _, gemini, _ = _make_generation_service()
+        await service.generate(TEST_TENANT, GenerationRequest(query="?", language=language, chunks=[chunk]))
+        request = gemini.generate.call_args.args[0]
+        assert "[AMOUNT_1]" in request.contents
+        assert "200" not in request.contents and "٢٠٠" not in request.contents
+        assert guidance in request.system_instruction
+
+    @pytest.mark.asyncio
     async def test_cin_anonymized(self):
         """CIN pattern in chunk content is masked before the Gemini call."""
         chunks = [

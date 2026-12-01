@@ -236,7 +236,7 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             stack.enter_context(patch(f"app.services.orchestrator.graph.{getter}", return_value=unused_agent))
         graph = graph_module.build_conversation_graph()
         stack.enter_context(patch("app.services.orchestrator.graph.get_conversation_graph", return_value=graph))
-        stack.enter_context(patch("app.services.ai.language.get_gemini_service", return_value=provider))
+        stack.enter_context(patch("app.services.ai.gemini.get_gemini_service", return_value=provider))
         async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="https://test") as public:
             for i, slug in enumerate(slugs):
                 session = await public.post(f"/api/v1/public/{slug}/session")

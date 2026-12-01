@@ -1,5 +1,7 @@
 # Politique de Confidentialité — Chatbot CRI [Nom de la Région]
 
+> **BROUILLON NON VALIDÉ — NE PAS PUBLIER.** Ce modèle historique ne décrit pas nécessairement le déploiement actuel. Vérifier chaque affirmation, les traitements réels, les contrats, les lieux de traitement et les droits avec le responsable de l’institution avant toute utilisation.
+
 > **Centre Régional d'Investissement de la Région [Nom de la Région]**
 > Dernière mise à jour : 2 avril 2026
 > Version : 1.0
@@ -57,7 +59,7 @@ Nous n'utilisons **jamais** vos données à des fins commerciales, publicitaires
 
 La sécurité de vos données est notre priorité :
 
-- **Hébergement au Maroc** : Toutes vos données personnelles sont stockées sur des serveurs situés au Maroc (datacenter certifié ISO 9001:2015)
+- **Lieu d’hébergement et de traitement** : [À vérifier pour chaque composant, sauvegarde et fournisseur avant publication.]
 - **Chiffrement** : Vos données sensibles sont chiffrées au repos et en transit
 - **Accès restreint** : Seuls les collaborateurs CRI habilités et autorisés peuvent consulter vos données, via un système de contrôle d'accès strict
 - **Vérification d'identité** : L'accès à votre dossier nécessite une vérification par code OTP envoyé sur votre WhatsApp
@@ -69,12 +71,7 @@ La sécurité de vos données est notre priorité :
 
 Notre chatbot utilise un moteur d'intelligence artificielle (Google Gemini) pour comprendre vos questions et générer des réponses adaptées à partir de la base de connaissances du CRI.
 
-**Protection de vos données dans ce cadre :**
-- **Aucune donnée personnelle n'est partagée avec Google** : avant d'envoyer votre question au moteur IA, nous supprimons automatiquement toute information personnelle (CIN, numéro de téléphone, montants, etc.)
-- Le moteur IA ne reçoit que le texte anonymisé de votre question et les informations publiques du CRI
-- Google ne conserve pas vos données et ne les utilise pas pour entraîner ses modèles
-
-**Pour le suivi de dossier** : la consultation de votre dossier se fait directement dans notre base de données sécurisée au Maroc, **sans passer par l'intelligence artificielle**. Vos données de dossier ne quittent jamais le territoire marocain.
+**Informations à compléter avant publication :** préciser les données effectivement transmises au fournisseur, les limites des filtres, les conditions contractuelles, les lieux de traitement, la conservation et les modalités applicables au suivi de dossier. Les mécanismes de masquage ne garantissent pas la suppression de toutes les données personnelles.
 
 ---
 

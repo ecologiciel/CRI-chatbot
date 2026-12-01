@@ -15,6 +15,8 @@ from pathlib import PurePosixPath
 
 import structlog
 from openpyxl import Workbook, load_workbook
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.cell.cell import Cell
 from sqlalchemy import Select, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -39,6 +41,22 @@ CIN_ALIASES = {"cin", "id_card", "carte_identité"}
 TAGS_ALIASES = {"tags", "étiquettes", "labels"}
 
 VALID_LANGUAGES = {lang.value for lang in Language}
+
+
+def _csv_spreadsheet_text(value: str) -> str:
+    """Make risky text inert when a CSV is opened by a spreadsheet application."""
+    if value and (
+        value[0] in "\t\r\n" or value.lstrip(" \t\r\n\ufeff").startswith(("=", "+", "-", "@"))
+    ):
+        return "'" + value
+    return value
+
+
+def _xlsx_text_cell(sheet, value: str) -> Cell:
+    """Keep user-controlled values as literal strings, including leading '='."""
+    cell = WriteOnlyCell(sheet, value=value)
+    cell.data_type = "s"
+    return cell
 
 
 @dataclass
@@ -130,6 +148,10 @@ class ContactImportExportService:
         valid_rows: list[dict] = []
         for idx, row in enumerate(rows, start=2):  # Row 2+ (1 is header)
             phone = row.get("phone", "").strip()
+            # CSV exports prefix spreadsheet-sensitive values with an
+            # apostrophe. Remove it only for an otherwise valid E.164 number.
+            if phone.startswith("'") and PHONE_PATTERN.fullmatch(phone[1:]):
+                phone = phone[1:]
             if not phone:
                 result.errors.append({"row": idx, "phone": None, "error": "Phone manquant"})
                 continue
@@ -177,7 +199,9 @@ class ContactImportExportService:
         async with tenant.db_session() as session:
             for i in range(0, len(valid_rows), BATCH_SIZE):
                 batch = valid_rows[i : i + BATCH_SIZE]
-                batch_phones = [variant for row in batch for variant in phone_variants(row["phone"])]
+                batch_phones = [
+                    variant for row in batch for variant in phone_variants(row["phone"])
+                ]
 
                 # Find existing phones
                 existing_result = await session.execute(
@@ -196,7 +220,10 @@ class ContactImportExportService:
 
                 if new_rows:
                     inserted = await session.execute(
-                        pg_insert(Contact).values(new_rows).on_conflict_do_nothing().returning(Contact.id),
+                        pg_insert(Contact)
+                        .values(new_rows)
+                        .on_conflict_do_nothing()
+                        .returning(Contact.id),
                     )
                     created = len(inserted.scalars().all())
                     result.created += created
@@ -390,14 +417,17 @@ class ContactImportExportService:
         for c in contacts:
             ws.append(
                 [
-                    c.phone,
-                    c.name or "",
-                    c.language.value if c.language else "",
-                    c.cin or "",
-                    c.opt_in_status.value if c.opt_in_status else "",
-                    ", ".join(c.tags) if c.tags else "",
-                    c.source.value if c.source else "",
-                    c.created_at.isoformat() if c.created_at else "",
+                    _xlsx_text_cell(ws, value)
+                    for value in [
+                        c.phone,
+                        c.name or "",
+                        c.language.value if c.language else "",
+                        c.cin or "",
+                        c.opt_in_status.value if c.opt_in_status else "",
+                        ", ".join(c.tags) if c.tags else "",
+                        c.source.value if c.source else "",
+                        c.created_at.isoformat() if c.created_at else "",
+                    ]
                 ]
             )
 
@@ -440,14 +470,17 @@ class ContactImportExportService:
         for c in contacts:
             writer.writerow(
                 [
-                    c.phone,
-                    c.name or "",
-                    c.language.value if c.language else "",
-                    c.cin or "",
-                    c.opt_in_status.value if c.opt_in_status else "",
-                    ", ".join(c.tags) if c.tags else "",
-                    c.source.value if c.source else "",
-                    c.created_at.isoformat() if c.created_at else "",
+                    _csv_spreadsheet_text(value)
+                    for value in [
+                        c.phone,
+                        c.name or "",
+                        c.language.value if c.language else "",
+                        c.cin or "",
+                        c.opt_in_status.value if c.opt_in_status else "",
+                        ", ".join(c.tags) if c.tags else "",
+                        c.source.value if c.source else "",
+                        c.created_at.isoformat() if c.created_at else "",
+                    ]
                 ]
             )
 

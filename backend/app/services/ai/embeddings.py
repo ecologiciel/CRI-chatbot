@@ -19,7 +19,7 @@ from google.genai import types
 from prometheus_client import Counter, Histogram
 from tenacity import (
     retry,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     wait_exponential,
 )
@@ -29,6 +29,7 @@ from app.core.exceptions import EmbeddingError
 from app.core.redis import get_redis
 from app.core.tenant import TenantContext
 from app.schemas.ai import EmbeddingRequest, EmbeddingResponse
+from app.services.ai.gemini import _daily_request_quota_exhausted, _is_retryable
 
 logger = structlog.get_logger()
 
@@ -52,26 +53,9 @@ EMBEDDING_LATENCY = Histogram(
     buckets=[0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0],
 )
 
-# ---------------------------------------------------------------------------
-# Retryable exceptions (shared logic with gemini.py)
-# ---------------------------------------------------------------------------
-_RETRYABLE_EXCEPTIONS: tuple[type[Exception], ...] = ()
-try:
-    from google.api_core.exceptions import (
-        DeadlineExceeded,
-        InternalServerError,
-        ResourceExhausted,
-        ServiceUnavailable,
-    )
-
-    _RETRYABLE_EXCEPTIONS = (
-        ResourceExhausted,
-        ServiceUnavailable,
-        DeadlineExceeded,
-        InternalServerError,
-    )
-except ImportError:
-    _RETRYABLE_EXCEPTIONS = (Exception,)
+def _retry_embedding(exc: BaseException) -> bool:
+    """Retry transient provider/transport errors, not permanent daily quotas."""
+    return _is_retryable(exc) and not _daily_request_quota_exhausted(exc)
 
 
 def _log_retry(retry_state: object) -> None:
@@ -109,7 +93,7 @@ class EmbeddingService:
         self._logger = logger.bind(service="embeddings")
 
     @retry(
-        retry=retry_if_exception_type(_RETRYABLE_EXCEPTIONS),
+        retry=retry_if_exception(_retry_embedding),
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=1, max=4),
         before_sleep=_log_retry,

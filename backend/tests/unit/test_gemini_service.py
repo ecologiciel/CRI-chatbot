@@ -3,6 +3,7 @@
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from google.genai import errors
 from tenacity import wait_none
@@ -179,6 +180,21 @@ class TestRetryExhaustion:
             service._client = client
             result = await service.generate(GeminiRequest(contents="test"), tenant_context)
         assert result.text == "Réponse"
+        assert client.aio.models.generate_content.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_transient_transport_error_is_retried(self, tenant_context, monkeypatch):
+        client = _make_client()
+        client.aio.models.generate_content = AsyncMock(side_effect=[
+            httpx.ConnectError("temporary DNS failure"),
+            make_mock_gemini_response(text="Réponse"),
+        ])
+        monkeypatch.setattr(GeminiService._generate_with_retry.retry, "wait", wait_none())
+        with patch(_GENAI_PATCH), patch(_REDIS_PATCH, return_value=_make_redis()):
+            service = GeminiService(_make_settings())
+            service._client = client
+            response = await service.generate(GeminiRequest(contents="test"), tenant_context)
+        assert response.text == "Réponse"
         assert client.aio.models.generate_content.await_count == 2
 
     @pytest.mark.asyncio

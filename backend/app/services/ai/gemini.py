@@ -14,6 +14,7 @@ import uuid
 from contextvars import ContextVar
 from datetime import UTC, datetime
 
+import httpx
 import structlog
 from google import genai
 from google.genai import errors as genai_errors
@@ -83,7 +84,7 @@ def _is_retryable(exc: BaseException) -> bool:
     """Retry transient SDK errors, not invalid requests or credentials."""
     if isinstance(exc, genai_errors.APIError):
         return exc.code in {408, 429, 500, 502, 503, 504}
-    return isinstance(exc, _RETRYABLE_EXCEPTIONS)
+    return isinstance(exc, (*_RETRYABLE_EXCEPTIONS, httpx.TransportError))
 
 
 # The context belongs to one async request, including its wait_for task.

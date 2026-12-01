@@ -2,7 +2,10 @@
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
+from google.genai import errors
+from tenacity import wait_none
 
 from app.core.exceptions import EmbeddingError
 from app.services.ai.embeddings import EmbeddingService
@@ -112,3 +115,61 @@ class TestEmbedError:
             service._client = client
             with pytest.raises(EmbeddingError, match="Embedding generation failed"):
                 await service.embed_single("test", tenant_context)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [
+    httpx.ConnectError("temporary DNS failure"),
+    errors.ServerError(503, {"error": {"message": "unavailable"}}),
+    errors.ClientError(429, {"error": {"message": "rate limited"}}),
+])
+async def test_transient_embedding_failure_retried(failure, tenant_context, monkeypatch):
+    monkeypatch.setattr(EmbeddingService._embed_batch_internal.retry, "wait", wait_none())
+    client = _make_client(side_effect=[failure, _make_embed_result(1)])
+    with patch(_GENAI_PATCH), patch(_REDIS_PATCH, return_value=_make_redis()):
+        service = EmbeddingService(_make_settings())
+        service._client = client
+        assert len(await service.embed_single("test", tenant_context)) == DIMENSION
+    assert client.aio.models.embed_content.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_invalid_embedding_request_not_retried(tenant_context, monkeypatch):
+    monkeypatch.setattr(EmbeddingService._embed_batch_internal.retry, "wait", wait_none())
+    client = _make_client(side_effect=errors.ClientError(400, {"error": {"message": "bad request"}}))
+    with patch(_GENAI_PATCH), patch(_REDIS_PATCH, return_value=_make_redis()):
+        service = EmbeddingService(_make_settings())
+        service._client = client
+        with pytest.raises(EmbeddingError):
+            await service.embed_single("test", tenant_context)
+    assert client.aio.models.embed_content.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_daily_request_quota_is_not_retried(tenant_context, monkeypatch):
+    monkeypatch.setattr(EmbeddingService._embed_batch_internal.retry, "wait", wait_none())
+    failure = errors.ClientError(429, {"error": {"details": [{
+        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+        "violations": [{"quotaId": "EmbedRequestsPerDayPerProjectPerModel-FreeTier"}],
+    }]}})
+    client = _make_client(side_effect=failure)
+    with patch(_GENAI_PATCH), patch(_REDIS_PATCH, return_value=_make_redis()):
+        service = EmbeddingService(_make_settings())
+        service._client = client
+        with pytest.raises(EmbeddingError):
+            await service.embed_single("test", tenant_context)
+    assert client.aio.models.embed_content.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_persistent_embedding_transport_failure_stops_after_three_attempts(
+    tenant_context, monkeypatch
+):
+    monkeypatch.setattr(EmbeddingService._embed_batch_internal.retry, "wait", wait_none())
+    client = _make_client(side_effect=httpx.ConnectError("unavailable"))
+    with patch(_GENAI_PATCH), patch(_REDIS_PATCH, return_value=_make_redis()):
+        service = EmbeddingService(_make_settings())
+        service._client = client
+        with pytest.raises(EmbeddingError):
+            await service.embed_single("test", tenant_context)
+    assert client.aio.models.embed_content.await_count == 3

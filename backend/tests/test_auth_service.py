@@ -236,3 +236,24 @@ class TestRefreshToken:
             service = AuthService()
             with pytest.raises(AuthenticationError, match="already used"):
                 await service.refresh_token(refresh_token)
+
+
+@pytest.mark.asyncio
+async def test_login_and_lockout_events_do_not_log_email():
+    email = "private-fixture@example.com"
+    factory, _ = _mock_session_factory(admin=None)
+    redis = AsyncMock()
+    redis.ttl.return_value = -2
+    redis.incr.return_value = 5
+    service = AuthService()
+    service.logger = MagicMock()
+    with patch("app.services.auth.service.get_session_factory", return_value=factory), \
+         patch("app.services.auth.service.get_redis", return_value=redis):
+        with pytest.raises(AuthenticationError):
+            await service.login(email, "wrong-password")
+        redis.ttl.return_value = 60
+        with pytest.raises(AccountLockedError):
+            await service._check_rate_limit(email)
+    assert email not in str(service.logger.mock_calls)
+    events = [call.args[0] for call in service.logger.warning.call_args_list]
+    assert {"login_failed", "account_locked", "login_locked_out"} <= set(events)

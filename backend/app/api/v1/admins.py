@@ -148,7 +148,6 @@ async def create_admin(
         if existing:
             raise DuplicateResourceError(
                 "An admin with this email already exists",
-                details={"email": data.email},
             )
 
         new_admin = Admin(
@@ -168,7 +167,6 @@ async def create_admin(
     logger.info(
         "admin_created",
         new_admin_id=str(result.id),
-        email=data.email,
         role=data.role.value,
         tenant_id=str(effective_tenant_id),
         created_by=admin.sub,

@@ -78,7 +78,7 @@ class AuthService:
             AccountLockedError: Too many failed attempts.
             AuthenticationError: Invalid credentials or inactive account.
         """
-        log = self.logger.bind(email=email)
+        log = self.logger
 
         # 1. Check lockout
         await self._check_rate_limit(email)
@@ -375,7 +375,7 @@ class AuthService:
 
         if lockout_ttl > 0:
             LOGIN_ATTEMPTS.labels(tenant="", status="locked").inc()
-            self.logger.warning("login_locked_out", email=email, remaining=lockout_ttl)
+            self.logger.warning("login_locked_out", remaining=lockout_ttl)
             raise AccountLockedError(remaining_seconds=lockout_ttl)
 
     async def _record_failed_attempt(self, email: str) -> None:
@@ -397,7 +397,6 @@ class AuthService:
             await redis.delete(attempts_key)
             self.logger.warning(
                 "account_locked",
-                email=email,
                 attempts=count,
                 lockout_seconds=LOCKOUT_DURATION,
             )

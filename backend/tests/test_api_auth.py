@@ -350,6 +350,7 @@ class TestLogoutEndpoint:
 @pytest.mark.asyncio
 async def test_login_refuses_missing_client_address():
     from fastapi import Request
+
     from app.api.v1.auth import login
     from app.schemas.auth import LoginRequest
     request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "client": None})
@@ -369,3 +370,21 @@ async def test_admin_access_refuses_missing_client_address():
         with pytest.raises(AuthenticationError):
             await get_current_admin(request, credentials)
     service.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("path", "payload", "secret"), [
+    ("/api/v1/auth/login", {"email": "valid@example.com", "password": {"secret": "login-secret"}}, "login-secret"),
+    ("/api/v1/auth/refresh", {"refresh_token": {"secret": "refresh-secret"}}, "refresh-secret"),
+    ("/api/v1/auth/admins", {"email": "valid@example.com", "password": "weak-secret", "full_name": "Test", "role": "viewer", "tenant_id": str(uuid.uuid4())}, "weak-secret"),
+])
+async def test_auth_validation_never_echoes_submitted_credentials(path, payload, secret):
+    app.dependency_overrides[get_current_admin] = lambda: _make_token_payload(role="super_admin", tenant_id=None)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(path, json=payload)
+        assert response.status_code == 422
+        assert secret not in response.text
+        assert response.json()["message"] == "Données invalides"
+    finally:
+        app.dependency_overrides.pop(get_current_admin, None)

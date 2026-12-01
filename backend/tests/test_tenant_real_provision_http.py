@@ -255,14 +255,40 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
         stack.enter_context(patch("app.services.orchestrator.graph.get_conversation_graph", return_value=graph))
         stack.enter_context(patch("app.services.ai.gemini.get_gemini_service", return_value=provider))
         async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="https://test") as public:
+            session_tokens = []
             for i, slug in enumerate(slugs):
                 session = await public.post(f"/api/v1/public/{slug}/session")
                 assert session.status_code == 200
+                session_tokens.append(session.cookies["demo_chat_session"])
                 reply = await public.post(f"/api/v1/public/{slug}/messages", json={"message": "Quelle est la source ?", "language": "fr"})
                 assert reply.status_code == 200, reply.text
                 assert reply.json()["answer"] == f"Réponse fixture {i}"
                 assert [source["title"] for source in reply.json()["sources"]] == [f"Source fixture {i}"]
                 assert [source["url"] for source in reply.json()["sources"]] == [f"https://example.com/fixture/{i}"]
+            # Creating B's session must not overwrite A's path-scoped cookie.
+            again = await public.post(f"/api/v1/public/{slugs[0]}/messages", json={"message": "Quelle est la source ?", "language": "fr"})
+            assert again.status_code == 200 and again.json()["answer"] == "Réponse fixture 0"
+            # An explicitly transplanted session from A cannot access B even
+            # though both institutions are enabled and use the same origin.
+            calls = provider.generate.await_count
+            foreign = await public.post(f"/api/v1/public/{slugs[1]}/messages",
+                headers={"Cookie": f"demo_chat_session={session_tokens[0]}"},
+                json={"message": "Quelle est la source ?", "language": "fr"})
+            assert foreign.status_code == 401
+            assert provider.generate.await_count == calls
+            # Disable A through the real super-admin endpoint: a previously
+            # issued cookie must no longer authorize new messages or sessions.
+            disabled = await client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=headers,
+                json={"public_config": {"web_enabled": False}})
+            assert disabled.status_code == 200
+            calls = provider.generate.await_count
+            assert (await public.post(f"/api/v1/public/{slugs[0]}/session")).status_code == 404
+            assert (await public.post(f"/api/v1/public/{slugs[0]}/messages",
+                json={"message": "Quelle est la source ?", "language": "fr"})).status_code == 404
+            assert provider.generate.await_count == calls
+            unaffected = await public.post(f"/api/v1/public/{slugs[1]}/messages",
+                json={"message": "Quelle est la source ?", "language": "fr"})
+            assert unaffected.status_code == 200 and unaffected.json()["answer"] == "Réponse fixture 1"
     sender.send_buttons.assert_not_awaited()
     unused_agent.handle.assert_not_awaited()
 

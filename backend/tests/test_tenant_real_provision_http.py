@@ -131,6 +131,19 @@ async def test_http_creates_isolated_institution_resources():
                 )
                 assert other_admins.status_code == 200
                 assert [item["email"] for item in other_admins.json()["items"]] == [emails[0]]
+                # A newly provisioned tenant has a real, empty PostgreSQL
+                # schema: retrieval should not contact external services.
+                from app.core.tenant import TenantContext
+                empty_embedder, empty_qdrant = AsyncMock(), AsyncMock()
+                with patch("app.services.rag.retrieval.get_qdrant", return_value=empty_qdrant), \
+                     patch("app.services.rag.retrieval.get_embedding_service", return_value=empty_embedder):
+                    empty_retrieval = RetrievalService()
+                    for tenant_id, slug in zip(tenant_ids, slugs, strict=True):
+                        tenant = TenantContext(tenant_id, slug, "Fixture", "active", None)
+                        result = await empty_retrieval.retrieve(tenant, "Question")
+                        assert result.chunks == [] and not result.is_confident
+                    empty_embedder.embed_single.assert_not_awaited()
+                    empty_qdrant.search.assert_not_awaited()
                 if os.getenv("TEST_PROVISION_ADMIN_LIMITS") == "1":
                     await _check_account_limits(client, factory, headers, tenant_ids, created_admin_ids, suffix)
                 if os.getenv("TEST_PROVISION_WITH_WORKER") == "1":

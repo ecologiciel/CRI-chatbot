@@ -101,6 +101,22 @@ class TestRetrieveSuccess:
     """Successful retrieval returns chunks with scores."""
 
     @pytest.mark.asyncio
+    async def test_empty_published_corpus_does_not_call_external_services(self, tenant_context):
+        service, embedder, qdrant = _make_service()
+        service._published_point_ids.return_value = []
+
+        result = await service.retrieve(tenant_context, "Question", language="ar",
+                                        allow_language_fallback=True)
+
+        assert result.chunks == []
+        assert result.confidence == 0.0
+        assert result.is_confident is False
+        assert result.total_results == 0
+        assert result.query_embedding == []
+        embedder.embed_single.assert_not_awaited()
+        qdrant.search.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_returns_chunks_with_scores(self, tenant_context):
         """3 Qdrant results map to 3 RetrievedChunks with confidence."""
         points = [

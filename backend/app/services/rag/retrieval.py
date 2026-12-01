@@ -302,6 +302,20 @@ class RetrievalService:
         )
 
         try:
+            # An empty published corpus cannot produce a grounded answer. Avoid
+            # sending the question to the embedding provider in that case.
+            published_ids = await self._published_point_ids(tenant)
+            if not published_ids:
+                latency = time.monotonic() - start_time
+                RETRIEVAL_REQUESTS.labels(tenant=tenant.slug, status="success").inc()
+                RETRIEVAL_LATENCY.labels(tenant=tenant.slug).observe(latency)
+                RETRIEVAL_CONFIDENCE.labels(tenant=tenant.slug).observe(0.0)
+                log.info("retrieval_complete", results=0, confidence=0.0,
+                         is_confident=False, language_fallback=False,
+                         latency_s=round(latency, 3))
+                return RetrievalResult(chunks=[], confidence=0.0, query_embedding=[],
+                                       total_results=0, is_confident=False)
+
             # 1. Embed the query
             query_embedding = await self._embedder.embed_single(
                 query,
@@ -311,7 +325,6 @@ class RetrievalService:
 
             # 2. Build Qdrant filter
             qdrant_filter = self._build_qdrant_filter(filters, language)
-            published_ids = await self._published_point_ids(tenant)
             qdrant_filter = self._restrict_to_published(qdrant_filter, published_ids)
 
             # 3. Search Qdrant

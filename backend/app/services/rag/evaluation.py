@@ -23,6 +23,7 @@ MAX_CONSECUTIVE_RETRIEVAL_FAILURES = 3
 RETRIEVAL_TIMEOUT_SECONDS = 35.0
 EVALUATION_BUDGET_SECONDS = 80.0
 LOCK_CHECK_INTERVAL_SECONDS = 1.0
+LOCK_CHECK_TIMEOUT_SECONDS = 2.0
 
 
 class EvaluationInProgressError(Exception):
@@ -53,7 +54,8 @@ class RAGEvaluationService:
                     if worker in done:
                         return worker.result()
                     try:
-                        await lock_session.execute(text("SELECT 1"))
+                        async with asyncio.timeout(LOCK_CHECK_TIMEOUT_SECONDS):
+                            await lock_session.execute(text("SELECT 1"))
                     except Exception:
                         raise EvaluationLockLostError() from None
             finally:

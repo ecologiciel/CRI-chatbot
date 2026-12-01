@@ -13,6 +13,34 @@ from app.services.rag.evaluation import RAGEvaluationService
 
 
 @pytest.mark.asyncio
+async def test_silent_lock_connection_timeout_cancels_local_work():
+    from app.services.rag.evaluation import EvaluationLockLostError
+
+    lock_session = AsyncMock()
+    lock_session.__aenter__.return_value = lock_session
+    lock_session.scalar.return_value = True
+    async def stuck(*args, **kwargs):
+        await asyncio.sleep(60)
+    lock_session.execute.side_effect = stuck
+    tenant = MagicMock()
+    tenant.id = uuid.uuid4()
+    tenant.db_session.return_value = lock_session
+    cancelled = asyncio.Event()
+    async def work(*args):
+        try:
+            await asyncio.sleep(60)
+        finally:
+            cancelled.set()
+    service = RAGEvaluationService()
+    with patch.object(service, "_run_locked", side_effect=work), \
+         patch("app.services.rag.evaluation.LOCK_CHECK_INTERVAL_SECONDS", 0.01), \
+         patch("app.services.rag.evaluation.LOCK_CHECK_TIMEOUT_SECONDS", 0.02):
+        with pytest.raises(EvaluationLockLostError):
+            await service.run(tenant, None)
+    assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
 async def test_early_provider_timeout_does_not_exhaust_remaining_budget():
     cases = [SimpleNamespace(id=uuid.uuid4(), query=f"question {i}", language="fr",
                              expected_document_ids=[], expects_abstention=True,

@@ -66,7 +66,7 @@ export function RAGEvaluationTab() {
         <p className="text-sm text-amber-700">{latest.metrics.retrieval_failed_cases} question(s) non évaluée(s) à cause d’une erreur de recherche. Les scores ne portent que sur les recherches terminées.</p>
       )}
       {latest && typeof latest.metrics.not_attempted_cases === "number" && latest.metrics.not_attempted_cases > 0 && (
-        <p className="text-sm text-amber-700">{latest.metrics.not_attempted_cases} question(s) non tentée(s) après trois erreurs de recherche consécutives.</p>
+        <p className="text-sm text-amber-700">{latest.metrics.not_attempted_cases} question(s) non tentée(s) après arrêt de la série (erreurs répétées ou temps limite).</p>
       )}
       {isLoading ? <p className="text-sm text-muted-foreground">Chargement…</p> : latest ? (
         <div className="grid gap-3 sm:grid-cols-3 text-sm">
@@ -109,6 +109,8 @@ export function RAGEvaluationTab() {
           const result = resultsByCase.get(item.id);
           let status = "Non évaluée dans le dernier test";
           if (result?.skipped_reason === "retrieval_error") status = "Recherche en erreur : question non évaluée";
+          else if (result?.skipped_reason === "retrieval_timeout") status = "Délai de recherche dépassé : question non évaluée";
+          else if (result?.skipped_reason === "evaluation_time_limit") status = "Question non tentée : temps limite de l’évaluation atteint";
           else if (result?.skipped_reason === "retrieval_failure_limit") status = "Question non tentée après plusieurs erreurs de recherche";
           else if (result?.skipped_reason) status = "Question ignorée : étiquette invalide ou document attendu indisponible";
           else if (result?.recall_evaluated) status = result.expected_document_rank ? `Document attendu retrouvé en position ${result.expected_document_rank}` : "Document attendu absent des 5 premiers résultats";

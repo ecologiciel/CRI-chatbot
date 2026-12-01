@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import statistics
 import time
@@ -18,6 +19,8 @@ from app.services.rag.evaluation_documents import eligible_documents_query
 from app.services.rag.retrieval import get_retrieval_service
 
 MAX_CONSECUTIVE_RETRIEVAL_FAILURES = 3
+RETRIEVAL_TIMEOUT_SECONDS = 35.0
+EVALUATION_BUDGET_SECONDS = 80.0
 
 
 class RAGEvaluationService:
@@ -49,6 +52,8 @@ class RAGEvaluationService:
         consecutive_failures = 0
         not_attempted = 0
         invalid_labels = 0
+        deadline = time.monotonic() + EVALUATION_BUDGET_SECONDS
+        budget_exhausted = False
         case_results: list[dict] = []
         for case in cases:
             expected = expected_by_case[case.id]
@@ -65,11 +70,12 @@ class RAGEvaluationService:
                     "retrieved_document_ids": [],
                 })
                 continue
-            if consecutive_failures >= MAX_CONSECUTIVE_RETRIEVAL_FAILURES:
+            out_of_time = budget_exhausted or time.monotonic() >= deadline
+            if consecutive_failures >= MAX_CONSECUTIVE_RETRIEVAL_FAILURES or out_of_time:
                 not_attempted += 1
                 case_results.append({
                     "case_id": str(case.id),
-                    "skipped_reason": "retrieval_failure_limit",
+                    "skipped_reason": "evaluation_time_limit" if out_of_time else "retrieval_failure_limit",
                     "expected_document_rank": None,
                     "recall_evaluated": False,
                     "expects_abstention": case.expects_abstention,
@@ -79,17 +85,22 @@ class RAGEvaluationService:
                 continue
             safe_query = get_pii_masker().mask(case.query).masked_text
             start = time.monotonic()
+            remaining = max(0, deadline - start)
+            budget_limits_request = remaining <= RETRIEVAL_TIMEOUT_SECONDS
             try:
-                retrieval = await get_retrieval_service().retrieve(
-                    tenant, safe_query, language=case.language, top_k=5, allow_language_fallback=True
-                )
-            except RetrievalError:
+                async with asyncio.timeout(min(RETRIEVAL_TIMEOUT_SECONDS, remaining)):
+                    retrieval = await get_retrieval_service().retrieve(
+                        tenant, safe_query, language=case.language, top_k=5, allow_language_fallback=True
+                    )
+            except (RetrievalError, TimeoutError) as exc:
+                if isinstance(exc, TimeoutError) and budget_limits_request:
+                    budget_exhausted = True
                 consecutive_failures += 1
                 elapsed = (time.monotonic() - start) * 1000
                 failed_latencies.append(elapsed)
                 case_results.append({
                     "case_id": str(case.id),
-                    "skipped_reason": "retrieval_error",
+                    "skipped_reason": "retrieval_timeout" if isinstance(exc, TimeoutError) else "retrieval_error",
                     "retrieval_latency_ms": round(elapsed, 1),
                     "expected_document_rank": None,
                     "recall_evaluated": False,

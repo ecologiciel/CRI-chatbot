@@ -1,5 +1,6 @@
 """Evaluation metrics must distinguish answerable and abstention cases."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -9,6 +10,55 @@ import pytest
 
 from app.schemas.rag_evaluation import RAGEvaluationRunResponse
 from app.services.rag.evaluation import RAGEvaluationService
+
+
+@pytest.mark.asyncio
+async def test_evaluation_deadline_records_timeout_and_does_not_try_remaining_cases():
+    cases = [SimpleNamespace(id=uuid.uuid4(), query=f"question {i}", language="fr",
+                             expected_document_ids=[], expects_abstention=True,
+                             human_faithfulness=None) for i in range(2)]
+    result = MagicMock()
+    result.scalars.return_value = cases
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    session.execute.return_value = result
+    session.add = MagicMock()
+    tenant = MagicMock()
+    tenant.db_session.return_value = session
+    retriever = MagicMock()
+    async def blocked(*args, **kwargs):
+        await asyncio.sleep(60)
+    retriever.retrieve = AsyncMock(side_effect=blocked)
+    with patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever), \
+         patch("app.services.rag.evaluation.EVALUATION_BUDGET_SECONDS", 0.02):
+        run = await RAGEvaluationService().run(tenant, uuid.uuid4())
+    assert retriever.retrieve.await_count == 1
+    assert run.metrics["retrieval_failed_cases"] == 1
+    assert run.metrics["not_attempted_cases"] == 1
+    assert run.metrics["evaluated_cases"] == 0
+    assert run.metrics["case_results"][0]["skipped_reason"] == "retrieval_timeout"
+    assert run.metrics["case_results"][1]["skipped_reason"] == "evaluation_time_limit"
+
+
+@pytest.mark.asyncio
+async def test_external_cancellation_is_not_reported_as_retrieval_failure():
+    case = SimpleNamespace(id=uuid.uuid4(), query="question", language="fr",
+                           expected_document_ids=[], expects_abstention=True,
+                           human_faithfulness=None)
+    result = MagicMock()
+    result.scalars.return_value = [case]
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    session.execute.return_value = result
+    session.add = MagicMock()
+    tenant = MagicMock()
+    tenant.db_session.return_value = session
+    retriever = MagicMock()
+    retriever.retrieve = AsyncMock(side_effect=asyncio.CancelledError())
+    with patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever):
+        with pytest.raises(asyncio.CancelledError):
+            await RAGEvaluationService().run(tenant, uuid.uuid4())
+    session.add.assert_not_called()
 
 
 @pytest.mark.asyncio

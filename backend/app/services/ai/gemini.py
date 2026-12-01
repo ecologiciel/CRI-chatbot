@@ -11,6 +11,7 @@ import asyncio
 import json
 import time
 import uuid
+from contextvars import ContextVar
 from datetime import UTC, datetime
 
 import structlog
@@ -57,6 +58,7 @@ GEMINI_LATENCY = Histogram(
 # Retryable exceptions from the Google API
 # ---------------------------------------------------------------------------
 _RETRYABLE_EXCEPTIONS: tuple[type[Exception], ...] = ()
+_RATE_LIMIT_EXCEPTIONS: tuple[type[Exception], ...] = ()
 try:
     from google.api_core.exceptions import (
         DeadlineExceeded,
@@ -71,6 +73,7 @@ try:
         DeadlineExceeded,
         InternalServerError,
     )
+    _RATE_LIMIT_EXCEPTIONS = (ResourceExhausted,)
 except ImportError:
     # The GenAI SDK errors are handled separately below.
     pass
@@ -81,6 +84,24 @@ def _is_retryable(exc: BaseException) -> bool:
     if isinstance(exc, genai_errors.APIError):
         return exc.code in {408, 429, 500, 502, 503, 504}
     return isinstance(exc, _RETRYABLE_EXCEPTIONS)
+
+
+# The context belongs to one async request, including its wait_for task.
+# Never mutate the shared tenacity policy for concurrent tenants.
+_primary_has_fallback: ContextVar[bool] = ContextVar("primary_has_fallback", default=False)
+
+
+def _is_rate_limited(exc: BaseException) -> bool:
+    return (
+        isinstance(exc, genai_errors.APIError) and exc.code == 429
+    ) or isinstance(exc, _RATE_LIMIT_EXCEPTIONS)
+
+
+def _retry_current_model(exc: BaseException) -> bool:
+    """Keep backoff except for a rate-limited primary with a fallback available."""
+    if _is_rate_limited(exc) and _primary_has_fallback.get():
+        return False
+    return _is_retryable(exc)
 
 
 def _log_retry(retry_state: object) -> None:
@@ -130,9 +151,19 @@ class GeminiService:
         try:
             fallback = self._fallback_model and self._fallback_model != self._model
             primary_timeout = self._timeout / 2 if fallback else self._timeout
+
+            async def call_primary() -> GeminiResponse:
+                token = _primary_has_fallback.set(bool(fallback))
+                try:
+                    return await self._generate_with_retry(
+                        request, tenant, trace_id, start_time, self._model
+                    )
+                finally:
+                    _primary_has_fallback.reset(token)
+
             try:
                 return await asyncio.wait_for(
-                    self._generate_with_retry(request, tenant, trace_id, start_time, self._model),
+                    call_primary(),
                     timeout=primary_timeout,
                 )
             except Exception as exc:
@@ -148,12 +179,32 @@ class GeminiService:
                     model=self._fallback_model,
                     cause=type(exc).__name__,
                 )
-                return await asyncio.wait_for(
-                    self._generate_with_retry(
-                        request, tenant, trace_id, start_time, self._fallback_model
-                    ),
-                    timeout=remaining,
-                )
+                try:
+                    return await asyncio.wait_for(
+                        self._generate_with_retry(
+                            request, tenant, trace_id, start_time, self._fallback_model
+                        ),
+                        timeout=remaining,
+                    )
+                except Exception as fallback_exc:
+                    # The two models can have independent rate limits. If both
+                    # were limited, the fallback's backoff provided time for
+                    # the primary limit to recover. Try it with normal backoff
+                    # only within the original deadline, and never loop.
+                    if not (_is_rate_limited(exc) and _is_rate_limited(fallback_exc)):
+                        raise
+                    remaining = self._timeout - (time.monotonic() - start_time)
+                    if remaining <= 0:
+                        raise TimeoutError("generation deadline exceeded") from fallback_exc
+                    self._logger.warning(
+                        "gemini_return_to_primary", tenant=tenant.slug, trace_id=trace_id
+                    )
+                    return await asyncio.wait_for(
+                        self._generate_with_retry(
+                            request, tenant, trace_id, start_time, self._model
+                        ),
+                        timeout=remaining,
+                    )
         except GeminiError:
             raise
         except Exception as exc:
@@ -174,7 +225,7 @@ class GeminiService:
             ) from None
 
     @retry(
-        retry=retry_if_exception(_is_retryable),
+        retry=retry_if_exception(_retry_current_model),
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=1, max=10),
         before_sleep=_log_retry,

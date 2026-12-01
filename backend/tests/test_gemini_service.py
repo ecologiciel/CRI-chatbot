@@ -197,6 +197,139 @@ async def test_generate_retries_on_rate_limit(gemini_service, mock_redis):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sdk_error", [False, True])
+async def test_rate_limited_primary_uses_fallback_without_repeating_primary(gemini_service, sdk_error):
+    from google.api_core.exceptions import ResourceExhausted
+    from google.genai.errors import ClientError
+
+    service, client = gemini_service
+    service._fallback_model = "gemini-fallback"
+    service._track_cost = AsyncMock()
+
+    async def generate_content(*, model, **kwargs):
+        if model == service._model:
+            if sdk_error:
+                raise ClientError(429, {"error": {"message": "quota"}})
+            raise ResourceExhausted("quota")
+        return _make_mock_response("fallback response")
+
+    client.aio.models.generate_content = AsyncMock(side_effect=generate_content)
+    result = await service.generate(GeminiRequest(contents="question"), TEST_TENANT)
+    assert result.text == "fallback response"
+    models = [call.kwargs["model"] for call in client.aio.models.generate_content.await_args_list]
+    assert models == [service._model, service._fallback_model]
+
+
+@pytest.mark.asyncio
+async def test_other_transient_primary_errors_still_retry_before_fallback(gemini_service):
+    from google.api_core.exceptions import ServiceUnavailable
+    from tenacity import wait_none
+
+    service, client = gemini_service
+    service._fallback_model = "gemini-fallback"
+    service._track_cost = AsyncMock()
+    service._generate_with_retry.retry.wait = wait_none()
+    client.aio.models.generate_content = AsyncMock(
+        side_effect=[ServiceUnavailable("temporary"), _make_mock_response("primary response")]
+    )
+    result = await service.generate(GeminiRequest(contents="question"), TEST_TENANT)
+    assert result.text == "primary response"
+    models = [call.kwargs["model"] for call in client.aio.models.generate_content.await_args_list]
+    assert models == [service._model, service._model]
+
+
+@pytest.mark.asyncio
+async def test_both_rate_limited_rechecks_primary_after_fallback_backoff(gemini_service):
+    from google.genai.errors import ClientError
+    from tenacity import wait_none
+
+    service, client = gemini_service
+    service._fallback_model = "fallback"
+    service._track_cost = AsyncMock()
+    service._generate_with_retry.retry.wait = wait_none()
+    client.aio.models.generate_content = AsyncMock(side_effect=[
+        ClientError(429, {"error": {"message": "limited"}}),
+        ClientError(429, {"error": {"message": "limited"}}),
+        ClientError(429, {"error": {"message": "limited"}}),
+        ClientError(429, {"error": {"message": "limited"}}),
+        _make_mock_response("recovered"),
+    ])
+    result = await service.generate(GeminiRequest(contents="question"), TEST_TENANT)
+    assert result.text == "recovered"
+    models = [call.kwargs["model"] for call in client.aio.models.generate_content.await_args_list]
+    assert models == [service._model, "fallback", "fallback", "fallback", service._model]
+
+
+@pytest.mark.asyncio
+async def test_fallback_auth_error_does_not_trigger_primary_retry(gemini_service):
+    from google.genai.errors import ClientError
+
+    service, client = gemini_service
+    service._fallback_model = "fallback"
+    service._track_cost = AsyncMock()
+    client.aio.models.generate_content = AsyncMock(side_effect=[
+        ClientError(429, {"error": {"message": "limited"}}),
+        ClientError(403, {"error": {"message": "forbidden"}}),
+    ])
+    with pytest.raises(GeminiError):
+        await service.generate(GeminiRequest(contents="question"), TEST_TENANT)
+    models = [call.kwargs["model"] for call in client.aio.models.generate_content.await_args_list]
+    assert models == [service._model, "fallback"]
+
+
+@pytest.mark.asyncio
+async def test_both_models_stay_limited_attempts_are_bounded(gemini_service):
+    from google.genai.errors import ClientError
+    from tenacity import wait_none
+
+    service, client = gemini_service
+    service._fallback_model = "fallback"
+    service._generate_with_retry.retry.wait = wait_none()
+    client.aio.models.generate_content = AsyncMock(
+        side_effect=ClientError(429, {"error": {"message": "limited"}})
+    )
+    with pytest.raises(GeminiError):
+        await service.generate(GeminiRequest(contents="question"), TEST_TENANT)
+    models = [call.kwargs["model"] for call in client.aio.models.generate_content.await_args_list]
+    assert models == [service._model] + ["fallback"] * 3 + [service._model] * 3
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_policy_is_isolated_between_concurrent_requests(gemini_service):
+    import asyncio
+    from collections import Counter
+
+    from google.api_core.exceptions import ResourceExhausted
+    from tenacity import wait_none
+
+    from app.services.ai.gemini import GeminiService
+
+    with_fallback, client = gemini_service
+    with_fallback._fallback_model = "fallback"
+    with_fallback._track_cost = AsyncMock()
+    without_fallback = GeminiService(_make_settings(gemini_model="no-fallback"))
+    without_fallback._client = client
+    without_fallback._track_cost = AsyncMock()
+    with_fallback._generate_with_retry.retry.wait = wait_none()
+    counts = Counter()
+
+    async def generate_content(*, model, **kwargs):
+        counts[model] += 1
+        await asyncio.sleep(0)
+        if model == with_fallback._model or (model == "no-fallback" and counts[model] < 3):
+            raise ResourceExhausted("quota")
+        return _make_mock_response("ok")
+
+    client.aio.models.generate_content = AsyncMock(side_effect=generate_content)
+    responses = await asyncio.gather(
+        with_fallback.generate(GeminiRequest(contents="first"), TEST_TENANT),
+        without_fallback.generate(GeminiRequest(contents="second"), TEST_TENANT),
+    )
+    assert [r.text for r in responses] == ["ok", "ok"]
+    assert counts == {with_fallback._model: 1, "fallback": 1, "no-fallback": 3}
+
+
+@pytest.mark.asyncio
 async def test_generate_raises_gemini_error_after_exhaustion(gemini_service, mock_redis):
     """3x failure → GeminiError raised."""
     service, mock_client = gemini_service

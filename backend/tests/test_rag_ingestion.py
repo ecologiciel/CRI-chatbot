@@ -4,6 +4,7 @@ import json
 import os
 import uuid
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -128,6 +129,13 @@ def _mock_db_session():
 
     def execute_result(statement, *args, **kwargs):
         sql = str(statement)
+        if sql.startswith("SELECT kb_documents.") and "FOR UPDATE" in sql:
+            result = MagicMock()
+            result.scalar_one_or_none.return_value = SimpleNamespace(
+                validated_at=True, validated_by=uuid.uuid4(), status="pending", expires_at=None,
+                source_authority="Fixture", source_reference="Guide", source_version="v1",
+            )
+            return result
         if "max(kb_chunks.index_version)" in sql:
             result = MagicMock()
             result.scalar_one.return_value = None
@@ -246,12 +254,12 @@ class TestIngestDocumentDedup:
         """Document with same content_hash as existing indexed doc → skip."""
         mock_session = _mock_db_session()
 
-        # First execute: status update (indexing) → no result needed
-        # Second execute: dedup check → return an existing doc
+        # Advisory lock and approval check precede the deduplication query.
         mock_existing = MagicMock()
         mock_existing.first.return_value = (uuid.uuid4(),)  # Found duplicate
 
         call_count = 0
+        default_execute = mock_session.execute.side_effect
 
         async def execute_side_effect(*args, **kwargs):
             nonlocal call_count
@@ -259,9 +267,7 @@ class TestIngestDocumentDedup:
             if call_count == 3:
                 # Dedup check returns a match
                 return mock_existing
-            return MagicMock(
-                first=MagicMock(return_value=None), fetchall=MagicMock(return_value=[])
-            )
+            return default_execute(*args, **kwargs)
 
         mock_session.execute = AsyncMock(side_effect=execute_side_effect)
 
@@ -350,15 +356,14 @@ class TestDeleteDocument:
         mock_result_with_ids.first.return_value = None
 
         call_count = 0
+        default_execute = mock_session.execute.side_effect
 
         async def execute_side_effect(*args, **kwargs):
             nonlocal call_count
             call_count += 1
             if call_count == 1:
                 return mock_result_with_ids
-            return MagicMock(
-                first=MagicMock(return_value=None), fetchall=MagicMock(return_value=[])
-            )
+            return default_execute(*args, **kwargs)
 
         mock_session.execute = AsyncMock(side_effect=execute_side_effect)
 

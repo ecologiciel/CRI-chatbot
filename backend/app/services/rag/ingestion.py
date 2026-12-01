@@ -21,7 +21,7 @@ from prometheus_client import Counter, Histogram
 from qdrant_client.models import PointStruct
 from sqlalchemy import delete, func, select, text, update
 
-from app.core.exceptions import DuplicateResourceError, IngestionError
+from app.core.exceptions import DuplicateResourceError, IngestionError, ValidationError
 from app.core.ingestion_errors import safe_ingestion_error
 from app.core.qdrant import get_qdrant
 from app.core.tenant import TenantContext
@@ -379,8 +379,24 @@ class IngestionService:
             values["content_hash"] = content_hash
 
         async with tenant.db_session() as session:
+            if status == KBDocumentStatus.indexing:
+                # Check approval and provenance under a row lock before any
+                # enrichment or embedding request can leave the application.
+                result = await session.execute(
+                    select(KBDocument).where(KBDocument.id == document_id).with_for_update()
+                )
+                document = result.scalar_one_or_none()
+                if document is None:
+                    raise IngestionError("Document absent ou non autorisé pour l’indexation")
+                try:
+                    ensure_validated(document)
+                except ValidationError:
+                    raise IngestionError("Document absent ou non autorisé pour l’indexation") from None
+                document.status = status
+                await session.flush()
+                return
             statement = update(KBDocument).where(KBDocument.id == document_id)
-            if status in {KBDocumentStatus.indexing, KBDocumentStatus.error}:
+            if status == KBDocumentStatus.error:
                 statement = statement.where(
                     KBDocument.status.not_in(
                         [
@@ -390,9 +406,7 @@ class IngestionService:
                         ]
                     )
                 )
-            result = await session.execute(statement.values(**values))
-            if status == KBDocumentStatus.indexing and result.rowcount == 0:
-                raise IngestionError("Document absent ou non autorisé pour l’indexation")
+            await session.execute(statement.values(**values))
             await session.commit()
 
     async def _is_duplicate(

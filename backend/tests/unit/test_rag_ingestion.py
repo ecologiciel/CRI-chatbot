@@ -2,6 +2,7 @@
 
 import uuid
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -71,6 +72,13 @@ def _make_session(is_duplicate=False, point_ids=None):
 
     def result_for_statement(statement, *args, **kwargs):
         sql = str(statement)
+        if sql.startswith("SELECT kb_documents.") and "FOR UPDATE" in sql:
+            result = MagicMock()
+            result.scalar_one_or_none.return_value = SimpleNamespace(
+                validated_at=True, validated_by=uuid.uuid4(), status="pending", expires_at=None,
+                source_authority="Fixture", source_reference="Guide", source_version="v1",
+            )
+            return result
         if "max(kb_chunks.index_version)" in sql:
             result = MagicMock()
             result.scalar_one.return_value = None

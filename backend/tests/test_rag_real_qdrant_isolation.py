@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.core.exceptions import IngestionError
 from app.core.tenant import TenantContext
 from app.models.enums import KBDocumentStatus, TenantStatus
 from app.models.kb import KBChunk, KBDocument
@@ -80,6 +81,34 @@ async def test_real_qdrant_retrieval_is_bounded_by_tenant_and_published_db():
             service._enrich_metadata = AsyncMock(return_value=[{}])
             await service.ingest_document(a, doc_a, "Contenu synthétique réservé à A.", "Institution A")
             await service.ingest_document(b, doc_b, "Contenu synthétique réservé à B.", "Institution B")
+            service._enrich_metadata.reset_mock()
+            embedding.embed_batch.reset_mock()
+            invalid_cases = [
+                {"validated_at": None},
+                {"validated_by": None},
+                {"expires_at": date.today() - timedelta(days=1)},
+                {"source_version": "  "},
+                {"status": KBDocumentStatus.pending_validation},
+                {"status": KBDocumentStatus.rejected},
+            ]
+            for overrides in invalid_cases:
+                invalid_id = uuid.uuid4()
+                values = {
+                    "id": invalid_id, "title": "Invalid fixture", "language": "fr",
+                    "status": KBDocumentStatus.pending, "source_authority": "Fixture",
+                    "source_reference": "Guide", "source_version": "v1",
+                    "validated_at": datetime.now(UTC), "validated_by": uuid.uuid4(),
+                }
+                values.update(overrides)
+                async with a.db_session() as session:
+                    session.add(KBDocument(**values))
+                with pytest.raises(IngestionError, match="non autorisé"):
+                    await service.ingest_document(a, invalid_id, "Texte qui ne doit pas être envoyé.", "Invalid")
+                async with a.db_session() as session:
+                    original = await session.get(KBDocument, invalid_id)
+                    assert original.status == values["status"]
+            service._enrich_metadata.assert_not_awaited()
+            embedding.embed_batch.assert_not_awaited()
             retrieval = RetrievalService()
             a_result = await retrieval.retrieve(a, "question", language="fr")
             b_result = await retrieval.retrieve(b, "question", language="fr")

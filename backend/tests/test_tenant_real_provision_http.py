@@ -3,7 +3,7 @@ import asyncio
 import os
 import uuid
 from contextlib import ExitStack
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlparse
 
 import pytest
@@ -191,11 +191,23 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             json={"public_config": {"web_enabled": True}})
         assert enabled.status_code == 200
     from app.schemas.ai import GeminiResponse
-    from app.schemas.rag import GenerationRequest
+    from app.services.ai.language import LanguageDetectionService
+    from app.services.guardrails.input_guard import InputGuardService
+    from app.services.guardrails.output_guard import OutputGuardService
+    from app.services.orchestrator import graph as graph_module
+    from app.services.orchestrator.faq_agent import FAQAgent
+    from app.services.orchestrator.feedback_collector import FeedbackCollector
+    from app.services.orchestrator.intent import IntentDetector
+    from app.services.orchestrator.response_validator import ResponseValidator
     from app.services.rag.generation import GenerationService
 
     provider = AsyncMock()
+    provider.classify_intent.return_value = "faq"
+    provider.generate_simple.return_value = "fr"
     async def fake_generate(request, tenant):
+        if "classificateur de pertinence" in (request.system_instruction or ""):
+            return GeminiResponse(text="oui", input_tokens=1, output_tokens=1,
+                                  total_tokens=2, model="fixture", latency_ms=1)
         index = slugs.index(tenant.slug)
         assert f"institution {index}" in request.contents
         assert f"institution {1 - index}" not in request.contents
@@ -206,11 +218,25 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
          patch("app.services.rag.generation.get_gemini_service", return_value=provider), \
          patch("app.services.rag.generation.get_language_service", return_value=AsyncMock()):
         generation = GenerationService()
-    async def fixture_graph(*, tenant, query, **kwargs):
-        answer = await generation.generate(tenant, GenerationRequest(query=query, language="fr"))
-        return {"response": answer.answer, "sources": answer.sources,
-                "chunk_ids": answer.chunk_ids, "confidence": answer.confidence, "language": "fr"}
-    with patch("app.api.v1.public_chat.run_conversation", side_effect=fixture_graph):
+    guard = InputGuardService(local_only=True)
+    guard._gemini = provider
+    detector = IntentDetector(provider, LanguageDetectionService(), guard)
+    faq = FAQAgent(retrieval, generation)
+    validator = ResponseValidator(OutputGuardService())
+    sender = AsyncMock()
+    feedback = FeedbackCollector(sender)
+    unused_agent = MagicMock()
+    unused_agent.handle = AsyncMock(side_effect=AssertionError("Unexpected route"))
+    with ExitStack() as stack:
+        stack.enter_context(patch("app.services.orchestrator.graph.get_intent_detector", return_value=detector))
+        stack.enter_context(patch("app.services.orchestrator.graph.get_faq_agent", return_value=faq))
+        stack.enter_context(patch("app.services.orchestrator.graph.get_response_validator", return_value=validator))
+        stack.enter_context(patch("app.services.orchestrator.graph.get_feedback_collector", return_value=feedback))
+        for getter in ("get_incentives_agent", "get_internal_agent", "get_escalation_handler", "get_tracking_agent"):
+            stack.enter_context(patch(f"app.services.orchestrator.graph.{getter}", return_value=unused_agent))
+        graph = graph_module.build_conversation_graph()
+        stack.enter_context(patch("app.services.orchestrator.graph.get_conversation_graph", return_value=graph))
+        stack.enter_context(patch("app.services.ai.language.get_gemini_service", return_value=provider))
         async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="https://test") as public:
             for i, slug in enumerate(slugs):
                 session = await public.post(f"/api/v1/public/{slug}/session")
@@ -220,3 +246,5 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 assert reply.json()["answer"] == f"Réponse fixture {i}"
                 assert [source["title"] for source in reply.json()["sources"]] == [f"Source fixture {i}"]
                 assert [source["url"] for source in reply.json()["sources"]] == [f"https://example.com/fixture/{i}"]
+    sender.send_buttons.assert_not_awaited()
+    unused_agent.handle.assert_not_awaited()

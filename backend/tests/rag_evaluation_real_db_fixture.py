@@ -3,6 +3,7 @@ import asyncio
 import os
 import uuid
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from sqlalchemy import text
@@ -77,6 +78,28 @@ async def main():
                 {"id": timed.id})).scalar_one()
         assert saved_timeout["case_results"][1]["skipped_reason"] == "evaluation_time_limit"
         print("PASS: deadline timeout and unattempted cases persisted")
+        second_started = asyncio.Event()
+        async def interrupted(*args, **kwargs):
+            if retriever.retrieve.await_count == 1:
+                return SimpleNamespace(chunks=[], is_confident=False)
+            second_started.set()
+            await asyncio.sleep(60)
+        retriever.retrieve = AsyncMock(side_effect=interrupted)
+        with patch.object(TenantContext, "db_session", scoped), \
+             patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever):
+            task = asyncio.create_task(RAGEvaluationService().run(tenant, uuid.uuid4()))
+            await asyncio.wait_for(second_started.wait(), timeout=5)
+            task.cancel()
+            try:
+                await task
+                raise AssertionError("Cancellation did not propagate")
+            except asyncio.CancelledError:
+                pass
+        async with engine.connect() as conn:
+            partial = (await conn.execute(text("""SELECT metrics FROM tenant_alpha.rag_evaluation_runs
+                WHERE metrics->>'status' = 'running'"""))).scalar_one()
+        assert partial["processed_cases"] == 1 and len(partial["case_results"]) == 1
+        print("PASS: cancellation retained one committed result with incomplete status")
         print("PASS: PostgreSQL persisted partial results in the correct tenant; provider simulated")
     finally:
         await engine.dispose()

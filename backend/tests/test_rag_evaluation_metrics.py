@@ -83,7 +83,9 @@ async def test_external_cancellation_is_not_reported_as_retrieval_failure():
     with patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever):
         with pytest.raises(asyncio.CancelledError):
             await RAGEvaluationService().run(tenant, uuid.uuid4())
-    session.add.assert_not_called()
+    saved = session.add.call_args.args[0]
+    assert saved.metrics["status"] == "running"
+    assert saved.metrics["case_results"] == []
 
 
 @pytest.mark.asyncio
@@ -284,7 +286,7 @@ async def test_recall_denominator_excludes_abstentions_and_missing_labels():
     eligible.scalars.return_value = [uuid.UUID(target)]
     session = AsyncMock()
     session.__aenter__.return_value = session
-    session.execute.side_effect = [result, eligible]
+    session.execute.side_effect = [result, eligible] + [MagicMock()] * (len(cases) + 1)
     session.add = MagicMock()
     tenant = MagicMock()
     tenant.db_session.return_value = session

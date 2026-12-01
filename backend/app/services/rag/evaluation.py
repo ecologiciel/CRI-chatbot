@@ -9,7 +9,7 @@ import time
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.core.exceptions import RetrievalError
 from app.core.tenant import TenantContext
@@ -46,6 +46,16 @@ class RAGEvaluationService:
                 result = await session.execute(eligible_documents_query(all_expected))
                 eligible_ids = set(result.scalars())
 
+        # Commit the run before external calls so a cancelled request leaves
+        # an explicit incomplete record instead of silently losing all work.
+        run = RAGEvaluationRun(id=uuid.uuid4(), case_count=len(cases), triggered_by=triggered_by,
+                               metrics={"mode": "monitoring_non_blocking", "status": "running",
+                                        "processed_cases": 0, "case_results": []})
+        async with tenant.db_session() as session:
+            session.add(run)
+            await session.flush()
+            await session.refresh(run)
+
         recall_at_3 = recall_at_5 = eligible_recall = citation_hits = abstention_hits = 0
         latencies: list[float] = []
         failed_latencies: list[float] = []
@@ -55,6 +65,14 @@ class RAGEvaluationService:
         deadline = time.monotonic() + EVALUATION_BUDGET_SECONDS
         budget_exhausted = False
         case_results: list[dict] = []
+
+        async def checkpoint() -> None:
+            partial = {"mode": "monitoring_non_blocking", "status": "running",
+                       "processed_cases": len(case_results), "case_results": list(case_results)}
+            async with tenant.db_session() as session:
+                await session.execute(update(RAGEvaluationRun).where(RAGEvaluationRun.id == run.id)
+                                      .values(metrics=partial))
+
         for case in cases:
             expected = expected_by_case[case.id]
             if (expected is None or case.expects_abstention == bool(expected)
@@ -69,6 +87,7 @@ class RAGEvaluationService:
                     "low_confidence": None,
                     "retrieved_document_ids": [],
                 })
+                await checkpoint()
                 continue
             out_of_time = budget_exhausted or time.monotonic() >= deadline
             if consecutive_failures >= MAX_CONSECUTIVE_RETRIEVAL_FAILURES or out_of_time:
@@ -82,6 +101,7 @@ class RAGEvaluationService:
                     "low_confidence": None,
                     "retrieved_document_ids": [],
                 })
+                await checkpoint()
                 continue
             safe_query = get_pii_masker().mask(case.query).masked_text
             start = time.monotonic()
@@ -109,6 +129,7 @@ class RAGEvaluationService:
                     "low_confidence": None,
                     "retrieved_document_ids": [],
                 })
+                await checkpoint()
                 continue
             consecutive_failures = 0
             latencies.append((time.monotonic() - start) * 1000)
@@ -162,6 +183,7 @@ class RAGEvaluationService:
                     ),
                 }
             )
+            await checkpoint()
         total = len(cases)
         evaluated = len(latencies)
         sorted_latencies = sorted(latencies)
@@ -206,14 +228,14 @@ class RAGEvaluationService:
             ),
             "case_results": case_results,
             "mode": "monitoring_non_blocking",
+            "status": "completed",
             "completed_at": datetime.now(UTC).isoformat(),
         }
         async with tenant.db_session() as session:
-            run = RAGEvaluationRun(case_count=total, metrics=metrics, triggered_by=triggered_by)
-            session.add(run)
-            await session.flush()
-            await session.refresh(run)
-            return run
+            await session.execute(update(RAGEvaluationRun).where(RAGEvaluationRun.id == run.id)
+                                  .values(metrics=metrics))
+        run.metrics = metrics
+        return run
 
 
 _service: RAGEvaluationService | None = None

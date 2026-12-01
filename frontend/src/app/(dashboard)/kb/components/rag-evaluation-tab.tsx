@@ -56,6 +56,9 @@ export function RAGEvaluationTab() {
           {runEvaluation.isPending ? <Loader2 className="h-4 w-4 me-2 animate-spin" /> : <Play className="h-4 w-4 me-2" />} Lancer
         </Button>
       </div>
+      {latest?.metrics.status === "running" && (
+        <p className="text-sm text-amber-700">Évaluation en cours ou interrompue : {typeof latest.metrics.processed_cases === "number" ? latest.metrics.processed_cases : 0} question(s) enregistrée(s). Les résultats sont incomplets.</p>
+      )}
       {latest && typeof latest.metrics.invalid_label_cases !== "number" && typeof latest.metrics.skipped_cases === "number" && latest.metrics.skipped_cases > 0 && (
         <p className="text-sm text-amber-700">{latest.metrics.skipped_cases} question(s) ignorée(s) : vérifiez les étiquettes et les documents attendus.</p>
       )}

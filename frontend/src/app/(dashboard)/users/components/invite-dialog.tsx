@@ -25,6 +25,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useCreateAdmin } from "@/hooks/use-users";
+import { ApiError } from "@/lib/api-client";
 
 const inviteSchema = z.object({
   email: z.string().email("Adresse email invalide"),
@@ -80,7 +81,9 @@ export function InviteDialog({ open, onOpenChange }: InviteDialogProps) {
       },
       onError: (error) => {
         const message =
-          error instanceof Error ? error.message : "Erreur lors de la création";
+          error instanceof ApiError && error.status === 422 && error.message === "Données invalides"
+            ? "Vérifiez les champs et réessayez."
+            : error instanceof Error ? error.message : "Erreur lors de la création";
         toast.error("Erreur", { description: message });
       },
     });

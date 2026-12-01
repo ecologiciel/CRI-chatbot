@@ -11,7 +11,7 @@ import {AuthProvider,useAuth} from './src/lib/auth-provider';
 function Screen(){const a=useAuth();return <><span>{a.admin?.email??'none'}</span><button onClick={()=>a.login({email:'a',password:'x'})}>Login A</button><button onClick={()=>a.login({email:'b',password:'x'})}>Login B</button><button onClick={()=>a.logout()}>Logout</button><button onClick={()=>a.apiClient.probe()}>Probe</button></>}
 createRoot(document.getElementById('root')).render(<AuthProvider><Screen/></AuthProvider>);`;
 const api = `export class ApiError extends Error{};export function clearSelectedTenant(){};
-export function initApiClient(config){let email='';return {login:async c=>{email=c.email;return {access_token:'access-'+email,refresh_token:'refresh-'+email}},getMe:async()=>({email}),refreshToken:async r=>{email=r.slice(8);return {access_token:'access-'+email,refresh_token:r}},logout:async r=>{localStorage.setItem('fixture-logout',r)},probe:()=>{if(!config.getRefreshToken())config.onAuthFailure()}}}`;
+export function initApiClient(config){let email='';return {login:async c=>{email=c.email;return {access_token:'access-'+email,refresh_token:'refresh-'+email}},getMe:async()=>({email}),refreshToken:async r=>{if(location.search.includes('hold'))await new Promise(resolve=>window.fixtureRelease=resolve);email=r.slice(8);return {access_token:'access-'+email,refresh_token:r}},logout:async r=>{localStorage.setItem('fixture-logout',r)},probe:()=>{if(!config.getRefreshToken())config.onAuthFailure()}}}`;
 test('logging out in an older tab preserves the newer account session', async()=>{
  const built=await esbuild.build({stdin:{contents:entry,resolveDir:path.join(__dirname,'..'),loader:'tsx'},bundle:true,write:false,platform:'browser',jsx:'automatic',define:{'process.env.NEXT_PUBLIC_API_URL':'""','process.env.NEXT_PUBLIC_BASE_PATH':'""'},nodePaths:process.env.NODE_PATH?[process.env.NODE_PATH]:[],plugins:[{name:'fixture',setup(build){
   build.onResolve({filter:/^@\/lib\/api-client$/},()=>({path:'api',namespace:'fixture'}));
@@ -30,6 +30,14 @@ test('logging out in an older tab preserves the newer account session', async()=
   await a.getByRole('button',{name:'Logout'}).click();
   await a.waitForURL('**/login');
   await a.getByText('none',{exact:true}).waitFor();
+  assert.equal(await b.evaluate(()=>localStorage.getItem('cri_refresh_token')),'refresh-b');
+  await b.evaluate(()=>localStorage.setItem('cri_refresh_token','refresh-a'));
+  const c=await context.newPage();await c.goto(`${url}/?hold`);
+  await c.waitForFunction(()=>typeof window.fixtureRelease==='function');
+  await b.evaluate(()=>localStorage.setItem('cri_refresh_token','refresh-b'));
+  await c.evaluate(()=>window.fixtureRelease());
+  await c.waitForFunction(()=>sessionStorage.getItem('cri_session_restore_blocked')==='1');
+  await c.reload();await c.getByText('none',{exact:true}).waitFor();
   assert.equal(await b.evaluate(()=>localStorage.getItem('cri_refresh_token')),'refresh-b');
   assert.equal(await b.evaluate(()=>localStorage.getItem('fixture-logout')),'refresh-a');
   await a.getByRole('button',{name:'Login A'}).click();await a.getByText('a',{exact:true}).waitFor();

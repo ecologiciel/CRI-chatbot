@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const ts = require("typescript");
+const {execFileSync} = require("node:child_process");
 
 test("token refresh retries the original tenant and preserves the import reference", async () => {
   const source = fs.readFileSync(path.join(__dirname, "../src/lib/api-client.ts"), "utf8");
@@ -65,4 +66,21 @@ test("refresh never retries under a different identity or a replaced refresh tok
     assert.equal(writes, 0);
     assert.equal(loggedOut, mode !== "replaced-access");
   }
+});
+
+test("refresh accepts compatible JWTs produced by the backend token issuer", async () => {
+  const script = `import json,uuid\nfrom app.services.auth.jwt import JWTManager\na=uuid.UUID('12345678-1234-1234-1234-123456789abc')\nt=uuid.UUID('abcdefab-cdef-abcd-efab-cdefabcdefab')\nprint(json.dumps([JWTManager.create_access_token(a,'admin_tenant',t)[0],JWTManager.create_access_token(a,'admin_tenant',t)[0]]))`;
+  const tokens = JSON.parse(execFileSync("python", ["-c", script], {
+    cwd: path.join(__dirname,"../../backend"), encoding: "utf8",
+    env: {...process.env, POSTGRES_PASSWORD:"fixture", REDIS_PASSWORD:"fixture", MINIO_ROOT_PASSWORD:"fixture", JWT_SECRET_KEY:"fixture-signing-key-for-tests-only"},
+  }));
+  const source = fs.readFileSync(path.join(__dirname,"../src/lib/api-client.ts"),"utf8");
+  const code = ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;
+  let access=tokens[0], calls=0;
+  const context={exports:{},Headers,FormData,URLSearchParams,Response,atob:value=>Buffer.from(value,"base64").toString("binary"),window:{},sessionStorage:{getItem:()=>null},
+    fetch:async url=>url.endsWith('/auth/refresh')?Response.json({access_token:tokens[1],refresh_token:'rotated'}):(++calls===1?new Response('',{status:401}):Response.json({ok:true}))};
+  vm.runInNewContext(code,context);
+  const client=new context.exports.ApiClient({baseUrl:'',getAccessToken:()=>access,getRefreshToken:()=> 'fixture-refresh',setTokens:a=>{access=a},onAuthFailure:()=>{throw Error('unexpected logout')}});
+  const result=await client.get('/contacts');
+  assert.equal(result.ok,true);assert.equal(calls,2);assert.equal(access,tokens[1]);
 });

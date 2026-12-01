@@ -168,47 +168,51 @@ async def test_http_creates_isolated_institution_resources():
                             found = await retrieval.retrieve(tenant, "question", language="fr")
                             assert [chunk.document_id for chunk in found.chunks] == [document_ids[i]]
                             assert f"institution {i}" in found.chunks[0].content
-                        # Publish explicitly; a fresh institution is not public by default.
-                        assert (await client.post(f"/api/v1/public/{slugs[0]}/session")).status_code == 404
-                        denied = await client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=tenant_headers,
-                                                    json={"public_config": {"web_enabled": True}})
-                        assert denied.status_code == 403
-                        for tenant_id in tenant_ids:
-                            enabled = await client.patch(f"/api/v1/tenants/{tenant_id}", headers=headers,
-                                json={"public_config": {"web_enabled": True}})
-                            assert enabled.status_code == 200
-                        from app.schemas.ai import GeminiResponse
-                        from app.schemas.rag import GenerationRequest
-                        from app.services.rag.generation import GenerationService
-
-                        provider = AsyncMock()
-                        async def fake_generate(request, tenant):
-                            index = slugs.index(tenant.slug)
-                            assert f"institution {index}" in request.contents
-                            assert f"institution {1 - index}" not in request.contents
-                            return GeminiResponse(text=f"Réponse fixture {index}", input_tokens=1,
-                                                  output_tokens=1, total_tokens=2, model="fixture", latency_ms=1)
-                        provider.generate.side_effect = fake_generate
-                        with patch("app.services.rag.generation.get_retrieval_service", return_value=retrieval), \
-                             patch("app.services.rag.generation.get_gemini_service", return_value=provider), \
-                             patch("app.services.rag.generation.get_language_service", return_value=AsyncMock()):
-                            generation = GenerationService()
-                        async def fixture_graph(*, tenant, query, **kwargs):
-                            answer = await generation.generate(tenant, GenerationRequest(query=query, language="fr"))
-                            return {"response": answer.answer, "sources": answer.sources,
-                                    "chunk_ids": answer.chunk_ids, "confidence": answer.confidence, "language": "fr"}
-                        with patch("app.api.v1.public_chat.run_conversation", side_effect=fixture_graph):
-                            async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="https://test") as public:
-                                for i, slug in enumerate(slugs):
-                                    session = await public.post(f"/api/v1/public/{slug}/session")
-                                    assert session.status_code == 200
-                                    reply = await public.post(f"/api/v1/public/{slug}/messages", json={"message": "Quelle est la source ?", "language": "fr"})
-                                    assert reply.status_code == 200, reply.text
-                                    assert reply.json()["answer"] == f"Réponse fixture {i}"
-                                    assert [source["title"] for source in reply.json()["sources"]] == [f"Source fixture {i}"]
-                                    assert [source["url"] for source in reply.json()["sources"]] == [f"https://example.com/fixture/{i}"]
+                        await _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs, retrieval)
     finally:
         await queue.aclose()
         await qdrant.close()
         await redis.aclose()
         await engine.dispose()
+
+
+async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs, retrieval):
+    # Publish explicitly; a fresh institution is not public by default.
+    assert (await client.post(f"/api/v1/public/{slugs[0]}/session")).status_code == 404
+    denied = await client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=tenant_headers,
+                                json={"public_config": {"web_enabled": True}})
+    assert denied.status_code == 403
+    for tenant_id in tenant_ids:
+        enabled = await client.patch(f"/api/v1/tenants/{tenant_id}", headers=headers,
+            json={"public_config": {"web_enabled": True}})
+        assert enabled.status_code == 200
+    from app.schemas.ai import GeminiResponse
+    from app.schemas.rag import GenerationRequest
+    from app.services.rag.generation import GenerationService
+
+    provider = AsyncMock()
+    async def fake_generate(request, tenant):
+        index = slugs.index(tenant.slug)
+        assert f"institution {index}" in request.contents
+        assert f"institution {1 - index}" not in request.contents
+        return GeminiResponse(text=f"Réponse fixture {index}", input_tokens=1,
+                              output_tokens=1, total_tokens=2, model="fixture", latency_ms=1)
+    provider.generate.side_effect = fake_generate
+    with patch("app.services.rag.generation.get_retrieval_service", return_value=retrieval), \
+         patch("app.services.rag.generation.get_gemini_service", return_value=provider), \
+         patch("app.services.rag.generation.get_language_service", return_value=AsyncMock()):
+        generation = GenerationService()
+    async def fixture_graph(*, tenant, query, **kwargs):
+        answer = await generation.generate(tenant, GenerationRequest(query=query, language="fr"))
+        return {"response": answer.answer, "sources": answer.sources,
+                "chunk_ids": answer.chunk_ids, "confidence": answer.confidence, "language": "fr"}
+    with patch("app.api.v1.public_chat.run_conversation", side_effect=fixture_graph):
+        async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="https://test") as public:
+            for i, slug in enumerate(slugs):
+                session = await public.post(f"/api/v1/public/{slug}/session")
+                assert session.status_code == 200
+                reply = await public.post(f"/api/v1/public/{slug}/messages", json={"message": "Quelle est la source ?", "language": "fr"})
+                assert reply.status_code == 200, reply.text
+                assert reply.json()["answer"] == f"Réponse fixture {i}"
+                assert [source["title"] for source in reply.json()["sources"]] == [f"Source fixture {i}"]
+                assert [source["url"] for source in reply.json()["sources"]] == [f"https://example.com/fixture/{i}"]

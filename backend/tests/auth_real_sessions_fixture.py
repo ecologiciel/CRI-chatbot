@@ -37,7 +37,7 @@ async def main():
                 await conn.execute(text("""INSERT INTO public.admins
                     (id,email,password_hash,full_name,role,tenant_id,is_active)
                     VALUES (:id,:email,:password,'Fixture','admin_tenant',:tenant,true)"""),
-                    {"id": ids[i], "email": f"fixture{i}@example.invalid",
+                    {"id": ids[i], "email": f"fixture{i}@example.com",
                      "password": AuthService.hash_password("Fixture-password-42!"), "tenant": uuid.uuid4()})
 
         api = FastAPI()
@@ -48,7 +48,7 @@ async def main():
         async with AsyncClient(transport=ASGITransport(app=api, client=("127.0.0.1", 1234)), base_url="http://fixture") as client:
             tokens = []
             for i in range(2):
-                login = await client.post("/auth/login", json={"email": f"fixture{i}@example.invalid", "password": "Fixture-password-42!"})
+                login = await client.post("/auth/login", json={"email": f"fixture{i}@example.com", "password": "Fixture-password-42!"})
                 assert login.status_code == 200, login.text
                 tokens.append(login.json())
             a, b = tokens

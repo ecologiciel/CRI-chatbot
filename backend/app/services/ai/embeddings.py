@@ -8,6 +8,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 from numbers import Real
@@ -32,6 +33,9 @@ from app.schemas.ai import EmbeddingRequest, EmbeddingResponse
 from app.services.ai.gemini import _daily_request_quota_exhausted, _is_retryable
 
 logger = structlog.get_logger()
+
+# Bound each batch, including its retry backoff; large documents may use several batches.
+EMBEDDING_BATCH_TIMEOUT_SECONDS = 30.0
 
 # ---------------------------------------------------------------------------
 # Prometheus metrics
@@ -180,7 +184,10 @@ class EmbeddingService:
             # Split into sub-batches
             for i in range(0, len(request.texts), self._batch_size):
                 batch = request.texts[i : i + self._batch_size]
-                vectors, tokens = await self._embed_batch_internal(batch, request.task_type)
+                vectors, tokens = await asyncio.wait_for(
+                    self._embed_batch_internal(batch, request.task_type),
+                    timeout=EMBEDDING_BATCH_TIMEOUT_SECONDS,
+                )
                 all_vectors.extend(vectors)
                 total_tokens += tokens
 
@@ -228,7 +235,8 @@ class EmbeddingService:
                 latency_ms=round(latency_ms, 1),
                 tenant=tenant.slug,
             )
-            reason = ("invalid batch count" if isinstance(exc, InvalidEmbeddingBatchError)
+            reason = ("request timed out" if isinstance(exc, TimeoutError)
+                      else "invalid batch count" if isinstance(exc, InvalidEmbeddingBatchError)
                       else "invalid vector" if isinstance(exc, InvalidEmbeddingVectorError)
                       else "provider failure")
             raise EmbeddingError(

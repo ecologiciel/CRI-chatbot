@@ -1,5 +1,6 @@
 """Unit tests for EmbeddingService — embed_single, embed_batch, batch splitting."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -173,3 +174,43 @@ async def test_persistent_embedding_transport_failure_stops_after_three_attempts
         with pytest.raises(EmbeddingError):
             await service.embed_single("test", tenant_context)
     assert client.aio.models.embed_content.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_embedding_deadline_cancels_hung_provider(tenant_context, monkeypatch):
+    monkeypatch.setattr("app.services.ai.embeddings.EMBEDDING_BATCH_TIMEOUT_SECONDS", 0.02)
+    cancelled = asyncio.Event()
+
+    async def hanging_call(**kwargs):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    client = _make_client(side_effect=hanging_call)
+    with patch(_GENAI_PATCH), patch(_REDIS_PATCH, return_value=_make_redis()):
+        service = EmbeddingService(_make_settings())
+        service._client = client
+        with pytest.raises(EmbeddingError, match="request timed out"):
+            await service.embed_single("test", tenant_context)
+    assert cancelled.is_set()
+    assert client.aio.models.embed_content.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_embedding_external_cancellation_propagates(tenant_context):
+    started = asyncio.Event()
+
+    async def hanging_call(**kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    client = _make_client(side_effect=hanging_call)
+    with patch(_GENAI_PATCH), patch(_REDIS_PATCH, return_value=_make_redis()):
+        service = EmbeddingService(_make_settings())
+        service._client = client
+        task = asyncio.create_task(service.embed_single("test", tenant_context))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task

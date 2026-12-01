@@ -187,6 +187,46 @@ def _mock_intent_detector(intent: str, language: str = "fr", is_safe: bool = Tru
     return detector
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language,query", [
+    ("fr", "Quel est le délai ?"),
+    ("ar", "ما هي مدة معالجة الطلب؟"),
+])
+async def test_graph_empty_knowledge_returns_localized_abstention(language, query):
+    """Exercise the real FAQ and output guard after retrieval returns no evidence."""
+    from app.schemas.rag import RetrievalResult
+    from app.services.guardrails.output_guard import OutputGuardService
+    from app.services.orchestrator.faq_agent import FAQAgent
+    from app.services.orchestrator.response_validator import ResponseValidator
+
+    retrieval, generation = AsyncMock(), AsyncMock()
+    retrieval.retrieve.return_value = RetrievalResult(
+        chunks=[], confidence=0.0, query_embedding=[], total_results=0, is_confident=False
+    )
+    with (
+        patch("app.services.orchestrator.graph.get_intent_detector",
+              return_value=_mock_intent_detector(IntentType.FAQ, language)),
+        patch("app.services.orchestrator.graph.get_faq_agent",
+              return_value=FAQAgent(retrieval, generation)),
+        patch("app.services.orchestrator.graph.get_response_validator",
+              return_value=ResponseValidator(OutputGuardService())),
+        patch("app.services.orchestrator.graph.get_feedback_collector",
+              return_value=_mock_feedback_collector()),
+        patch("app.services.orchestrator.graph.get_incentives_agent", return_value=_mock_incentives_agent()),
+        patch("app.services.orchestrator.graph.get_internal_agent", return_value=_mock_internal_agent()),
+        patch("app.services.orchestrator.graph.get_escalation_handler", return_value=_mock_escalation_handler()),
+        patch("app.services.orchestrator.graph.get_tracking_agent", return_value=_mock_tracking_agent()),
+    ):
+        graph = build_conversation_graph()
+    state = _make_state(query=query, channel="web", sources=[], conversation_id=None)
+    result = await graph.ainvoke(state)
+    assert result["response"].startswith(PromptTemplates.get_message("no_answer", language))
+    assert result["confidence"] == 0.0
+    assert result["chunk_ids"] == []
+    assert result["sources"] == []
+    generation.generate.assert_not_awaited()
+
+
 def _mock_faq_agent(
     response: str = "Pour créer une SARL, vous devez...",
     chunk_ids: list | None = None,

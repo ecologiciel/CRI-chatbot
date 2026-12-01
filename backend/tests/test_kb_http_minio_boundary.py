@@ -11,6 +11,8 @@ from urllib.parse import urlparse
 
 import pytest
 import redis.asyncio as aioredis
+from arq import create_pool
+from arq.connections import RedisSettings
 from httpx import ASGITransport, AsyncClient
 from miniopy_async import Minio
 from sqlalchemy import text
@@ -47,6 +49,7 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
     factory = async_sessionmaker(engine, expire_on_commit=False)
     redis = aioredis.from_url(REDIS_URL, decode_responses=True)
     manager = SessionManager(redis)
+    queue = await create_pool(RedisSettings(host="fixture-redis", port=6379))
     suffix = uuid.uuid4().hex[:12]
     a = TenantContext(uuid.uuid4(), f"a{suffix}", "Institution A", "active", None)
     b = TenantContext(uuid.uuid4(), f"b{suffix}", "Institution B", "active", None)
@@ -76,12 +79,11 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
         for tenant, content in ((a, b"alpha-private-fixture"), (b, b"beta-private-fixture")):
             await minio.make_bucket(tenant.minio_bucket)
             await minio.put_object(tenant.minio_bucket, "kb/fixture.txt", io.BytesIO(content), len(content))
-        queue = AsyncMock()
         with patch("app.core.tenant.get_session_factory", return_value=factory), \
              patch("app.core.rbac.get_session_factory", return_value=factory), \
              patch("app.services.auth.session_manager.get_session_manager", return_value=manager), \
              patch("app.core.audit_middleware._fire_audit", AsyncMock(return_value=True)), \
-             patch("app.api.v1.kb._enqueue_ingestion", queue), \
+             patch("app.api.v1.kb.get_arq_pool", return_value=queue), \
              patch("app.api.v1.kb.get_minio", MagicMock(return_value=minio)) as get_store, \
              patch("app.core.minio.get_minio", return_value=minio), \
              patch("app.api.v1.kb.scan_document", AsyncMock()):
@@ -129,21 +131,36 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                 assert uploaded.status_code == 202, uploaded.text
                 new_id = uploaded.json()["id"]
                 assert uploaded.json()["status"] == "pending_validation"
-                queue.assert_not_awaited()
+                assert await queue.queued_jobs() == []
                 own_file = await client.get(f"/api/v1/kb/documents/{new_id}/file", headers=headers_a)
                 assert own_file.status_code == 200 and own_file.content == b"Synthetic document for institution A"
                 assert (await client.get(f"/api/v1/kb/documents/{new_id}/file", headers=headers_b)).status_code == 404
                 evidence = {"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1"}
                 assert (await client.post(f"/api/v1/kb/documents/{new_id}/validate", headers=headers_b, json=evidence)).status_code == 404
-                queue.assert_not_awaited()
+                assert await queue.queued_jobs() == []
                 accepted = await client.post(f"/api/v1/kb/documents/{new_id}/validate", headers=headers_a, json=evidence)
                 assert accepted.status_code == 202, accepted.text
                 assert accepted.json()["status"] == "pending"
-                assert queue.await_count == 1
-                queued = queue.await_args.args
-                assert queued[0].id == a.id and str(queued[1]) == new_id and queued[2] == "ingest_document_task"
+                jobs = await queue.queued_jobs()
+                assert len(jobs) == 1
+                assert jobs[0].function == "ingest_document_task" and jobs[0].args == (a.slug, new_id)
                 assert (await client.post(f"/api/v1/kb/documents/{new_id}/validate", headers=headers_a, json=evidence)).status_code == 422
-                assert queue.await_count == 1
+                assert len(await queue.queued_jobs()) == 1
+                second = await client.post(
+                    "/api/v1/kb/documents", headers=headers_a,
+                    data={"title": "Synthetic enqueue failure", "language": "fr"},
+                    files={"file": ("failure.txt", b"Synthetic failure test", "text/plain")},
+                )
+                assert second.status_code == 202
+                failure_id = second.json()["id"]
+                with patch("app.api.v1.kb.get_arq_pool", side_effect=RuntimeError("private-fixture-error")):
+                    unavailable = await client.post(f"/api/v1/kb/documents/{failure_id}/validate", headers=headers_a, json=evidence)
+                assert unavailable.status_code == 503
+                assert "private-fixture-error" not in unavailable.text
+                assert len(await queue.queued_jobs()) == 1
+                failure = await client.get(f"/api/v1/kb/documents/{failure_id}", headers=headers_a)
+                assert failure.status_code == 200 and failure.json()["status"] == "error"
+                assert "private-fixture-error" not in failure.text
             async with engine.connect() as conn:
                 audit = (await conn.execute(text(
                     "SELECT tenant_slug, user_id, details FROM public.audit_logs WHERE action='kb_validate' AND resource_id=:id"
@@ -151,6 +168,7 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                 assert audit.tenant_slug == a.slug and audit.user_id == admin_a
                 assert audit.details == {"decision": "approved"}
     finally:
+        await queue.aclose()
         await redis.aclose()
         async with engine.begin() as conn:
             for tenant in (a, b):

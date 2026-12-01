@@ -35,8 +35,20 @@ mapfile -t worker_ids < <("${c[@]}" ps -q learning-worker)
 old=$(docker inspect -f '{{.Image}}' "${worker_ids[0]}")
 candidate=$(docker image inspect -f '{{.Id}}' "$CANDIDATE_WORKER")
 [[ "$old" =~ ^sha256:[a-f0-9]{64}$ && "$candidate" =~ ^sha256:[a-f0-9]{64}$ && "$old" != "$candidate" ]] || exit 1
+rollback_source=$old
+rollback_reconstructed=0
+if ! docker image inspect "$old" >/dev/null 2>&1; then
+  : "${RECONSTRUCTED_ROLLBACK:?Original image unavailable; tested reconstructed image required}"
+  : "${EXPECTED_RUNNING_IMAGE:?Expected running image required}"
+  [[ "$old" == "$EXPECTED_RUNNING_IMAGE" ]] || { echo 'Unexpected running image' >&2; exit 1; }
+  rollback_source=$(docker image inspect -f '{{.Id}}' "$RECONSTRUCTED_ROLLBACK")
+  candidate_base=$(docker image inspect -f '{{ index .Config.Labels "codex.baseline" }}' "$CANDIDATE_WORKER")
+  [[ "$rollback_source" =~ ^sha256:[a-f0-9]{64}$ && "$candidate_base" == "$rollback_source" ]] || { echo 'Candidate baseline mismatch' >&2; exit 1; }
+  bash scripts/verify-learning-recovery-image.sh "${worker_ids[0]}" "$RECONSTRUCTED_ROLLBACK"
+  rollback_reconstructed=1
+fi
 if docker image inspect "$tag" >/dev/null 2>&1; then
-  [[ "$(docker image inspect -f '{{.Id}}' "$tag")" == "$old" ]] || { echo 'Worker tag points to a different image' >&2; exit 1; }
+  [[ "$(docker image inspect -f '{{.Id}}' "$tag")" == "$rollback_source" ]] || { echo 'Worker tag points to a different image' >&2; exit 1; }
 fi
 declare -A preserved
 for service in backend agent-reply-worker purge-worker ingestion-worker whatsapp-inbox-worker whatsapp-relay dossier-import-worker dossier-outbox-worker; do
@@ -48,8 +60,10 @@ done
 bundle=$(mktemp -d "$BACKUP_DIR/learning-worker-release.XXXXXXXX")
 rollback_tag="chatbot-learning:rollback-${bundle##*.}"
 if docker image inspect "$rollback_tag" >/dev/null 2>&1; then echo 'Rollback tag already exists' >&2; exit 1; fi
-docker tag "$old" "$rollback_tag"
-printf '%s\n' "$old" > "$bundle/worker.image"
+docker tag "$rollback_source" "$rollback_tag"
+printf '%s\n' "$rollback_source" > "$bundle/worker.image"
+printf '%s\n' "$old" > "$bundle/previous-container-image-id"
+printf '%s\n' "$rollback_reconstructed" > "$bundle/rollback-reconstructed"
 printf '%s\n' "$rollback_tag" > "$bundle/worker.rollback-tag"
 printf '%s\n' prepared > "$bundle/state"
 echo "Recovery bundle: $bundle"
@@ -59,10 +73,20 @@ rollback(){
   trap - ERR INT TERM
   if (( changed )); then
     set +e
-    docker tag "$old" "$tag" && "${c[@]}" up -d --no-deps --no-build --force-recreate learning-worker
+    docker tag "$rollback_source" "$tag" && "${c[@]}" up -d --no-deps --no-build --force-recreate learning-worker
     id=$("${c[@]}" ps -q learning-worker)
-    if [[ -n "$id" && "$(docker inspect -f '{{.State.Running}}' "$id")" == true && "$(docker inspect -f '{{.Image}}' "$id")" == "$old" ]]; then
-      printf '%s\n' rolled_back > "$bundle/state"; echo "Previous learning worker restored: $bundle" >&2
+    restored_ready=0
+    for attempt in $(seq 1 45); do
+      [[ -n "$id" && "$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null)" == true ]] || break
+      if docker logs "$id" 2>&1 | grep -q learning_worker_started; then restored_ready=1; break; fi
+      sleep 2
+    done
+    if [[ "$restored_ready" == 1 && "$(docker inspect -f '{{.Image}}' "$id")" == "$rollback_source" ]]; then
+      if (( rollback_reconstructed )); then
+        printf '%s\n' rolled_back_reconstructed > "$bundle/state"; echo "Reconstructed learning worker started: $bundle" >&2
+      else
+        printf '%s\n' rolled_back > "$bundle/state"; echo "Previous learning worker restored: $bundle" >&2
+      fi
     else
       printf '%s\n' manual_recovery_required > "$bundle/state"; echo "Learning worker rollback needs attention: $bundle" >&2
     fi

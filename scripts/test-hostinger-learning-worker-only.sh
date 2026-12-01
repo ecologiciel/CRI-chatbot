@@ -7,9 +7,10 @@ suffix=$(basename "$fixture" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')
 project="test${suffix}"
 old="purgetest-${suffix}:old"; candidate="purgetest-${suffix}:new"
 bad="purgetest-${suffix}:bad"; tag="purgetest-${suffix}:worker"
+reconstructed="purgetest-${suffix}:reconstructed"
 cleanup() {
   rc=$?
-  if (( rc != 0 )); then cat "$fixture/success.log" "$fixture/failure.log" 2>/dev/null || true; fi
+  if (( rc != 0 )); then cat "$fixture/success.log" "$fixture/failure.log" "$fixture/reconstructed.log" 2>/dev/null || true; fi
   if [[ "$project" =~ ^testcodexpurgerelease[a-z0-9]+$ && -f "$fixture/deploy/docker-compose.hostinger.yml" ]]; then
     docker compose -p "$project" --env-file "$fixture/deploy/.env.demo" -f "$fixture/deploy/docker-compose.hostinger.yml" -f "$fixture/deploy/docker-compose.hostinger.local.yml" down -v --remove-orphans >/dev/null 2>&1 || rc=1
     for file in "$fixture"/backups/learning-worker-release.*/worker.rollback-tag; do
@@ -20,7 +21,7 @@ cleanup() {
       fi
     done
   else rc=1; fi
-  docker image rm "$old" "$candidate" "$bad" "$tag" >/dev/null 2>&1 || true
+  docker image rm "$old" "$candidate" "$bad" "$tag" "$reconstructed" >/dev/null 2>&1 || true
   case "$fixture" in /tmp/codex-purge-release.*) rm -rf -- "$fixture" ;; *) rc=1 ;; esac
   exit "$rc"
 }
@@ -28,7 +29,7 @@ trap cleanup EXIT
 mkdir -p "$fixture/deploy/scripts/backup" "$fixture/backups" "$fixture/image"
 printf '%s\n' 'FROM redis:7-alpine' 'LABEL fixture=old' 'ENTRYPOINT ["sh", "-c", "echo learning_worker_started; exec sleep 600"]' > "$fixture/image/Dockerfile"
 docker build -q -t "$old" "$fixture/image" >/dev/null
-printf '%s\n' 'FROM redis:7-alpine' 'LABEL fixture=new' 'ENTRYPOINT ["sh", "-c", "echo learning_worker_started; exec sleep 600"]' > "$fixture/image/Dockerfile"
+printf '%s\n' 'FROM redis:7-alpine' "LABEL fixture=new-$suffix" 'ENTRYPOINT ["sh", "-c", "echo learning_worker_started; exec sleep 600"]' > "$fixture/image/Dockerfile"
 docker build -q -t "$candidate" "$fixture/image" >/dev/null
 printf '%s\n' 'FROM redis:7-alpine' 'LABEL fixture=bad' 'ENTRYPOINT ["sh", "-c", "exit 1"]' > "$fixture/image/Dockerfile"
 docker build -q -t "$bad" "$fixture/image" >/dev/null
@@ -68,4 +69,21 @@ if CANDIDATE_WORKER="$bad" bash "$root/deploy-hostinger-learning-worker-only.sh"
 fi
 grep -q 'Previous learning worker restored' "$fixture/failure.log"
 [[ $(docker inspect -f '{{.Image}}' "$("${c[@]}" ps -q learning-worker)") == "$(docker image inspect -f '{{.Id}}' "$candidate")" ]]
+
+# Exercise the reconstructed rollback branch with a synthetic verifier. The
+# real verifier is separately exercised against the reconstructed worker.
+running=$("${c[@]}" ps -q learning-worker)
+missing_image=$(docker inspect -f '{{.Image}}' "$running")
+docker export "$running" | docker import --change 'ENTRYPOINT ["sh","-c","echo learning_worker_started; exec sleep 600"]' - "$reconstructed" >/dev/null
+fallback=$(docker image inspect -f '{{.Id}}' "$reconstructed")
+printf '#!/bin/sh\nexit 0\n' > "$fixture/deploy/scripts/verify-learning-recovery-image.sh"
+docker image rm -f "$missing_image" >/dev/null
+printf '%s\n' 'FROM redis:7-alpine' "LABEL codex.baseline=$fallback" 'ENTRYPOINT ["sh", "-c", "exit 1"]' > "$fixture/image/Dockerfile"
+docker build -q -t "$bad" "$fixture/image" >/dev/null
+if EXPECTED_RUNNING_IMAGE="$missing_image" RECONSTRUCTED_ROLLBACK="$reconstructed" CANDIDATE_WORKER="$bad" bash "$root/deploy-hostinger-learning-worker-only.sh" > "$fixture/reconstructed.log" 2>&1; then
+  echo 'Expected invalid candidate with reconstructed rollback to fail' >&2; exit 1
+fi
+grep -q 'Reconstructed learning worker started' "$fixture/reconstructed.log"
+[[ $(docker inspect -f '{{.Image}}' "$("${c[@]}" ps -q learning-worker)") == "$fallback" ]]
+grep -q rolled_back_reconstructed "$fixture"/backups/learning-worker-release.*/state
 echo LEARNING_WORKER_RELEASE_AND_ROLLBACK_OK

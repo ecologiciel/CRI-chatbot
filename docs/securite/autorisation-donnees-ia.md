@@ -39,3 +39,15 @@ En cas de doute sur le droit de transmettre un document, ne pas le valider et
 solliciter le responsable de l'institution. Les modèles de politique de
 confidentialité du dépôt sont des brouillons et ne doivent pas être publiés en
 l'état.
+
+## Médias WhatsApp
+
+Dans les versions où cette mesure est déployée, le traitement des images et
+messages audio par le modèle multimodal est neutralisé : les nouveaux médias ne
+sont ni téléchargés ni transmis à Gemini par ce parcours ; l'utilisateur est
+invité à envoyer une question écrite. Cela ne supprime pas les médias déjà
+stockés ni ceux conservés par Meta. Le canal WhatsApp n'a pas été validé de bout
+ en bout. Sa réactivation multimodale exige notamment une politique propre à
+l'institution, l'information des utilisateurs, des autorisations vérifiables et
+des tests de bout en bout. Les messages textuels restent soumis à leur propre
+politique de traitement.

@@ -88,6 +88,11 @@ MIME_TO_EXT: dict[str, str] = {
 MAX_SIZE_IMAGE = 16 * 1024 * 1024  # 16 MB
 MAX_SIZE_AUDIO = 25 * 1024 * 1024  # 25 MB
 
+# Raw audio and images can contain personal or confidential information. Keep
+# external multimodal analysis disabled until an institution-specific policy,
+# end-user notice and consent/authorization flow have been implemented and tested.
+EXTERNAL_MEDIA_ANALYSIS_ENABLED = False
+
 # ---------------------------------------------------------------------------
 # Gemini prompts (no PII, CRI institutional tone)
 # ---------------------------------------------------------------------------
@@ -161,6 +166,15 @@ class WhatsAppMediaHandler:
                 minio_path="",
                 media_type="unsupported",
                 analysis=f"Format non supporté: {clean_mime}",
+                success=False,
+            )
+
+        if not EXTERNAL_MEDIA_ANALYSIS_ENABLED:
+            return MediaResult(
+                extracted_text="",
+                minio_path="",
+                media_type=media_type,
+                analysis="Analyse du média indisponible",
                 success=False,
             )
 
@@ -369,6 +383,10 @@ class WhatsAppMediaHandler:
 
         On failure, logs a warning and returns empty string (graceful degradation).
         """
+        # Keep the provider boundary closed even if a future caller bypasses
+        # process_media. No tenant or end-user authorization flow exists yet.
+        if not EXTERNAL_MEDIA_ANALYSIS_ENABLED:
+            return ""
         prompt = IMAGE_PROMPT if media_type == "image" else AUDIO_PROMPT
 
         try:

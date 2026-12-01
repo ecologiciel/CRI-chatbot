@@ -16,6 +16,7 @@ from app.schemas.rag_evaluation import (
     RAGEvaluationRunResponse,
 )
 from app.services.rag.evaluation import (
+    EvaluationCapacityError,
     EvaluationInProgressError,
     EvaluationLockLostError,
     get_rag_evaluation_service,
@@ -103,6 +104,8 @@ async def run_evaluation(
         raise HTTPException(status_code=409, detail="Une évaluation est déjà en cours pour cette institution.") from None
     except EvaluationLockLostError:
         raise HTTPException(status_code=503, detail="Évaluation interrompue : consultez les résultats enregistrés.") from None
+    except EvaluationCapacityError:
+        raise HTTPException(status_code=503, detail="Capacité d’évaluation atteinte. Réessayez plus tard.") from None
 
 
 @router.get("/runs", response_model=list[RAGEvaluationRunResponse])

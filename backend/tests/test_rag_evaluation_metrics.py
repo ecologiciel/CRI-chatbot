@@ -13,6 +13,41 @@ from app.services.rag.evaluation import RAGEvaluationService
 
 
 @pytest.mark.asyncio
+async def test_local_capacity_rejects_excess_and_releases_cancelled_slot():
+    from app.services.rag.evaluation import EvaluationCapacityError
+
+    service = RAGEvaluationService()
+    entered = 0
+    all_entered = asyncio.Event()
+    async def hold(*args):
+        nonlocal entered
+        entered += 1
+        if entered == 4:
+            all_entered.set()
+        await asyncio.sleep(60)
+    with patch.object(service, "_run_with_lock", side_effect=hold), \
+         patch("app.services.rag.evaluation.CAPACITY_WAIT_SECONDS", 0.02):
+        tasks = [asyncio.create_task(service.run(MagicMock(), None)) for _ in range(4)]
+        try:
+            await asyncio.wait_for(all_entered.wait(), 2)
+            with pytest.raises(EvaluationCapacityError):
+                await service.run(MagicMock(), None)
+            tasks[0].cancel()
+            await asyncio.gather(tasks[0], return_exceptions=True)
+            replacement = asyncio.create_task(service.run(MagicMock(), None))
+            tasks.append(replacement)
+            for _ in range(20):
+                if entered == 5:
+                    break
+                await asyncio.sleep(0.01)
+            assert entered == 5
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_silent_lock_connection_timeout_cancels_local_work():
     from app.services.rag.evaluation import EvaluationLockLostError
 

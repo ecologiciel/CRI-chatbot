@@ -24,6 +24,8 @@ RETRIEVAL_TIMEOUT_SECONDS = 35.0
 EVALUATION_BUDGET_SECONDS = 80.0
 LOCK_CHECK_INTERVAL_SECONDS = 1.0
 LOCK_CHECK_TIMEOUT_SECONDS = 2.0
+MAX_LOCAL_EVALUATIONS = 4
+CAPACITY_WAIT_SECONDS = 0.1
 
 
 class EvaluationInProgressError(Exception):
@@ -34,8 +36,27 @@ class EvaluationLockLostError(Exception):
     """The database session holding the evaluation lock became unavailable."""
 
 
+class EvaluationCapacityError(Exception):
+    """This API process has no free evaluation slot."""
+
+
 class RAGEvaluationService:
+    def __init__(self) -> None:
+        self._slots = asyncio.Semaphore(MAX_LOCAL_EVALUATIONS)
+
     async def run(self, tenant: TenantContext, triggered_by: uuid.UUID | None) -> RAGEvaluationRun:
+        # Each evaluation needs a dedicated lock connection as well as other
+        # database connections; bound concurrency before acquiring either.
+        try:
+            await asyncio.wait_for(self._slots.acquire(), timeout=CAPACITY_WAIT_SECONDS)
+        except TimeoutError:
+            raise EvaluationCapacityError() from None
+        try:
+            return await self._run_with_lock(tenant, triggered_by)
+        finally:
+            self._slots.release()
+
+    async def _run_with_lock(self, tenant: TenantContext, triggered_by: uuid.UUID | None) -> RAGEvaluationRun:
         # Transaction-scoped advisory lock: PostgreSQL releases it on session
         # failure or cancellation, including across multiple API processes.
         digest = hashlib.blake2b(str(tenant.id).encode(), digest_size=8,

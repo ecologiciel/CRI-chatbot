@@ -307,6 +307,7 @@ class AuthService:
         self,
         refresh_token_jti: str,
         admin_id: str | None = None,
+        refresh_session_id: str | None = None,
     ) -> None:
         """Invalidate refresh token and active session on logout.
 
@@ -314,14 +315,15 @@ class AuthService:
             refresh_token_jti: The jti of the refresh token to invalidate.
             admin_id: UUID string of the admin (invalidates access session too).
         """
-        await JWTManager.invalidate_refresh_token(refresh_token_jti)
-
-        # Also invalidate the access token session (Phase 2)
-        if admin_id:
+        if admin_id and refresh_session_id:
             from app.services.auth.session_manager import get_session_manager
 
             session_mgr = get_session_manager()
-            await session_mgr.invalidate_session(admin_id)
+            await session_mgr.invalidate_matching_refresh_session(
+                admin_id, refresh_token_jti, refresh_session_id
+            )
+        else:
+            await JWTManager.invalidate_refresh_token(refresh_token_jti)
 
         self.logger.info("logout", jti=refresh_token_jti, admin_id=admin_id)
 

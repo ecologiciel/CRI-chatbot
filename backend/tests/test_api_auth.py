@@ -328,7 +328,7 @@ class TestLogoutEndpoint:
             with (
                 patch(
                     "app.api.v1.auth.JWTManager.verify_token",
-                    return_value={"type": "refresh", "jti": refresh_jti, "sub": payload.sub},
+                    return_value={"type": "refresh", "jti": refresh_jti, "sub": payload.sub, "sid": "session-fixture"},
                 ),
                 patch("app.api.v1.auth.AuthService") as MockAuthService,
             ):

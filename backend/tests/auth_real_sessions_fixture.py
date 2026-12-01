@@ -67,6 +67,19 @@ async def main():
             assert logout.status_code == 204
             still_active = await client.get("/auth/me", headers={"Authorization": "Bearer " + rotated["access_token"]})
             assert still_active.status_code == 200
+            old_login = await client.post("/auth/login", json={"email": "fixture0@example.com", "password": "Fixture-password-42!"})
+            assert old_login.status_code == 200
+            old_tokens = old_login.json()
+            stale = JWTManager.verify_token(old_tokens["refresh_token"])
+            new_login = await client.post("/auth/login", json={"email": "fixture0@example.com", "password": "Fixture-password-42!"})
+            assert new_login.status_code == 200
+            new_tokens = new_login.json()
+            # Simulate a logout already authorized before a newer login won.
+            await AuthService().logout(stale["jti"], admin_id=stale["sub"], refresh_session_id=stale["sid"])
+            assert not await JWTManager.is_refresh_token_valid(stale["jti"])
+            assert (await client.get("/auth/me", headers={"Authorization": "Bearer " + new_tokens["access_token"]})).status_code == 200
+            assert (await client.post("/auth/refresh", json={"refresh_token": new_tokens["refresh_token"]})).status_code == 200
+        print("PASS: delayed logout cannot revoke a newer session of the same account")
         print("PASS: real PostgreSQL/Redis HTTP sessions reject cross-account logout and preserve the other account")
     finally:
         await close_redis()

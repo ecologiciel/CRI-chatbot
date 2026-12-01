@@ -120,9 +120,12 @@ async def logout(
     jti = payload.get("jti")
     if not jti:
         raise AuthenticationError("Invalid token: missing jti")
+    sid = payload.get("sid")
+    if not isinstance(sid, str) or not sid:
+        raise AuthenticationError("Invalid token: missing session")
 
     service = AuthService()
-    await service.logout(jti, admin_id=admin.sub)
+    await service.logout(jti, admin_id=admin.sub, refresh_session_id=sid)
 
     logger.info("admin_logout", admin_id=admin.sub)
     return Response(status_code=204)

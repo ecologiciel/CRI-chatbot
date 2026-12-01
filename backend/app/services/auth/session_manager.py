@@ -36,6 +36,15 @@ _ACCESS_TOKEN_TTL = 1800  # 30 min — matches JWT access token lifetime
 _LAST_LOGIN_TTL = 86400  # 24 h
 _ALERT_WINDOW_SECONDS = 300  # 5 min — suspicious IP detection window
 
+_LOGOUT_IF_SAME_SESSION = """
+redis.call('DEL', KEYS[1])
+if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
+local active = redis.call('GET', KEYS[3])
+if active then redis.call('SETEX', 'auth:revoked:' .. active, ARGV[2], 'revoked') end
+redis.call('DEL', KEYS[2], KEYS[3], KEYS[4], KEYS[5])
+return 1
+"""
+
 
 class SessionManager:
     """Manage advanced admin sessions with integrity controls.
@@ -46,6 +55,21 @@ class SessionManager:
 
     def __init__(self, redis_client) -> None:  # noqa: ANN001
         self._redis = redis_client
+
+    async def invalidate_matching_refresh_session(
+        self, admin_id: str, refresh_jti: str, session_id: str
+    ) -> bool:
+        """Invalidate the token and only the session bound to its signed ID."""
+        prefix = f"{_SESSION_PREFIX}:{admin_id}"
+        invalidated = await self._redis.eval(
+            _LOGOUT_IF_SAME_SESSION, 5,
+            f"auth:refresh_token:{refresh_jti}", f"{prefix}:refresh_session",
+            f"{prefix}:active", f"{prefix}:ip", f"{prefix}:refresh_ip",
+            session_id, _ACCESS_TOKEN_TTL,
+        )
+        if invalidated:
+            ACTIVE_SESSIONS.labels(tenant="").dec()
+        return bool(invalidated)
 
     # ── Public API ──────────────────────────────────────────────
 

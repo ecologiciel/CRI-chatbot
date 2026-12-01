@@ -51,7 +51,7 @@ export function RAGEvaluationTab() {
         </div>
         <Button size="sm" disabled={runEvaluation.isPending} onClick={() => runEvaluation.mutate(undefined, {
           onSuccess: () => toast.success("Évaluation terminée"),
-          onError: () => toast.error("Impossible de lancer l’évaluation"),
+          onError: () => toast.error("Résultat inconnu : consultez la dernière évaluation avant de relancer."),
         })}>
           {runEvaluation.isPending ? <Loader2 className="h-4 w-4 me-2 animate-spin" /> : <Play className="h-4 w-4 me-2" />} Lancer
         </Button>

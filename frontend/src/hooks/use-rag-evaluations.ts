@@ -42,6 +42,8 @@ export function useRunRAGEvaluation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () => api.post<RAGEvaluationRun>("/kb/evaluations/runs"),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["rag-evaluation-runs"] }),
+    // A failed HTTP request may still have started a run or persisted partial
+    // results. Refresh in both cases before the operator decides to retry.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["rag-evaluation-runs"] }),
   });
 }

@@ -16,7 +16,7 @@ const results=[{case_id:'failed',skipped_reason:'retrieval_error'},
  {case_id:'unattempted',skipped_reason:'retrieval_failure_limit'},
  {case_id:'invalid',skipped_reason:'invalid_or_unavailable_labels'}];
 export const useRAGEvaluationCases=()=>({data:cases});
-export const useRAGEvaluationRuns=()=>({data:[{metrics:{skipped_cases:3,invalid_label_cases:1,retrieval_failed_cases:1,not_attempted_cases:1,case_results:results}}]});
+export const useRAGEvaluationRuns=()=>({data:[{metrics:location.search?{status:'running',processed_cases:1,case_results:results.slice(0,1)}:{skipped_cases:3,invalid_label_cases:1,retrieval_failed_cases:1,not_attempted_cases:1,case_results:results}}]});
 export const useCreateRAGEvaluationCase=()=>({}); export const useDeleteRAGEvaluationCase=()=>({}); export const useRunRAGEvaluation=()=>({});`,
   documents: `export const useDocuments=()=>({data:{items:[],total:0}})`,
   button: `import React from 'react'; export function Button({children,size,variant,...props}){return <button {...props}>{children}</button>}`,
@@ -43,5 +43,10 @@ test('evaluation separates failures, unattempted cases and invalid labels', asyn
   assert.match(content,/Question non tentée après plusieurs erreurs de recherche/);
   assert.match(content,/Question ignorée : étiquette invalide/);
   assert(!content.includes('3 question(s) ignorée(s)'));
+  await page.goto(`http://127.0.0.1:${server.address().port}/?incomplete`);
+  await page.getByText(/Évaluation en cours ou interrompue/).waitFor();
+  const partial=await page.locator('body').innerText();
+  assert.match(partial,/1 question\(s\) enregistrée\(s\)/);
+  assert.match(partial,/Les résultats sont incomplets/);
  } finally { if(browser) await browser.close(); await new Promise(resolve=>server.close(resolve)); }
 });

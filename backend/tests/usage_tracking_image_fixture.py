@@ -38,11 +38,16 @@ async def main():
         except EmbeddingError as exc:
             assert "usage accounting unavailable" in str(exc) and "synthetic-secret" not in str(exc)
         assert client.aio.models.embed_content.await_count == 1
+        pipe.execute.side_effect = None
+        pipe.execute.return_value = [1, 1, True]
+        successful = await service.embed(EmbeddingRequest(texts=["fixture"]), tenant)
+        assert len(successful.embeddings) == 1
     if mode == "api":
         content = MagicMock(text="synthetic answer", usage_metadata=None)
         content.candidates = [MagicMock(finish_reason=MagicMock(name="STOP"))]
         content.candidates[0].finish_reason.name = "STOP"
         client.aio.models.generate_content = AsyncMock(return_value=content)
+        pipe.execute.side_effect = RuntimeError("synthetic-secret")
         with patch("app.services.ai.gemini.genai.Client", return_value=client), \
              patch("app.services.ai.gemini.get_redis", return_value=redis):
             from app.services.ai.gemini import GeminiService
@@ -53,6 +58,9 @@ async def main():
             except GeminiError as exc:
                 assert "usage accounting unavailable" in str(exc) and "synthetic-secret" not in str(exc)
             assert client.aio.models.generate_content.await_count == 1
+            pipe.execute.side_effect = None
+            answer = await service.generate(GeminiRequest(contents="fixture"), tenant)
+            assert answer.text == "synthetic answer"
     print(f"PASS: {mode} synthetic accounting errors are distinct and not retried")
 
 

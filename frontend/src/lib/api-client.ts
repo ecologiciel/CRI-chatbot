@@ -81,6 +81,7 @@ const API_PREFIX = "/api/v1";
 export class ApiClient {
   private config: ApiClientConfig;
   private refreshPromise: Promise<boolean> | null = null;
+  private refreshAccessToken: string | null = null;
 
   constructor(config: ApiClientConfig) {
     this.config = config;
@@ -107,10 +108,12 @@ export class ApiClient {
 
     const headers = new Headers(options.headers);
     let initialTenantId: string | null = null;
+    let initialAccessToken: string | null = null;
 
     if (!skipAuth) {
       const token = this.config.getAccessToken();
       if (token) {
+        initialAccessToken = token;
         headers.set("Authorization", `Bearer ${token}`);
         const tenantId = requestTenantId(token);
         initialTenantId = tenantId;
@@ -128,7 +131,7 @@ export class ApiClient {
 
     // ── 401 → attempt token refresh then retry once ──
     if (response.status === 401 && !skipAuth) {
-      const refreshed = await this.tryRefresh();
+      const refreshed = await this.tryRefresh(initialAccessToken);
       if (refreshed) {
         // Retry with new token
         const retryHeaders = new Headers(options.headers);
@@ -157,7 +160,9 @@ export class ApiClient {
         return retryResponse.json() as Promise<T>;
       }
       // Refresh failed — force logout
-      this.config.onAuthFailure();
+      // Do not log out a different session that became active while this
+      // request was awaiting its response.
+      if (this.config.getAccessToken() === initialAccessToken) this.config.onAuthFailure();
       throw new ApiError(401, "AuthenticationError", "Session expired");
     }
 
@@ -187,23 +192,30 @@ export class ApiClient {
 
   // ── Token refresh (mutex) ───────────────────────────────────────────────
 
-  private async tryRefresh(): Promise<boolean> {
+  private async tryRefresh(expectedAccessToken: string | null): Promise<boolean> {
+    if (!expectedAccessToken || this.config.getAccessToken() !== expectedAccessToken) return false;
     // If a refresh is already in-flight, wait for it
-    if (this.refreshPromise) {
+    if (this.refreshPromise && this.refreshAccessToken === expectedAccessToken) {
       return this.refreshPromise;
     }
 
-    this.refreshPromise = this.doRefresh();
+    const pending = this.doRefresh();
+    this.refreshPromise = pending;
+    this.refreshAccessToken = expectedAccessToken;
     try {
-      return await this.refreshPromise;
+      return await pending;
     } finally {
-      this.refreshPromise = null;
+      if (this.refreshPromise === pending) {
+        this.refreshPromise = null;
+        this.refreshAccessToken = null;
+      }
     }
   }
 
   private async doRefresh(): Promise<boolean> {
+    const previousAccessToken = this.config.getAccessToken();
     const refreshToken = this.config.getRefreshToken();
-    if (!refreshToken) return false;
+    if (!refreshToken || !previousAccessToken) return false;
 
     try {
       const url = `${this.config.baseUrl}${API_PREFIX}/auth/refresh`;
@@ -216,6 +228,14 @@ export class ApiClient {
       if (!response.ok) return false;
 
       const data = (await response.json()) as AuthTokenResponse;
+      // Another tab or login may have changed the active identity while the
+      // request was in flight. Never replay a request under a different user.
+      if (this.config.getAccessToken() !== previousAccessToken || this.config.getRefreshToken() !== refreshToken) return false;
+      const previous = decodeJwtPayload(previousAccessToken);
+      const next = decodeJwtPayload(data.access_token);
+      if (typeof previous.sub !== "string" || !previous.sub || previous.sub !== next.sub ||
+          typeof previous.role !== "string" || previous.role !== next.role ||
+          (previous.tenant_id ?? null) !== (next.tenant_id ?? null)) return false;
       this.config.setTokens(data.access_token, data.refresh_token);
       return true;
     } catch {

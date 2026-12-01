@@ -26,6 +26,7 @@ const AuthContext = React.createContext<AuthContextValue | null>(null);
 // ---------------------------------------------------------------------------
 
 const REFRESH_TOKEN_KEY = "cri_refresh_token";
+const RESTORE_BLOCKED_KEY = "cri_session_restore_blocked";
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -36,6 +37,7 @@ const API_BASE_URL =
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Access token lives in a ref (memory only — never localStorage)
   const accessTokenRef = React.useRef<string | null>(null);
+  const ownedRefreshTokenRef = React.useRef<string | null>(null);
 
   const [admin, setAdmin] = React.useState<Admin | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
@@ -46,12 +48,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const getRefreshToken = React.useCallback(() => {
     if (typeof window === "undefined") return null;
-    return localStorage.getItem(REFRESH_TOKEN_KEY);
+    const owned = ownedRefreshTokenRef.current;
+    return owned && localStorage.getItem(REFRESH_TOKEN_KEY) === owned ? owned : null;
   }, []);
 
   const setTokens = React.useCallback(
     (access: string, refresh: string) => {
       accessTokenRef.current = access;
+      ownedRefreshTokenRef.current = refresh;
       if (typeof window !== "undefined") {
         localStorage.setItem(REFRESH_TOKEN_KEY, refresh);
       }
@@ -62,8 +66,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const clearTokens = React.useCallback(() => {
     accessTokenRef.current = null;
     if (typeof window !== "undefined") {
-      localStorage.removeItem(REFRESH_TOKEN_KEY);
+      const shared = localStorage.getItem(REFRESH_TOKEN_KEY);
+      if (ownedRefreshTokenRef.current && shared && shared !== ownedRefreshTokenRef.current) {
+        // A different tab replaced the shared session. Do not silently adopt
+        // that account after this tab reloads to the login screen.
+        sessionStorage.setItem(RESTORE_BLOCKED_KEY, "1");
+      }
+      if (ownedRefreshTokenRef.current && shared === ownedRefreshTokenRef.current) {
+        localStorage.removeItem(REFRESH_TOKEN_KEY);
+      }
     }
+    ownedRefreshTokenRef.current = null;
     clearSelectedTenant();
     setAdmin(null);
   }, []);
@@ -95,16 +108,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
 
     async function restoreSession() {
+      if (sessionStorage.getItem(RESTORE_BLOCKED_KEY)) {
+        setIsLoading(false);
+        return;
+      }
       const storedRefresh = localStorage.getItem(REFRESH_TOKEN_KEY);
       if (!storedRefresh) {
         setIsLoading(false);
         return;
       }
+      ownedRefreshTokenRef.current = storedRefresh;
 
       try {
         // Attempt to refresh the access token
         const tokens = await apiClient.refreshToken(storedRefresh);
         if (cancelled) return;
+        if (localStorage.getItem(REFRESH_TOKEN_KEY) !== storedRefresh) {
+          sessionStorage.setItem(RESTORE_BLOCKED_KEY, "1");
+          ownedRefreshTokenRef.current = null;
+          return;
+        }
 
         setTokens(tokens.access_token, tokens.refresh_token);
 
@@ -136,6 +159,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = React.useCallback(
     async (credentials: LoginCredentials) => {
       const tokens = await apiClient.login(credentials);
+      sessionStorage.removeItem(RESTORE_BLOCKED_KEY);
       clearSelectedTenant();
       setTokens(tokens.access_token, tokens.refresh_token);
 
@@ -149,7 +173,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // ── Logout ──────────────────────────────────────────────────────────────
 
   const logout = React.useCallback(async () => {
-    const refreshToken = getRefreshToken();
+    // Revoke this tab's token, never a replacement written by another tab.
+    const refreshToken = ownedRefreshTokenRef.current;
     try {
       if (refreshToken) {
         await apiClient.logout(refreshToken);
@@ -161,7 +186,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Clear in-memory query data before another account signs in.
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     window.location.assign(`${process.env.NEXT_PUBLIC_BASE_PATH || ""}/login`);
-  }, [apiClient, getRefreshToken, clearTokens]);
+  }, [apiClient, clearTokens]);
 
   // ── Context value ───────────────────────────────────────────────────────
 

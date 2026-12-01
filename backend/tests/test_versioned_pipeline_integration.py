@@ -277,6 +277,11 @@ async def test_reindex_failure_preserves_published_search():
                                 language="fr",
                                 status=KBDocumentStatus.indexed,
                                 active_index_version=1,
+                                validated_at=datetime.now(UTC),
+                                validated_by=uuid.uuid4(),
+                                source_authority="Institution fixture",
+                                source_reference="Reference fixture",
+                                source_version="v1",
                             )
                         )
                         await session.flush()

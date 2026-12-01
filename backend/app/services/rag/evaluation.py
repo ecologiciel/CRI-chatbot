@@ -26,6 +26,10 @@ LOCK_CHECK_INTERVAL_SECONDS = 1.0
 LOCK_CHECK_TIMEOUT_SECONDS = 2.0
 MAX_LOCAL_EVALUATIONS = 4
 CAPACITY_WAIT_SECONDS = 0.1
+GLOBAL_EVALUATION_SLOTS = 4
+# Two-integer advisory locks have a distinct PostgreSQL namespace from the
+# single-bigint lock used for each tenant.
+EVALUATION_SLOT_LOCK_NAMESPACE = 1129466194
 
 
 class EvaluationInProgressError(Exception):
@@ -68,6 +72,16 @@ class RAGEvaluationService:
             )
             if not acquired:
                 raise EvaluationInProgressError()
+            global_slot = False
+            for slot in range(GLOBAL_EVALUATION_SLOTS):
+                global_slot = await lock_session.scalar(
+                    text("SELECT pg_try_advisory_xact_lock(:namespace, :slot)"),
+                    {"namespace": EVALUATION_SLOT_LOCK_NAMESPACE, "slot": slot},
+                )
+                if global_slot:
+                    break
+            if not global_slot:
+                raise EvaluationCapacityError()
             worker = asyncio.create_task(self._run_locked(tenant, triggered_by))
             try:
                 while True:

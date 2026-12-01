@@ -2,7 +2,7 @@
 import asyncio
 import os
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.core.exceptions import RetrievalError
 from app.core.tenant import TenantContext
 from app.services.rag.evaluation import (
+    EVALUATION_SLOT_LOCK_NAMESPACE,
+    EvaluationCapacityError,
     EvaluationInProgressError,
     EvaluationLockLostError,
     RAGEvaluationService,
@@ -80,6 +82,24 @@ async def main():
             assert await service.run(alpha, None) == "alpha"
         print("PASS: concurrent run blocked per tenant; cancellation releases PostgreSQL lock")
 
+        async with AsyncExitStack() as stack:
+            held = []
+            for slot in range(4):
+                conn = await stack.enter_async_context(engine.connect())
+                await conn.execute(text("SELECT pg_advisory_xact_lock(:namespace, :slot)"),
+                                   {"namespace": EVALUATION_SLOT_LOCK_NAMESPACE, "slot": slot})
+                held.append(conn)
+            with patch.object(TenantContext, "db_session", scoped), \
+                 patch.object(service, "_run_locked", new=AsyncMock(return_value="allowed")):
+                try:
+                    await service.run(alpha, None)
+                    raise AssertionError("Global capacity was not enforced")
+                except EvaluationCapacityError:
+                    pass
+                await held[0].rollback()
+                assert await service.run(alpha, None) == "allowed"
+        print("PASS: shared PostgreSQL slots reject and release global capacity")
+
         lock_lost_started = asyncio.Event()
         worker_cancelled = asyncio.Event()
         async def hold_until_connection_dies(tenant, _admin):
@@ -95,7 +115,7 @@ async def main():
             await asyncio.wait_for(lock_lost_started.wait(), timeout=5)
             async with engine.begin() as conn:
                 pid = (await conn.execute(text("""SELECT pid FROM pg_locks
-                    WHERE locktype='advisory' AND granted AND database=(SELECT oid FROM pg_database
+                    WHERE locktype='advisory' AND objsubid=1 AND granted AND database=(SELECT oid FROM pg_database
                     WHERE datname=current_database())"""))).scalar_one()
                 await conn.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": pid})
             try:

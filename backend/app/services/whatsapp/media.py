@@ -7,10 +7,12 @@ and analyzes with Gemini 2.5 Flash (image description/OCR, audio transcription).
 from __future__ import annotations
 
 import re
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from io import BytesIO
+from typing import cast
 from urllib.parse import urlsplit
 
 import httpx
@@ -305,7 +307,9 @@ class WhatsAppMediaHandler:
                     if resp.headers.get("content-encoding", "identity").lower() != "identity":
                         raise WhatsAppMediaError("Unsupported media content encoding")
                     content = bytearray()
-                    async with aclosing(resp.aiter_raw()) as stream:
+                    async with aclosing(
+                        cast(AsyncGenerator[bytes, None], resp.aiter_raw())
+                    ) as stream:
                         async for chunk in stream:
                             if len(content) + len(chunk) > max_size:
                                 raise MediaTooLargeError("Media size limit exceeded")

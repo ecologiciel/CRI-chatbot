@@ -158,7 +158,9 @@ async def execute_agent_reply(
                 sender_id=variants[0],
                 session=session,
             )
-            if not hmac.compare_digest(fingerprint, identity[5]):
+            if not isinstance(identity[5], str) or not hmac.compare_digest(
+                fingerprint, identity[5]
+            ):
                 raise AgentReplyPreconditionError("Destinataire modifié")
             event = (
                 await session.execute(

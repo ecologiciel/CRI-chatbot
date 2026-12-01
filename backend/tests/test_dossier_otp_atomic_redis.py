@@ -413,9 +413,9 @@ async def test_replaced_session_cannot_validate_and_token_is_not_stored(environm
     assert 0 < await redis.ttl(key) <= 10
     assert await service.validate_dossier_session(PHONE, second, tenant)
     assert await redis.ttl(key) > 1700
-    assert not await service.invalidate_session(PHONE, tenant, expected_token=first)
+    assert not await service.invalidate_session_if_matches(PHONE, tenant, expected_token=first)
     assert await service.validate_dossier_session(PHONE, second, tenant)
-    assert await service.invalidate_session(PHONE, tenant, expected_token=second)
+    assert await service.invalidate_session_if_matches(PHONE, tenant, expected_token=second)
     assert not await service.validate_dossier_session(PHONE, second, tenant)
 
 

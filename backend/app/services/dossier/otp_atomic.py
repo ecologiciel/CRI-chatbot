@@ -17,6 +17,7 @@ from app.core.config import get_settings
 from app.core.exceptions import RateLimitExceededError
 from app.core.metrics import OTP_ATTEMPTS, OTP_FAILURES, OTP_SUCCESS, RATE_LIMIT_TRIGGERED
 from app.core.redis import get_redis
+from app.core.tenant import TenantContext
 from app.core.tracking_identity import subject_key
 from app.schemas.audit import AuditLogCreate
 from app.services.audit.service import get_audit_service
@@ -310,7 +311,11 @@ class AtomicDossierOTPService(DossierOTPService):
             == 1
         )
 
-    async def invalidate_session(self, phone, tenant, *, expected_token):
+    async def invalidate_session(self, phone: str, tenant: TenantContext) -> None:
+        """Reject the inherited unconditional-delete interface for atomic sessions."""
+        raise RuntimeError("Atomic session invalidation requires the expected token")
+
+    async def invalidate_session_if_matches(self, phone, tenant, *, expected_token):
         if not isinstance(expected_token, str) or not _SESSION.fullmatch(expected_token):
             return False
         digest = self._digest(phone, expected_token, tenant, purpose=b"dossier-session-v1")

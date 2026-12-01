@@ -46,7 +46,7 @@ async def availability(
     A heartbeat is not proof of successful message processing or delivery.
     """
     enabled = get_settings().whatsapp_durable_inbox_enabled
-    result = {
+    result: dict[str, object] = {
         "intake_enabled": enabled,
         "worker_seen": None,
         "pending_messages": None,

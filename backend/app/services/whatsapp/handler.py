@@ -520,12 +520,18 @@ class MessageHandler:
                             tenant, conversation.id
                         ) as allowed:
                             if allowed:
+                                feedback_intent = result.get("intent")
+                                feedback_language = result.get("language")
                                 await FeedbackCollector(self._sender).collect(
                                     {
                                         "channel": "whatsapp",
                                         "phone": phone,
-                                        "intent": result.get("intent", ""),
-                                        "language": result.get("language", "fr"),
+                                        "intent": feedback_intent
+                                        if isinstance(feedback_intent, str)
+                                        else "",
+                                        "language": feedback_language
+                                        if isinstance(feedback_language, str)
+                                        else "fr",
                                     },
                                     tenant,
                                 )

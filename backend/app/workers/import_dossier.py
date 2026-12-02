@@ -33,6 +33,7 @@ from sqlalchemy import select, text
 from app.core.arq import DOSSIER_IMPORT_HEARTBEAT, DOSSIER_IMPORT_QUEUE
 from app.core.config import get_settings
 from app.models.enums import SyncSourceType, SyncStatus, TenantStatus
+from app.scripts.worker_heartbeat import heartbeat_key
 
 logger = structlog.get_logger()
 
@@ -729,7 +730,7 @@ def _get_redis_settings() -> RedisSettings:
 class WorkerSettings:
     """ARQ worker configuration for dossier import."""
     health_check_interval = 30
-    health_check_key = "platform:worker:dossier-import:heartbeat-v1"
+    health_check_key = heartbeat_key("dossier-import")
 
     functions = [task_import_dossier, task_watch_import_folder]
     queue_name = DOSSIER_IMPORT_QUEUE

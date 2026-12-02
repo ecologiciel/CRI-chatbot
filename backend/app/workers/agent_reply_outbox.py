@@ -18,6 +18,7 @@ from app.core.config import get_settings
 from app.core.database import get_session_factory
 from app.models.audit import AuditLog
 from app.models.tenant import Tenant
+from app.scripts.worker_heartbeat import heartbeat_key
 from app.services.crypto.versioned_envelope import VersionedEnvelopeService
 from app.services.escalation.reply_execution import (
     AgentReplyPreconditionError,
@@ -114,7 +115,7 @@ async def recover_expired_replies(ctx: dict) -> int:
 
 class WorkerSettings:
     health_check_interval = 30
-    health_check_key = "platform:worker:agent-reply:heartbeat-v1"
+    health_check_key = heartbeat_key("agent-reply")
     functions: list = []
     cron_jobs = [
         cron(drain_replies, second={0, 10, 20, 30, 40, 50}),

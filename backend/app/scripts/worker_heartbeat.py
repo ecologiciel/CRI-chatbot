@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import sys
 
 import redis
@@ -15,7 +16,7 @@ WORKERS = frozenset({
 def heartbeat_key(worker: str) -> str:
     if worker not in WORKERS:
         raise ValueError("Unknown worker")
-    return f"platform:worker:{worker}:heartbeat-v1"
+    return f"platform:worker:{worker}:{socket.gethostname()}:heartbeat-v1"
 
 
 def check(client, worker: str) -> bool:

@@ -23,6 +23,7 @@ from app.core.exceptions import IngestionError
 from app.core.ingestion_errors import MALWARE
 from app.models.enums import KBDocumentStatus
 from app.models.kb import KBDocument
+from app.scripts.worker_heartbeat import heartbeat_key
 from app.services.antivirus import MalwareDetectedError
 from app.services.rag.extractors import extract_document
 from app.services.rag.remote_extraction import extract_remotely
@@ -333,7 +334,7 @@ def _get_redis_settings() -> RedisSettings:
 class WorkerSettings:
     """ARQ worker configuration."""
     health_check_interval = 30
-    health_check_key = "platform:worker:ingestion:heartbeat-v1"
+    health_check_key = heartbeat_key("ingestion")
 
     functions = [ingest_document_task, reindex_document_task]
     cron_jobs = [cron(recover_stale_ingestions, minute={0, 10, 20, 30, 40, 50})]

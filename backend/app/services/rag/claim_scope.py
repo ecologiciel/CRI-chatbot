@@ -21,6 +21,7 @@ _FR_SOURCE_RELATION = re.compile(r"\b(?:de|du|des|par)\s+(?:l['’])?$|\bd['’]
 _FR_RELATIVE_NEGATIVE = re.compile(r"^\s*,?\s+qui\s+(?:ne\s+|n['’])")
 _FR_NEGATIVE = re.compile(r"\b(?:ne\s+|n['’])(?:\w+\s+){0,4}(?:fixe|fixent|fixant|prevoit|prevoient|propose|proposent|determine|determinent|publie|publient|applique|appliquent|indique|indiquent|mentionne|mentionnent|facture|facturent|impose|imposent|existe|existent)\s+(?:pas|plus|aucun|aucune|ni)\b")
 _FR_NONE_FIXED = re.compile(r"\b(?:aucun|aucune)\s+(?:\w+\s+){0,7}(?:n['’]est|ne\s+sont|n['’]a)\s+(?:pas\s+)?(?:fixe|fixes|defini|definis|prevu|prevus|etabli|etablis)\b")
+_FR_NONE_APPLIES = re.compile(r"\b(?:aucun|aucune)\s+(?:\w+\s+){0,4}ne\s+s['’]appliqu(?:e|ent)\b")
 _AR_TERMS = re.compile(r"(?:رسوم|رسما|رسم|اسعار|سعر|تعريفات|تعريفة|تعريفه|اجال|اجل|مهلة|مهله|مدد|مدة|مده|تكلفة|تكلفه)")
 _AR_LOCAL = re.compile(r"(?:الوثايق|المستندات|المقتطفات|المعلومات|السياق)\s+(?:المقدمة|المقدمه|المتاحة|المتاحه|المرفقة|المرفقه|المزودة|المزوده|الحالية|الحاليه)")
 _AR_ACTOR = re.compile(r"(?:الموسسة|الهيية|الهيئه|المكتب|الوزارة|\bonssa\b|\bompic\b)")
@@ -49,10 +50,11 @@ def unscoped_global_absence(answer: str) -> bool:
     the same sentence also makes an institution-level negative claim.
     """
     for sentence in _SENTENCE.split(_fold(answer)):
-        if _FR_TERMS.search(sentence) and (_FR_NEGATIVE.search(sentence) or _FR_NONE_FIXED.search(sentence)):
+        passive_absence = _FR_NONE_FIXED.search(sentence) or _FR_NONE_APPLIES.search(sentence)
+        if _FR_TERMS.search(sentence) and (_FR_NEGATIVE.search(sentence) or passive_absence):
             # A bounded first clause must not shield a second passive claim.
             # This may abstain on two separately bounded clauses; be conservative.
-            if _FR_LOCAL.search(sentence) and _FR_NEGATIVE.search(sentence) and _FR_NONE_FIXED.search(sentence):
+            if _FR_LOCAL.search(sentence) and _FR_NEGATIVE.search(sentence) and passive_absence:
                 return True
             if not _FR_LOCAL.search(sentence) or _fr_actor_outside_source_relation(sentence):
                 return True

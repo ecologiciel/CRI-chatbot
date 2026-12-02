@@ -258,7 +258,7 @@ export function UploadModal({ open, onOpenChange }: UploadModalProps) {
           </Button>
           <Button
             onClick={handleSubmit}
-            disabled={!file || !title || !sourceAuthority || !sourceReference || !sourceVersion || !publishedAt || uploadMutation.isPending}
+            disabled={!file || !title || !sourceAuthority || !sourceReference || !sourceVersion || uploadMutation.isPending}
           >
             {uploadMutation.isPending ? (
               <>

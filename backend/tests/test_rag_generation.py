@@ -233,6 +233,16 @@ def test_script_guard_detects_french_word_before_translation_even_if_in_title():
     assert not unexpected_arabic_script("périmètres (نطاقات)", "ما معنى périmètres؟", chunks)
 
 
+def test_capitalized_procedure_translation_is_not_treated_as_a_proper_name():
+    from app.services.rag.language_quality import unexpected_arabic_script
+
+    chunks = [RetrievedChunk(chunk_id="x", document_id="x", score=0.9,
+                             content="Importation et Exportation", metadata={"title": "Guide"})]
+    answer = 'المراقبة في إطار "Importation" (الاستيراد).'
+    assert unexpected_arabic_script(answer, "ما المراقبة عند الدخول؟", chunks)
+    assert not unexpected_arabic_script(answer, "ما معنى Importation؟", chunks)
+
+
 def test_script_guard_detects_latin_attached_to_arabic_even_if_in_title():
     from app.services.rag.language_quality import unexpected_arabic_script
 

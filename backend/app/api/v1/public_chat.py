@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import secrets
 from contextlib import asynccontextmanager
 from datetime import date
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from fastapi import APIRouter, Cookie, HTTPException, Response, status
 from sqlalchemy import or_, select, text
@@ -89,9 +91,28 @@ def _public_citation(source: dict) -> PublicSource:
     """Mask detected identifiers in display metadata before public release."""
     citation = PublicSource.model_validate(source)
     masker = get_pii_masker()
+    url = citation.url
+    if url:
+        decoded = unquote(unquote(url))
+        parsed = urlsplit(decoded)
+        keys = [re.sub(r"[^a-z0-9]", "", key.lower())
+                for part in (parsed.query, parsed.fragment)
+                for key, _ in parse_qsl(part, keep_blank_values=True)]
+        secret_key = any(
+            any(marker in key for marker in (
+                "token", "secret", "credential", "password", "signature",
+                "apikey", "accesskey", "authorization", "session",
+            )) or key in {"key", "auth"}
+            for key in keys
+        )
+        identifiers = any(match.pii_type in {"email", "phone", "cin", "iban", "dossier"}
+                          for match in masker.mask(decoded).pii_found)
+        if secret_key or identifiers:
+            url = None
     return citation.model_copy(update={
         "title": masker.mask(citation.title).masked_text if citation.title else citation.title,
         "section_path": [masker.mask(part).masked_text for part in citation.section_path],
+        "url": url,
     })
 
 

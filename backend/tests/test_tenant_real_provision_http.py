@@ -323,6 +323,25 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 source.status = KBDocumentStatus.indexed
             generation_started.clear()
             finish_generation.clear()
+            metadata_turn = asyncio.create_task(public.post(f"/api/v1/public/{slugs[0]}/messages",
+                json={"message": "Quelle est la source ? PAUSE_TEST", "language": "fr"}))
+            try:
+                await asyncio.wait_for(generation_started.wait(), timeout=10)
+                async with context.db_session() as session:
+                    source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
+                    old_url = source.source_url
+                    source.source_url = "https://example.com/updated-source"
+            finally:
+                finish_generation.set()
+            changed = await asyncio.wait_for(metadata_turn, timeout=10)
+            assert changed.status_code == 200
+            assert changed.json()["answer"] != "Réponse fixture 0"
+            assert changed.json()["sources"] == []
+            async with context.db_session() as session:
+                source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
+                source.source_url = old_url
+            generation_started.clear()
+            finish_generation.clear()
             async with context.db_session() as session:
                 outbound_before = await session.scalar(select(func.count()).select_from(Message).where(Message.direction == MessageDirection.outbound))
             pending = asyncio.create_task(public.post(f"/api/v1/public/{slugs[0]}/messages",

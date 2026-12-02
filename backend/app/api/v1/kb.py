@@ -451,7 +451,13 @@ async def get_document_ai_review(
             raise ResourceNotFoundError("Document introuvable.")
         grant = await session.get(KBDocumentAIGrant, document_id)
         state = "missing" if grant is None else "revoked" if grant.revoked_at else "recorded"
-    return {"state": state, "enforcement_active": False}
+    return {
+        "state": state,
+        "enforcement_active": False,
+        "provider": grant.provider if grant else None,
+        "allow_embedding": grant.allow_embedding if grant else False,
+        "allow_generation": grant.allow_generation if grant else False,
+    }
 
 
 @router.get("/documents/{document_id}/file", response_class=Response)

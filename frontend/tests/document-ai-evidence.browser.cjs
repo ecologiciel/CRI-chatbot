@@ -9,11 +9,11 @@ test('document evidence presents unknown, recorded and unavailable states withou
   const entry = `import React from 'react'; import {createRoot} from 'react-dom/client'; import {DocumentTable} from './src/app/(dashboard)/kb/components/document-table'; createRoot(document.getElementById('root')).render(<DocumentTable/>);`;
   const mocks = {
     auth: `export const useAuth=()=>({admin:{role:'admin_tenant'}}); export const useApiClient=()=>({download:async()=>new Blob(['fixture file'])});`,
-    documents: `const d={id:'doc-a',title:'Document A',file_path:'kb/file.txt',status:'indexed',validated_at:'2026-11-25T00:00:00Z',language:'fr',created_at:'2026-11-25T00:00:00Z',chunk_count:1}; export const useDocuments=()=>({data:{items:[d],total:1}}); export const useDocumentCategories=()=>({data:[]}); export const useDocumentAiEvidence=()=>{const x=new URLSearchParams(location.search).get('state'); return x==='error'?{isError:true}:x==='loading'?{isLoading:true}:{data:{audit_event_found:x==='recorded'}}}; export const useDocumentAiReview=()=>({data:{state:new URLSearchParams(location.search).get('state')==='recorded'?'recorded':'missing',enforcement_active:false}}); export const useReviewDocumentAi=()=>({mutate:(value)=>{window.review=value}}); export const useRevokeDocumentAi=()=>({mutate:(value)=>{window.revoked=value}}); export const useDeleteDocument=()=>({}); export const useReindexDocument=()=>({}); export const useValidateDocument=()=>({});`,
+    documents: `const d={id:'doc-a',title:'Document A',file_path:'kb/file.txt',status:'indexed',validated_at:'2026-11-25T00:00:00Z',language:'fr',created_at:'2026-11-25T00:00:00Z',chunk_count:1}; export const useDocuments=()=>({data:{items:[d],total:1}}); export const useDocumentCategories=()=>({data:[]}); export const useDocumentAiEvidence=()=>{const x=new URLSearchParams(location.search).get('state'); return x==='error'?{isError:true}:x==='loading'?{isLoading:true}:{data:{audit_event_found:x==='recorded'}}}; export const useDocumentAiReview=()=>({data:{state:new URLSearchParams(location.search).get('state')==='recorded'?'recorded':'missing',enforcement_active:false,provider:"gemini",allow_embedding:true,allow_generation:false}}); export const useReviewDocumentAi=()=>({mutate:(value)=>{window.review=value}}); export const useRevokeDocumentAi=()=>({mutate:(value)=>{window.revoked=value}}); export const useDeleteDocument=()=>({}); export const useReindexDocument=()=>({}); export const useValidateDocument=()=>({});`,
     toast: `export const toast={success:()=>{},error:()=>{}};`,
   };
   const aliases={'@/hooks/use-documents':'documents','@/hooks/use-auth':'auth','sonner':'toast'};
-  const bundle=await esbuild.build({stdin:{contents:entry,resolveDir:path.join(__dirname,'..'),loader:'tsx'},bundle:true,write:false,platform:'browser',jsx:'automatic',tsconfig:path.join(__dirname,'../tsconfig.json'),plugins:[{name:'fixtures',setup(build){
+  const bundle=await esbuild.build({stdin:{contents:entry,resolveDir:path.join(__dirname,'..'),loader:'tsx'},bundle:true,write:false,platform:'browser',jsx:'automatic',tsconfig:path.join(__dirname,'../tsconfig.json'),nodePaths:process.env.NODE_PATH?[process.env.NODE_PATH]:[],plugins:[{name:'fixtures',setup(build){
     build.onResolve({filter:/^(sonner|@\/hooks\/use-documents|@\/hooks\/use-auth)$/},args=>({path:aliases[args.path],namespace:'fixture'}));
     build.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:mocks[args.path],loader:'tsx',resolveDir:path.join(__dirname,'..')}));
   }}]});
@@ -41,6 +41,9 @@ test('document evidence presents unknown, recorded and unavailable states withou
         assert.match(await page.evaluate(()=>window.review.sha256),/^[0-9a-f]{64}$/);
       }
       if (state==='recorded') {
+        const purposes = await dialog.getByText(/Fournisseur :/).innerText();
+        assert.match(purposes, /gemini.*indexation/);
+        assert.doesNotMatch(purposes, /réponses/);
         await dialog.getByRole('button',{name:'Retirer la décision'}).click();
         assert.equal(await page.evaluate(()=>window.revoked),'doc-a');
       }

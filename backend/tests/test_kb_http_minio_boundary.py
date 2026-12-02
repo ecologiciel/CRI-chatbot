@@ -150,15 +150,30 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                 review = {"confirmed": True, "file_sha256": hashlib.sha256(b"Synthetic document for institution A").hexdigest(),
                           "provider": "gemini", "allow_embedding": True, "allow_generation": True}
                 review_url = f"/api/v1/kb/documents/{new_id}/ai-review"
+                assert (await client.get(review_url, headers=headers_a)).json() == {
+                    "state": "missing", "enforcement_active": False, "provider": None,
+                    "allow_embedding": False, "allow_generation": False,
+                }
                 assert (await client.post(review_url, headers=headers_a, json={**review, "confirmed": False})).status_code == 422
                 assert (await client.post(review_url, headers=headers_b, json=review)).status_code == 404
                 assert (await client.post(review_url, headers=headers_a, json={**review, "file_sha256": "a" * 64})).status_code == 422
+                assert (await client.post(review_url, headers=headers_a, json={**review, "allow_generation": False})).status_code == 200
+                assert (await client.get(review_url, headers=headers_a)).json() == {
+                    "state": "recorded", "enforcement_active": False, "provider": "gemini",
+                    "allow_embedding": True, "allow_generation": False,
+                }
                 recorded = await client.post(review_url, headers=headers_a, json=review)
                 assert recorded.status_code == 200 and recorded.json() == {"recorded": True, "enforcement_active": False}
-                assert (await client.get(review_url, headers=headers_a)).json() == {"state": "recorded", "enforcement_active": False}
+                assert (await client.get(review_url, headers=headers_a)).json() == {
+                    "state": "recorded", "enforcement_active": False, "provider": "gemini",
+                    "allow_embedding": True, "allow_generation": True,
+                }
                 assert (await client.post(review_url + "/revoke", headers=headers_b)).status_code == 404
                 assert (await client.post(review_url + "/revoke", headers=headers_a)).json() == {"revoked": True, "enforcement_active": False}
-                assert (await client.get(review_url, headers=headers_a)).json() == {"state": "revoked", "enforcement_active": False}
+                assert (await client.get(review_url, headers=headers_a)).json() == {
+                    "state": "revoked", "enforcement_active": False, "provider": "gemini",
+                    "allow_embedding": True, "allow_generation": True,
+                }
                 after = await client.get(f"/api/v1/kb/documents/{new_id}/ai-authorization-evidence", headers=headers_a)
                 assert after.status_code == 200 and after.json() == {"audit_event_found": True}
                 assert (await client.get(f"/api/v1/kb/documents/{new_id}/ai-authorization-evidence", headers=headers_b)).status_code == 404

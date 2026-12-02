@@ -538,7 +538,11 @@ export function DocumentTable() {
                   {aiReview.isLoading ? <p>Vérification de la décision…</p> : aiReview.isError ?
                     <p>Impossible de vérifier la décision. Réessayez.</p> : aiReview.data && <>
                       <p>{aiReview.data.state === "missing" ? "Aucune décision liée au fichier n’est enregistrée." :
-                        aiReview.data.state === "revoked" ? "La décision a été retirée." : "Une décision liée au fichier est enregistrée. Après activation de la protection, le document devra être réindexé avant utilisation."}</p>
+                        aiReview.data.state === "revoked" ? "La décision a été retirée." : "Une décision liée à une version du fichier est enregistrée. Après activation de la protection, le document devra être réindexé avant utilisation."}</p>
+                      {aiReview.data.state === "recorded" && <p>Fournisseur : {aiReview.data.provider}. Finalités : {[
+                        aiReview.data.allow_embedding && "indexation",
+                        aiReview.data.allow_generation && "réponses",
+                      ].filter(Boolean).join(", ") || "aucune"}. La correspondance avec le fichier actuel doit être vérifiée avant utilisation.</p>}
                       {!aiReview.data.enforcement_active && <p>La protection complète n’est pas encore active : enregistrer ou retirer cette décision ne garantit pas encore l’arrêt des utilisations par l’IA.</p>}
                       <label className="flex items-start gap-2">
                         <input type="checkbox" checked={authorizedDocumentId === selectedDocument.id}

@@ -620,6 +620,44 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 changed_chunk.content = "contenu modifié sans changer la version"
             async with source_delivery_guard(context, combined) as valid:
                 assert not valid
+            # The supervised-learning proposal uses the same authorization
+            # lock: revocation must wait for the in-flight provider call and
+            # any later proposal must refuse the now-revoked source.
+            from types import SimpleNamespace
+            from app.core.exceptions import ValidationError
+            from app.models.feedback import UnansweredQuestion
+            from app.models.enums import UnansweredStatus
+            from app.services.learning.service import SupervisedLearningService
+            from app.services.rag.ai_authorization import revoke_document_ai_grant
+            question_id = uuid.uuid4()
+            async with context.db_session() as session:
+                session.add(UnansweredQuestion(id=question_id, question="Question fictive", language="fr",
+                                               status=UnansweredStatus.pending))
+            proposal_started, proposal_release = asyncio.Event(), asyncio.Event()
+            async def make_proposal(**_kwargs):
+                proposal_started.set()
+                await asyncio.wait_for(proposal_release.wait(), timeout=10)
+                return "Proposition fictive"
+            fake_gemini = SimpleNamespace(generate_simple=AsyncMock(side_effect=make_proposal))
+            fake_retrieval = SimpleNamespace(retrieve=AsyncMock(return_value=SimpleNamespace(chunks=found.chunks)))
+            learning = SupervisedLearningService(MagicMock(), fake_gemini, fake_retrieval, MagicMock(),
+                                                  SimpleNamespace(log_action=AsyncMock()))
+            proposal_task = asyncio.create_task(learning.generate_ai_proposal(context, question_id))
+            try:
+                await asyncio.wait_for(proposal_started.wait(), timeout=10)
+                revoke_proposal = asyncio.create_task(revoke_document_ai_grant(context, uuid.UUID(found.chunks[0].document_id), uuid.uuid4()))
+                await asyncio.sleep(0.2)
+                assert not revoke_proposal.done()
+            finally:
+                proposal_release.set()
+            assert (await asyncio.wait_for(proposal_task, timeout=10)).proposed_answer == "Proposition fictive"
+            assert await asyncio.wait_for(revoke_proposal, timeout=10)
+            with pytest.raises(ValidationError):
+                await learning.generate_ai_proposal(context, question_id)
+            assert fake_gemini.generate_simple.await_count == 1
+            async with context.db_session() as session:
+                grant = await session.get(KBDocumentAIGrant, uuid.UUID(found.chunks[0].document_id))
+                grant.revoked_at = None
             async def change_metadata():
                 async with context.db_session() as session:
                     row = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))

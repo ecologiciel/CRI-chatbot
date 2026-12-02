@@ -424,6 +424,24 @@ async def test_both_daily_quotas_exhausted_do_not_retry_same_models(gemini_servi
 
 
 @pytest.mark.asyncio
+async def test_daily_primary_is_not_retried_when_fallback_hits_minute_quota(gemini_service):
+    from google.genai.errors import ClientError
+    from tenacity import wait_none
+
+    service, client = gemini_service
+    service._fallback_model = "fallback"
+    service._generate_with_retry.retry.wait = wait_none()
+    client.aio.models.generate_content = AsyncMock(side_effect=[
+        _quota_error("GenerateRequestsPerDayPerProjectPerModel-FreeTier"),
+        *[ClientError(429, {"error": {"message": "temporarily limited"}}) for _ in range(3)],
+    ])
+    with pytest.raises(GeminiError):
+        await service.generate(GeminiRequest(contents="question"), TEST_TENANT)
+    models = [call.kwargs["model"] for call in client.aio.models.generate_content.await_args_list]
+    assert models == [service._model, "fallback", "fallback", "fallback"]
+
+
+@pytest.mark.asyncio
 async def test_primary_daily_limit_can_still_use_available_fallback(gemini_service):
     service, client = gemini_service
     service._fallback_model = "fallback"

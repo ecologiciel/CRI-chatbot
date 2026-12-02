@@ -180,7 +180,9 @@ class GeminiService:
                     # only within the original deadline, and never loop.
                     if not (_is_rate_limited(exc) and _is_rate_limited(fallback_exc)):
                         raise
-                    if _daily_request_quota_exhausted(exc) and _daily_request_quota_exhausted(fallback_exc):
+                    # A per-minute fallback limit does not make an exhausted
+                    # daily primary quota recover within this request.
+                    if _daily_request_quota_exhausted(exc):
                         raise
                     remaining = self._timeout - (time.monotonic() - start_time)
                     if remaining <= 0:

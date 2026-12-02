@@ -110,6 +110,8 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                 assert switched.status_code == 403
                 assert (await client.get(f"/api/v1/kb/documents/{doc_a}", headers=headers_b)).status_code == 404
                 assert (await client.get(f"/api/v1/kb/documents/{doc_a}/file", headers=headers_b)).status_code == 404
+                assert (await client.get(f"/api/v1/kb/documents/{doc_a}/ai-authorization-evidence", headers=headers_b)).status_code == 404
+                assert (await client.get(f"/api/v1/kb/documents/{doc_a}/ai-authorization-evidence", headers={"X-Tenant-ID": str(a.id)})).status_code == 401
                 evidence = {"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1", "external_ai_authorized": True}
                 assert (await client.post(f"/api/v1/kb/documents/{doc_a}/validate", headers=headers_b, json=evidence)).status_code == 404
                 assert (await client.post(f"/api/v1/kb/documents/{doc_a}/reindex", headers=headers_b)).status_code == 404
@@ -131,6 +133,8 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                 assert uploaded.status_code == 202, uploaded.text
                 new_id = uploaded.json()["id"]
                 assert uploaded.json()["status"] == "pending_validation"
+                before = await client.get(f"/api/v1/kb/documents/{new_id}/ai-authorization-evidence", headers=headers_a)
+                assert before.status_code == 200 and before.json() == {"audit_event_found": False}
                 assert await queue.queued_jobs() == []
                 own_file = await client.get(f"/api/v1/kb/documents/{new_id}/file", headers=headers_a)
                 assert own_file.status_code == 200 and own_file.content == b"Synthetic document for institution A"
@@ -141,6 +145,9 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                 accepted = await client.post(f"/api/v1/kb/documents/{new_id}/validate", headers=headers_a, json=evidence)
                 assert accepted.status_code == 202, accepted.text
                 assert accepted.json()["status"] == "pending"
+                after = await client.get(f"/api/v1/kb/documents/{new_id}/ai-authorization-evidence", headers=headers_a)
+                assert after.status_code == 200 and after.json() == {"audit_event_found": True}
+                assert (await client.get(f"/api/v1/kb/documents/{new_id}/ai-authorization-evidence", headers=headers_b)).status_code == 404
                 jobs = await queue.queued_jobs()
                 assert len(jobs) == 1
                 assert jobs[0].function == "ingest_document_task" and jobs[0].args == (a.slug, new_id)

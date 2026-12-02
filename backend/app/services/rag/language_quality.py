@@ -10,6 +10,7 @@ import re
 from app.schemas.rag import RetrievedChunk
 
 _DEVANAGARI = re.compile(r"[\u0900-\u097f]")
+_MIXED_PREFIX = re.compile(r"[\u0621-\u065f\u0670][a-zà-öø-ÿ]{4,}")
 _MIXED_SUFFIX = re.compile(r"(?<![A-Za-z])[a-z]{3,}[\u0621-\u065f\u0670]")
 _LOWER_LATIN = re.compile(r"(?<![A-Za-zÀ-ÖØ-öø-ÿ])([a-zà-öø-ÿ]{4,})(?![A-Za-zÀ-ÖØ-öø-ÿ])")
 _LATIN_BEFORE_ARABIC = re.compile(
@@ -34,14 +35,18 @@ def unexpected_arabic_script(answer: str, query: str, chunks: list[RetrievedChun
         return True
     if _MIXED_SUFFIX.search(answer) and not _MIXED_SUFFIX.search(query):
         return True
+    if any(token.casefold() not in query.casefold()
+           for token in _MIXED_PREFIX.findall(_URL.sub("", answer))):
+        return True
     if any(word.casefold() not in evidence.casefold()
            for word in _CAPITAL_LATIN.findall(_URL.sub("", answer))):
         return True
-    allowed = set(_LOWER_LATIN.findall(query.lower()))
+    query_terms = set(_LOWER_LATIN.findall(query.lower()))
+    if any(word not in query_terms for word in _LATIN_BEFORE_ARABIC.findall(answer)):
+        return True
+    allowed = set(query_terms)
     for title in titles:
         if isinstance(title, str):
             allowed.update(_LOWER_LATIN.findall(title.lower()))
-    if any(word not in allowed for word in _LATIN_BEFORE_ARABIC.findall(answer)):
-        return True
     stray = [word for word in _LOWER_LATIN.findall(_URL.sub("", answer)) if word not in allowed]
     return len(stray) >= 2

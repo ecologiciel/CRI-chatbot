@@ -224,6 +224,24 @@ def test_observed_script_corruption_is_detected(answer):
     assert unexpected_arabic_script(answer, "ما نوع المراقبة؟", _make_chunks())
 
 
+def test_script_guard_detects_french_word_before_translation_even_if_in_title():
+    from app.services.rag.language_quality import unexpected_arabic_script
+
+    chunks = [RetrievedChunk(chunk_id="x", document_id="x", score=0.9,
+                             content="source", metadata={"title": "quatre périmètres"})]
+    assert unexpected_arabic_script("أربعة périmètres (نطاقات) رئيسية.", "ما النطاقات؟", chunks)
+    assert not unexpected_arabic_script("périmètres (نطاقات)", "ما معنى périmètres؟", chunks)
+
+
+def test_script_guard_detects_latin_attached_to_arabic_even_if_in_title():
+    from app.services.rag.language_quality import unexpected_arabic_script
+
+    chunks = [RetrievedChunk(chunk_id="x", document_id="x", score=0.9,
+                             content="source", metadata={"title": "certification export"})]
+    assert unexpected_arabic_script("تقديم ملف للcertification لدى المصلحة.", "أين أودع الطلب؟", chunks)
+    assert not unexpected_arabic_script("راجع للcertification المذكور.", "ما معنى للcertification؟", chunks)
+
+
 def test_script_guard_preserves_official_names_urls_and_quoted_source_scripts():
     from app.services.rag.language_quality import unexpected_arabic_script
 

@@ -14,13 +14,13 @@ def _fold(value: str) -> str:
 
 
 _SENTENCE = re.compile(r"[.!?؟؛\n]+")
-_FR_TERMS = re.compile(r"\b(?:tarifs?|delais?|frais|prix|couts?|redevances?)\b")
+_FR_TERMS = re.compile(r"\b(?:tarifs?|delais?|frais|prix|couts?|redevances?|paiements?)\b")
 _FR_LOCAL = re.compile(r"\b(?:extraits?|passages?|documents?|fiches?|informations?|contexte)\s+(?:(?:qui\s+ont\s+ete\s+)?(?:fournis?|consultes?|transmis?|disponibles?|presentes?|fournies?|consultees?)|a\s+notre\s+disposition)\b")
 _FR_ACTOR = re.compile(r"\b(?:onssa|ompic|l['’]institution|l['’]office|l['’]organisme|le\s+ministere)\b")
 _FR_SOURCE_RELATION = re.compile(r"\b(?:de|du|des|par)\s+(?:l['’])?$|\bd['’]$")
 _FR_RELATIVE_NEGATIVE = re.compile(r"^\s*,?\s+qui\s+(?:ne\s+|n['’])")
-_FR_NEGATIVE = re.compile(r"\b(?:ne\s+|n['’])(?:\w+\s+){0,4}(?:fixe|fixent|fixant|prevoit|prevoient|propose|proposent|determine|determinent|publie|publient|applique|appliquent|indique|indiquent|mentionne|mentionnent|facture|facturent|impose|imposent|existe|existent)\s+(?:pas|plus|aucun|aucune|ni)\b")
-_FR_NONE_FIXED = re.compile(r"\b(?:aucun|aucune)\s+(?:\w+\s+){0,7}(?:n['’]est|ne\s+sont|n['’]a)\s+(?:pas\s+)?(?:fixe|fixes|defini|definis|prevu|prevus|etabli|etablis)\b")
+_FR_NEGATIVE = re.compile(r"\b(?:ne\s+|n['’])(?:\w+\s+){0,4}(?:fixe|fixent|fixant|prevoit|prevoient|propose|proposent|determine|determinent|publie|publient|applique|appliquent|indique|indiquent|mentionne|mentionnent|facture|facturent|impose|imposent|existe|existent|demande|demandent)\s+(?:pas|plus|aucun|aucune|ni)\b")
+_FR_NONE_FIXED = re.compile(r"\b(?:aucun|aucune)\s+(?:\w+\s+){0,7}(?:n['’]est|ne\s+sont|n['’]a|ne\s+sera|ne\s+seront)\s+(?:pas\s+)?(?:fixe|fixes|defini|definis|prevu|prevus|etabli|etablis|facture|factures|facturee|facturees|exige|exiges|exigee|exigees|demande|demandes|demandee|demandees)\b")
 _FR_NONE_APPLIES = re.compile(r"\b(?:aucun|aucune)\s+(?:\w+\s+){0,4}ne\s+s['’]appliqu(?:e|ent)\b")
 _AR_TERMS = re.compile(r"(?:رسوم|رسما|رسم|اسعار|سعر|تعريفات|تعريفة|تعريفه|اجال|اجل|مهلة|مهله|مدد|مدة|مده|تكلفة|تكلفه)")
 _AR_LOCAL = re.compile(r"(?:الوثايق|المستندات|المقتطفات|المعلومات|السياق)\s+(?:المقدمة|المقدمه|المتاحة|المتاحه|المرفقة|المرفقه|المزودة|المزوده|الحالية|الحاليه)")

@@ -17,6 +17,8 @@ _SENTENCE = re.compile(r"[.!?؟؛\n]+")
 _FR_TERMS = re.compile(r"\b(?:tarifs?|delais?|frais|prix|couts?|redevances?)\b")
 _FR_LOCAL = re.compile(r"\b(?:extraits?|passages?|documents?|fiches?|informations?|contexte)\s+(?:(?:qui\s+ont\s+ete\s+)?(?:fournis?|consultes?|transmis?|disponibles?|presentes?|fournies?|consultees?)|a\s+notre\s+disposition)\b")
 _FR_ACTOR = re.compile(r"\b(?:onssa|ompic|l['’]institution|l['’]office|l['’]organisme|le\s+ministere)\b")
+_FR_SOURCE_RELATION = re.compile(r"\b(?:de|du|des|par)\s+(?:l['’])?$|\bd['’]$")
+_FR_RELATIVE_NEGATIVE = re.compile(r"^\s*,?\s+qui\s+(?:ne\s+|n['’])")
 _FR_NEGATIVE = re.compile(r"\b(?:ne\s+|n['’])(?:\w+\s+){0,4}(?:fixe|fixent|fixant|prevoit|prevoient|propose|proposent|determine|determinent|publie|publient|applique|appliquent|indique|indiquent|mentionne|mentionnent|facture|facturent|impose|imposent|existe|existent)\s+(?:pas|plus|aucun|aucune|ni)\b")
 _FR_NONE_FIXED = re.compile(r"\b(?:aucun|aucune)\s+(?:\w+\s+){0,7}(?:n['’]est|ne\s+sont|n['’]a)\s+(?:pas\s+)?(?:fixe|fixes|defini|definis|prevu|prevus|etabli|etablis)\b")
 _AR_TERMS = re.compile(r"(?:رسوم|رسما|رسم|اسعار|سعر|تعريفات|تعريفة|تعريفه|اجال|اجل|مهلة|مهله|مدد|مدة|مده|تكلفة|تكلفه)")
@@ -27,6 +29,17 @@ _EN_TERMS = re.compile(r"\b(?:fees?|prices?|tariffs?|charges?|deadlines?|timefra
 _EN_LOCAL = re.compile(r"\b(?:provided|supplied|consulted|available|retrieved)\s+(?:documents?|excerpts?|passages?|information|context)\b|\b(?:documents?|excerpts?|passages?)\s+(?:provided|supplied|consulted|retrieved)\b")
 _EN_ACTOR = re.compile(r"\b(?:onssa|ompic|the\s+(?:institution|agency|office|authority))\b")
 _EN_NEGATIVE = re.compile(r"\b(?:does\s+not|doesn't|do\s+not|never)\s+(?:\w+\s+){0,3}(?:set|charge|publish|specify|provide|have|establish)\b|\b(?:there\s+(?:is|are)\s+no|no\s+\w+(?:\s+\w+){0,5}\s+(?:is|are)\s+(?:set|specified|established|charged))\b")
+
+
+def _fr_actor_outside_source_relation(sentence: str) -> bool:
+    """Do not treat an organization named as a source as the claim's actor.
+
+    A second institutional mention must still be considered independently.
+    This narrow syntactic exemption is not a factual provenance check.
+    """
+    return any(not _FR_SOURCE_RELATION.search(sentence[:match.start()])
+               or _FR_RELATIVE_NEGATIVE.search(sentence[match.end():])
+               for match in _FR_ACTOR.finditer(sentence))
 
 
 def unscoped_global_absence(answer: str) -> bool:
@@ -41,7 +54,7 @@ def unscoped_global_absence(answer: str) -> bool:
             # This may abstain on two separately bounded clauses; be conservative.
             if _FR_LOCAL.search(sentence) and _FR_NEGATIVE.search(sentence) and _FR_NONE_FIXED.search(sentence):
                 return True
-            if not _FR_LOCAL.search(sentence) or _FR_ACTOR.search(sentence):
+            if not _FR_LOCAL.search(sentence) or _fr_actor_outside_source_relation(sentence):
                 return True
         if _AR_TERMS.search(sentence) and _AR_NEGATIVE.search(sentence):
             if not _AR_LOCAL.search(sentence) or _AR_ACTOR.search(sentence):

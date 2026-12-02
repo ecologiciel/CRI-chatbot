@@ -5,6 +5,7 @@ import uuid
 from unittest.mock import patch
 
 import pytest
+from arq.worker import Worker
 from sqlalchemy import event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
@@ -12,10 +13,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
 from app.core.tenant import TenantContext
+from app.core.config import get_settings
 from app.models.enums import OptInStatus
 from app.services.audit.consent_outbox import deliver_consent_audits
 from app.services.contact.service import ContactService
-from app.workers.consent_audit import recover_consent_audits
+from app.workers.consent_audit import WorkerSettings, recover_consent_audits
 
 URL = os.getenv("TEST_CONSENT_PG_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="requires dedicated disposable PostgreSQL")
@@ -26,6 +28,8 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
     url = make_url(URL)
     if url.host != "fixture-db" or url.database != "ragtest_consent_atomic":
         raise RuntimeError("Refusing non-fixture database")
+    if os.getenv("TEST_CONSENT_REAL_ARQ") == "1" and get_settings().redis_host != "fixture-redis":
+        raise RuntimeError("Refusing non-fixture Redis")
     engine = create_async_engine(url)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     contact_id = uuid.uuid4()
@@ -133,11 +137,38 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
                 await conn.execute(text("ALTER TABLE public.audit_logs DROP CONSTRAINT fixture_poison"))
                 await conn.execute(text("UPDATE public.consent_audit_outbox SET next_attempt_at=now()"))
             assert await recover_consent_audits({}) == {"delivered": 1, "deferred": 0}
+            if os.getenv("TEST_CONSENT_REAL_ARQ") == "1":
+                await service.change_opt_in_status(tenant, contact_id, new_status=OptInStatus.opted_out,
+                                                   reason="fixture-cron")
+                worker = Worker(
+                    functions=WorkerSettings.functions, cron_jobs=WorkerSettings.cron_jobs,
+                    redis_settings=WorkerSettings.redis_settings, queue_name="arq:fixture-consent-audit",
+                    max_jobs=1, poll_delay=0.2, handle_signals=False,
+                )
+                runner = asyncio.create_task(worker.async_run())
+                try:
+                    async with asyncio.timeout(75):
+                        while True:
+                            if runner.done():
+                                await runner
+                                raise RuntimeError("Fixture worker exited unexpectedly")
+                            async with engine.connect() as conn:
+                                pending = await conn.scalar(text("SELECT count(*) FROM public.consent_audit_outbox"))
+                            if pending == 0:
+                                break
+                            await asyncio.sleep(0.25)
+                finally:
+                    await worker.close()
+                    runner.cancel()
+                    await asyncio.gather(runner, return_exceptions=True)
+                async with engine.connect() as conn:
+                    assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE details->>'reason'='fixture-cron'")) == 1
         async with engine.connect() as conn:
-            assert await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_consent.contacts WHERE id=:id"), {"id": contact_id}) == "opted_in"
+            expected = "opted_out" if os.getenv("TEST_CONSENT_REAL_ARQ") == "1" else "opted_in"
+            assert await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_consent.contacts WHERE id=:id"), {"id": contact_id}) == expected
             assert await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_other.contacts WHERE id=:id"), {"id": other_contact_id}) == "opted_in"
-            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_consent' AND resource_id=:id"), {"id": str(contact_id)}) == 5
+            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_consent' AND resource_id=:id"), {"id": str(contact_id)}) == (6 if os.getenv("TEST_CONSENT_REAL_ARQ") == "1" else 5)
             assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_other' AND resource_id=:id"), {"id": str(other_contact_id)}) == 2
-            assert await conn.scalar(text("SELECT count(DISTINCT id) FROM public.audit_logs")) == 7
+            assert await conn.scalar(text("SELECT count(DISTINCT id) FROM public.audit_logs")) == (8 if os.getenv("TEST_CONSENT_REAL_ARQ") == "1" else 7)
     finally:
         await engine.dispose()

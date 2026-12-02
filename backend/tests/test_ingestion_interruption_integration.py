@@ -2,6 +2,8 @@
 
 import asyncio
 import os
+import signal
+import sys
 import uuid
 from contextlib import ExitStack
 from datetime import UTC, datetime
@@ -135,6 +137,50 @@ async def test_cancelled_candidate_remains_unpublished_and_retry_works():
                 await service.reindex_document(tenant, doc_id, content, "Guide")
                 retried = await RetrievalService().retrieve(tenant, "guide")
                 assert len(retried.chunks) == 1 and retried.chunks[0].content == content
+            if qdrant_url:
+                # A separate process performs a real SIGKILL immediately after
+                # Qdrant confirms the deletion. Both stores outlive the process.
+                env = {**os.environ, "FIXTURE_TENANT_ID": str(tenant.id), "FIXTURE_DOCUMENT_ID": str(doc_id)}
+                child = await asyncio.create_subprocess_exec(sys.executable, __file__, "--kill-after-delete", env=env)
+                assert await asyncio.wait_for(child.wait(), timeout=30) == -signal.SIGKILL
+                visible = await RetrievalService().retrieve(tenant, "guide")
+                assert len(visible.chunks) == 1 and visible.chunks[0].content == "Version publiée avant panne réelle."
+                await service.reindex_document(tenant, doc_id, "Version reprise après panne réelle.", "Guide")
+                retried = await RetrievalService().retrieve(tenant, "guide")
+                assert len(retried.chunks) == 1 and retried.chunks[0].content == "Version reprise après panne réelle."
     finally:
         await qdrant.close()
         await engine.dispose()
+
+
+async def _child_killed_after_delete():
+    assert os.environ.get("RAG_PIPELINE_TEST_QDRANT_URL") == "http://fixture-qdrant:6333"
+    engine = create_async_engine(os.environ["RAG_PIPELINE_TEST_DSN"])
+    async with engine.connect() as conn:
+        assert (await conn.execute(text("SELECT current_database()"))).scalar_one() == "rag_pipeline_test"
+    qdrant = AsyncQdrantClient(url="http://fixture-qdrant:6333")
+    tenant = TenantContext(id=uuid.UUID(os.environ["FIXTURE_TENANT_ID"]), slug="onssa", name="Fixture", status="active", whatsapp_config=None)
+    doc_id = uuid.UUID(os.environ["FIXTURE_DOCUMENT_ID"])
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    embedder = AsyncMock()
+    embedder.embed_batch.return_value = [[0.1] * 768]
+    original_delete = qdrant.delete
+
+    async def kill_after_delete(*args, **kwargs):
+        await original_delete(*args, **kwargs)
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    with (patch("app.core.tenant.get_session_factory", return_value=factory),
+          patch("app.core.tenant_lifecycle.get_session_factory", return_value=factory),
+          patch("app.services.rag.ingestion.get_qdrant", return_value=qdrant),
+          patch("app.services.rag.ingestion.get_embedding_service", return_value=embedder),
+          patch("app.services.rag.ingestion.get_gemini_service", return_value=AsyncMock()),
+          patch.object(qdrant, "delete", side_effect=kill_after_delete)):
+        service = IngestionService()
+        service._enrich_metadata = AsyncMock(return_value=[{}])
+        await service.reindex_document(tenant, doc_id, "Version publiée avant panne réelle.", "Guide")
+        raise AssertionError("Expected process to be killed")
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["--kill-after-delete"]:
+    asyncio.run(_child_killed_after_delete())

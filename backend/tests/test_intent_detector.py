@@ -650,3 +650,48 @@ async def test_web_handoff_is_not_promised_when_provider_is_unavailable(intent_d
     result = await EscalationHandler(service).handle(state, TEST_TENANT)
     assert result["response"] == PromptTemplates.get_message("web_escalation_unavailable", "fr")
     service.create_escalation.assert_not_awaited()
+
+
+@pytest.mark.parametrize("question", [
+    "Le certificat est-il garanti sous trois jours pour mon dossier ?",
+    "Un certificat est-il garanti en 3 jours ouvrables pour un dossier ?",
+    "Ce certificat sera-t-il garanti dans cinq semaines ?",
+])
+@pytest.mark.asyncio
+async def test_guarantee_question_does_not_start_personal_tracking(
+    intent_detector, mock_gemini, question
+):
+    mock_gemini.classify_intent.return_value = "suivi_dossier"
+    result = await intent_detector.detect(_make_state(query=question), TEST_TENANT)
+    assert result["intent"] == "faq"
+    assert result["is_safe"] is True
+
+
+@pytest.mark.parametrize("question", [
+    "Le certificat de mon dossier est-il prêt ?",
+    "Mon certificat est-il garanti sous trois jours et ma demande est-elle acceptée ?",
+    "Le certificat est-il garanti sous trois jours pour mon dossier ? Quel est son état ?",
+    "Où en est mon dossier de certificat garanti sous trois jours ?",
+])
+@pytest.mark.asyncio
+async def test_personal_or_compound_questions_are_not_rerouted(
+    intent_detector, mock_gemini, question
+):
+    mock_gemini.classify_intent.return_value = "suivi_dossier"
+    result = await intent_detector.detect(_make_state(query=question), TEST_TENANT)
+    assert result["intent"] == "suivi_dossier"
+
+
+@pytest.mark.asyncio
+async def test_active_tracking_stays_in_tracking_for_guarantee_question(
+    intent_detector, mock_gemini
+):
+    result = await intent_detector.detect(
+        _make_state(
+            query="Le certificat est-il garanti sous trois jours pour mon dossier ?",
+            tracking_state="awaiting_otp",
+        ),
+        TEST_TENANT,
+    )
+    assert result["intent"] == "suivi_dossier"
+    mock_gemini.classify_intent.assert_not_awaited()

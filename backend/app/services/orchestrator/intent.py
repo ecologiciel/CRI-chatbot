@@ -58,6 +58,27 @@ _HUMAN_ONLY = re.compile(r"^(?:agent|conseiller|conseillère|conseillere|humain|
 _NEGATED_REQUEST = re.compile(r"\b(?:ne|n['’])\s*.{0,80}\b(?:pas|plus|jamais)\b|\b(?:don['’]t|do not|not|never)\b|(?:لا\s+أريد|لا\s+اريد|لا\s+أرغب)", re.IGNORECASE)
 
 
+
+# Only recognize a complete, narrowly framed guarantee question. Questions
+# about an individual decision, status or an active tracking flow must never
+# be silently redirected to general documentation.
+_CERTIFICATE_GUARANTEE_QUESTION = re.compile(
+    r"^(?:le|un|ce)\s+certificat\s+"
+    r"(?:est[- ]il|est[- ]ce\s+qu['’]il\s+est|sera[- ]t[- ]il)\s+"
+    r"garanti\s+(?:sous|en|dans)\s+"
+    r"(?:\d{1,3}|un|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)\s+"
+    r"(?:jours?|semaines?|mois)"
+    r"(?:\s+(?:ouvrables?|ouvrés?|calendaires?))?"
+    r"(?:\s+pour\s+(?:mon|un|le)\s+dossier)?\s*[?？]?$",
+    re.IGNORECASE,
+)
+
+
+def is_certificate_guarantee_question(query: str) -> bool:
+    """Recognize one general guarantee formulation, not a personal status query."""
+    return bool(_CERTIFICATE_GUARANTEE_QUESTION.fullmatch(query.strip()))
+
+
 def explicit_human_request(query: str) -> bool:
     """Recognize direct positive requests, leaving ambiguous phrasing to classification."""
     q = query.strip()
@@ -218,6 +239,13 @@ class IntentDetector:
         if intent_raw is None:
             intent_raw = await self._gemini.classify_intent(query, tenant)
         intent = intent_raw.strip().lower()
+
+        # A question about a general guarantee can mention "mon dossier" but
+        # does not ask for its current state. Do not route it to OTP tracking.
+        # The active-tracking and explicit-tracking paths above take precedence.
+        if intent == IntentType.SUIVI_DOSSIER and is_certificate_guarantee_question(query):
+            intent = IntentType.FAQ
+            self._logger.info("intent_guarantee_rerouted", tenant=tenant.slug)
 
         # Validate against known intents, fallback to FAQ
         if intent not in IntentType.ALL:

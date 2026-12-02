@@ -34,7 +34,12 @@ def _required(name: str) -> str:
 
 def _existing_document_action(document: dict, review: dict) -> str:
     """Never infer approval or bypass source validation during bootstrap."""
-    if review.get("state") != "recorded":
+    if not (
+        review.get("state") == "recorded"
+        and review.get("provider") == "gemini"
+        and review.get("allow_embedding") is True
+        and review.get("allow_generation") is True
+    ):
         return "review"
     if document.get("status") == "pending_validation":
         return "validate"

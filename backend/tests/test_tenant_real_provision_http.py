@@ -218,7 +218,7 @@ async def test_http_creates_isolated_institution_resources(tmp_path):
                             grant.revoked_at = None
                         await _check_evaluation_eligibility(tenants[0], document_ids[0])
                         await _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs, retrieval)
-                    await _check_real_bootstrap(tmp_path, admin_id, queue)
+                    await _check_real_bootstrap(tmp_path, admin_id, queue, retrieval)
     finally:
         await queue.aclose()
         await qdrant.close()
@@ -226,7 +226,7 @@ async def test_http_creates_isolated_institution_resources(tmp_path):
         await engine.dispose()
 
 
-async def _check_real_bootstrap(tmp_path, admin_id, queue):
+async def _check_real_bootstrap(tmp_path, admin_id, queue, retrieval):
     """Actual bootstrap against the ASGI app and disposable storage services."""
     import json
     from app.scripts import import_onssa_demo as bootstrap
@@ -261,6 +261,25 @@ async def _check_real_bootstrap(tmp_path, admin_id, queue):
         grant = await session.get(KBDocumentAIGrant, docs[0].id)
         assert grant and grant.file_sha256 == hashlib.sha256(raw).hexdigest()
         assert grant.allow_embedding and grant.allow_generation
+        document_id = docs[0].id
+    if os.getenv("TEST_FIXTURE_BOOTSTRAP") == "1":
+        await queue.set("fixture:bootstrap-ready", "1", ex=90)
+        async def wait_until_indexed():
+            while True:
+                async with tenant.db_session() as session:
+                    document = await session.get(KBDocument, document_id)
+                    grant = await session.get(KBDocumentAIGrant, document_id)
+                    if document.status.value == "indexed":
+                        assert document.chunk_count > 0
+                        assert grant.index_version == document.active_index_version
+                        return
+                    if document.status.value == "error":
+                        raise AssertionError("Bootstrap fixture indexing failed")
+                await asyncio.sleep(0.2)
+        await asyncio.wait_for(wait_until_indexed(), timeout=60)
+        found = await retrieval.retrieve(tenant, "Question fictive", language="fr")
+        assert [chunk.document_id for chunk in found.chunks] == [str(document_id)]
+        assert "Document fictif" in found.chunks[0].content
 
 
 async def _check_evaluation_eligibility(tenant, document_id):

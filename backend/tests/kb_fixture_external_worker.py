@@ -1,5 +1,6 @@
 """Run the actual worker image on an isolated, synthetic fixture queue only."""
 import asyncio
+import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from arq import create_pool
@@ -47,6 +48,20 @@ async def main():
                                 handle_signals=False, poll_delay=0.01)
                 await worker.async_run()
                 assert worker.jobs_complete == 2 and worker.jobs_failed == 0
+                if os.getenv("TEST_FIXTURE_BOOTSTRAP") == "1":
+                    async def wait_for_bootstrap():
+                        while True:
+                            if await queue.get("fixture:bootstrap-ready"):
+                                jobs = await queue.queued_jobs()
+                                if len(jobs) == 1 and jobs[0].args[0] == "onssa":
+                                    return
+                            await asyncio.sleep(0.2)
+                    await asyncio.wait_for(wait_for_bootstrap(), timeout=75)
+                    second_worker = Worker([ingest_document_task], redis_pool=queue, burst=True,
+                                           handle_signals=False, poll_delay=0.01)
+                    await second_worker.async_run()
+                    assert second_worker.jobs_complete == 1 and second_worker.jobs_failed == 0
+                    print("EXTERNAL_WORKER_COMPLETED_BOOTSTRAP")
         print("EXTERNAL_WORKER_COMPLETED_TWO_JOBS")
     finally:
         await queue.aclose()

@@ -27,7 +27,10 @@ async def test_cancelled_candidate_remains_unpublished_and_retry_works():
     if not dsn:
         pytest.skip("requires disposable PostgreSQL")
     engine = create_async_engine(dsn)
-    qdrant = AsyncQdrantClient(":memory:")
+    # The URL, when supplied, must designate a disposable isolated service.
+    qdrant_url = os.getenv("RAG_PIPELINE_TEST_QDRANT_URL")
+    assert qdrant_url in (None, "http://fixture-qdrant:6333")
+    qdrant = AsyncQdrantClient(url=qdrant_url) if qdrant_url else AsyncQdrantClient(":memory:")
     tenant = TenantContext(id=uuid.uuid4(), slug="onssa", name="Fixture", status="active", whatsapp_config=None)
     doc_id = uuid.uuid4()
     try:
@@ -60,6 +63,12 @@ async def test_cancelled_candidate_remains_unpublished_and_retry_works():
             service = IngestionService()
             service._enrich_metadata = AsyncMock(return_value=[{}])
             await service.ingest_document(tenant, doc_id, "Version initiale du guide.", "Guide")
+            other_id = uuid.uuid4()
+            other_point = str(uuid.uuid4())
+            await qdrant.upsert("kb_onssa", points=[models.PointStruct(
+                id=other_point, vector=[0.1] * 768,
+                payload={"document_id": str(other_id), "index_version": 2},
+            )])
             for phase in ("vector", "database"):
                 before = (await RetrievalService().retrieve(tenant, "guide")).chunks[0].content
                 original = qdrant.upsert if phase == "vector" else service._save_chunks_db
@@ -89,19 +98,26 @@ async def test_cancelled_candidate_remains_unpublished_and_retry_works():
                 assert len(result.chunks) == 1
                 assert result.chunks[0].content == f"Version reprise {phase}."
                 if phase == "vector":
-                    points, _ = await qdrant.scroll("kb_onssa", limit=100)
+                    points, _ = await qdrant.scroll("kb_onssa", limit=100, scroll_filter=models.Filter(
+                        must=[models.FieldCondition(key="document_id", match=models.MatchValue(value=str(doc_id)))]
+                    ))
                     async with tenant.db_session() as session:
                         db_ids = {str(value) for value in (await session.execute(
                             select(KBChunk.qdrant_point_id).where(KBChunk.document_id == doc_id)
                         )).scalars().all() if value}
                     orphan_ids = {str(point.id) for point in points} - db_ids
                     assert orphan_ids == set()
+                    assert len(await qdrant.retrieve("kb_onssa", ids=[other_point])) == 1
                 async with tenant.db_session() as session:
                     document = (await session.execute(select(KBDocument).where(KBDocument.id == doc_id))).scalar_one()
                     active_rows = (await session.execute(select(KBChunk).where(
                         KBChunk.document_id == doc_id, KBChunk.index_version == document.active_index_version
                     ))).scalars().all()
                     assert len(active_rows) == 1
+            with patch.object(qdrant, "delete", side_effect=RuntimeError("fixture cleanup failure")):
+                await service.reindex_document(tenant, doc_id, "Version malgré une panne de nettoyage.", "Guide")
+            result = await RetrievalService().retrieve(tenant, "guide")
+            assert result.chunks[0].content == "Version malgré une panne de nettoyage."
     finally:
         await qdrant.close()
         await engine.dispose()

@@ -109,8 +109,11 @@ async def reply_mode(
             seen = bool(await get_redis().exists(HEARTBEAT_KEY))
         except Exception:
             seen = None
-    return {"durable": enabled, "worker_seen": seen,
-            "legacy_available": not enabled and settings.environment != "production"}
+    return {
+        "durable": enabled,
+        "worker_seen": seen,
+        "legacy_available": not enabled and settings.environment != "production",
+    }
 
 
 @router.get("/{escalation_id}", response_model=EscalationRead)
@@ -245,7 +248,12 @@ async def create_reply_request(
     cipher = VersionedEnvelopeService(get_session_factory(), settings.kms_master_key)
     try:
         result = await register_agent_reply(
-            tenant, escalation_id, uuid.UUID(admin.sub), body.request_key, body.message, cipher=cipher,
+            tenant,
+            escalation_id,
+            uuid.UUID(admin.sub),
+            body.request_key,
+            body.message,
+            cipher=cipher,
         )
     except AgentReplyConflictError as exc:
         raise EscalationConflictError(str(exc)) from exc
@@ -264,18 +272,25 @@ async def get_reply_request(
 ) -> dict:
     """Retrieve the requesting agent's status without exposing content."""
     async with get_session_factory()() as session:
-        event = (await session.execute(
-            select(AgentReplyOutboxEvent).where(
-                AgentReplyOutboxEvent.tenant_id == tenant.id,
-                AgentReplyOutboxEvent.escalation_id == escalation_id,
-                AgentReplyOutboxEvent.request_key == request_key,
-                AgentReplyOutboxEvent.actor_id == uuid.UUID(admin.sub),
+        event = (
+            await session.execute(
+                select(AgentReplyOutboxEvent).where(
+                    AgentReplyOutboxEvent.tenant_id == tenant.id,
+                    AgentReplyOutboxEvent.escalation_id == escalation_id,
+                    AgentReplyOutboxEvent.request_key == request_key,
+                    AgentReplyOutboxEvent.actor_id == uuid.UUID(admin.sub),
+                )
             )
-        )).scalar_one_or_none()
+        ).scalar_one_or_none()
     if event is None:
         raise ResourceNotFoundError("Demande introuvable")
-    return {"id": str(event.id), "state": event.state, "outcome_code": event.outcome_code,
-            "created_at": event.created_at, "redacted_at": event.redacted_at}
+    return {
+        "id": str(event.id),
+        "state": event.state,
+        "outcome_code": event.outcome_code,
+        "created_at": event.created_at,
+        "redacted_at": event.redacted_at,
+    }
 
 
 @router.get("/{escalation_id}/reply-requests")
@@ -287,24 +302,46 @@ async def list_open_reply_requests(
     """Expose unresolved metadata, never the encrypted text or recipient."""
     actor_id = uuid.UUID(admin.sub)
     async with tenant.db_session() as session:
-        conversation_id = (await session.execute(
-            select(Escalation.conversation_id).where(Escalation.id == escalation_id)
-        )).scalar_one_or_none()
+        conversation_id = (
+            await session.execute(
+                select(Escalation.conversation_id).where(Escalation.id == escalation_id)
+            )
+        ).scalar_one_or_none()
         if conversation_id is None:
             raise ResourceNotFoundError("Escalade introuvable")
-        events = (await session.execute(
-            select(AgentReplyOutboxEvent).where(
-                AgentReplyOutboxEvent.tenant_id == tenant.id,
-                AgentReplyOutboxEvent.conversation_id == conversation_id,
-                AgentReplyOutboxEvent.state.in_(["pending", "processing", "uncertain", "follow_up"]),
-            ).order_by(AgentReplyOutboxEvent.sequence).limit(51)
-        )).scalars().all()
-    return {"has_more": len(events) > 50, "events": [
-        {"id": str(event.id), "escalation_id": str(event.escalation_id), "state": event.state, "outcome_code": event.outcome_code,
-         "created_at": event.created_at, "mine": event.actor_id == actor_id,
-         "request_key": str(event.request_key) if event.actor_id == actor_id else None}
-        for event in events[:50]
-    ]}
+        events = (
+            (
+                await session.execute(
+                    select(AgentReplyOutboxEvent)
+                    .where(
+                        AgentReplyOutboxEvent.tenant_id == tenant.id,
+                        AgentReplyOutboxEvent.conversation_id == conversation_id,
+                        AgentReplyOutboxEvent.state.in_(
+                            ["pending", "processing", "uncertain", "follow_up"]
+                        ),
+                    )
+                    .order_by(AgentReplyOutboxEvent.sequence)
+                    .limit(51)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return {
+        "has_more": len(events) > 50,
+        "events": [
+            {
+                "id": str(event.id),
+                "escalation_id": str(event.escalation_id),
+                "state": event.state,
+                "outcome_code": event.outcome_code,
+                "created_at": event.created_at,
+                "mine": event.actor_id == actor_id,
+                "request_key": str(event.request_key) if event.actor_id == actor_id else None,
+            }
+            for event in events[:50]
+        ],
+    }
 
 
 @router.post("/{escalation_id}/reply-requests/{event_id}/review")
@@ -318,7 +355,12 @@ async def review_reply_request(
     """Record an operator declaration without retrying or proving delivery."""
     try:
         state = await review_agent_reply(
-            tenant, escalation_id, event_id, uuid.UUID(admin.sub), action=body.action, decision=body.decision,
+            tenant,
+            escalation_id,
+            event_id,
+            uuid.UUID(admin.sub),
+            action=body.action,
+            decision=body.decision,
         )
     except AgentReplyConflictError as exc:
         raise EscalationConflictError(str(exc)) from exc

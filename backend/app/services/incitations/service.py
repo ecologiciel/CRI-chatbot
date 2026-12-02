@@ -8,15 +8,18 @@ leaf category item is selected.
 from __future__ import annotations
 
 import uuid
+from typing import TYPE_CHECKING
 
 import structlog
 from sqlalchemy import select
 
 from app.core.tenant import TenantContext
 from app.models.incitation import IncentiveCategory, IncentiveItem
-from app.services.orchestrator.state import ConversationState
-from app.services.whatsapp.sender import WhatsAppSenderService
 from app.services.whatsapp.outbound_fence import OutboundSupersededError
+from app.services.whatsapp.sender import WhatsAppSenderService
+
+if TYPE_CHECKING:
+    from app.services.orchestrator.state import ConversationState
 
 logger = structlog.get_logger()
 

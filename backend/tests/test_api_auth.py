@@ -306,12 +306,27 @@ class TestLogoutEndpoint:
         payload = _make_token_payload()
         app.dependency_overrides[get_current_admin] = lambda: payload
         try:
-            with patch("app.api.v1.auth.JWTManager.verify_token", return_value={
-                "type": "refresh", "jti": str(uuid.uuid4()), "sub": payload.sub, "sid": "fixture"
-            }), patch("app.api.v1.auth.AuthService") as mock_service:
-                mock_service.return_value.logout = AsyncMock(side_effect=RedisError("synthetic-secret"))
-                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                    response = await client.post("/api/v1/auth/logout", json={"refresh_token": "synthetic"})
+            with (
+                patch(
+                    "app.api.v1.auth.JWTManager.verify_token",
+                    return_value={
+                        "type": "refresh",
+                        "jti": str(uuid.uuid4()),
+                        "sub": payload.sub,
+                        "sid": "fixture",
+                    },
+                ),
+                patch("app.api.v1.auth.AuthService") as mock_service,
+            ):
+                mock_service.return_value.logout = AsyncMock(
+                    side_effect=RedisError("synthetic-secret")
+                )
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.post(
+                        "/api/v1/auth/logout", json={"refresh_token": "synthetic"}
+                    )
                 assert response.status_code == 503
                 assert "synthetic-secret" not in response.text
                 assert "non confirmée" in response.text
@@ -323,12 +338,24 @@ class TestLogoutEndpoint:
         payload = _make_token_payload()
         app.dependency_overrides[get_current_admin] = lambda: payload
         try:
-            with patch("app.api.v1.auth.JWTManager.verify_token", return_value={
-                "type": "refresh", "jti": str(uuid.uuid4()), "sub": str(uuid.uuid4())
-            }), patch("app.api.v1.auth.AuthService") as mock_service:
+            with (
+                patch(
+                    "app.api.v1.auth.JWTManager.verify_token",
+                    return_value={
+                        "type": "refresh",
+                        "jti": str(uuid.uuid4()),
+                        "sub": str(uuid.uuid4()),
+                    },
+                ),
+                patch("app.api.v1.auth.AuthService") as mock_service,
+            ):
                 mock_service.return_value.logout = AsyncMock()
-                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                    response = await client.post("/api/v1/auth/logout", json={"refresh_token": "synthetic"})
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.post(
+                        "/api/v1/auth/logout", json={"refresh_token": "synthetic"}
+                    )
                 assert response.status_code == 401
                 mock_service.return_value.logout.assert_not_awaited()
         finally:
@@ -347,7 +374,12 @@ class TestLogoutEndpoint:
             with (
                 patch(
                     "app.api.v1.auth.JWTManager.verify_token",
-                    return_value={"type": "refresh", "jti": refresh_jti, "sub": payload.sub, "sid": "session-fixture"},
+                    return_value={
+                        "type": "refresh",
+                        "jti": refresh_jti,
+                        "sub": payload.sub,
+                        "sid": "session-fixture",
+                    },
                 ),
                 patch("app.api.v1.auth.AuthService") as MockAuthService,
             ):
@@ -388,7 +420,10 @@ async def test_login_refuses_missing_client_address():
 
     from app.api.v1.auth import login
     from app.schemas.auth import LoginRequest
-    request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "client": None})
+
+    request = Request(
+        {"type": "http", "method": "POST", "path": "/", "headers": [], "client": None}
+    )
     with patch("app.api.v1.auth.AuthService") as service:
         with pytest.raises(AuthenticationError):
             await login(LoginRequest(email="admin@example.com", password="fixture"), request)
@@ -399,6 +434,7 @@ async def test_login_refuses_missing_client_address():
 async def test_admin_access_refuses_missing_client_address():
     from fastapi import Request
     from fastapi.security import HTTPAuthorizationCredentials
+
     request = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "client": None})
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="fixture")
     with patch("app.core.rbac.AuthService") as service:
@@ -408,13 +444,32 @@ async def test_admin_access_refuses_missing_client_address():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("path", "payload", "secret"), [
-    ("/api/v1/auth/login", {"email": "valid@example.com", "password": {"secret": "login-secret"}}, "login-secret"),
-    ("/api/v1/auth/refresh", {"refresh_token": {"secret": "refresh-secret"}}, "refresh-secret"),
-    ("/api/v1/auth/admins", {"email": "valid@example.com", "password": "weak-secret", "full_name": "Test", "role": "viewer", "tenant_id": str(uuid.uuid4())}, "weak-secret"),
-])
+@pytest.mark.parametrize(
+    ("path", "payload", "secret"),
+    [
+        (
+            "/api/v1/auth/login",
+            {"email": "valid@example.com", "password": {"secret": "login-secret"}},
+            "login-secret",
+        ),
+        ("/api/v1/auth/refresh", {"refresh_token": {"secret": "refresh-secret"}}, "refresh-secret"),
+        (
+            "/api/v1/auth/admins",
+            {
+                "email": "valid@example.com",
+                "password": "weak-secret",
+                "full_name": "Test",
+                "role": "viewer",
+                "tenant_id": str(uuid.uuid4()),
+            },
+            "weak-secret",
+        ),
+    ],
+)
 async def test_auth_validation_never_echoes_submitted_credentials(path, payload, secret):
-    app.dependency_overrides[get_current_admin] = lambda: _make_token_payload(role="super_admin", tenant_id=None)
+    app.dependency_overrides[get_current_admin] = lambda: _make_token_payload(
+        role="super_admin", tenant_id=None
+    )
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(path, json=payload)

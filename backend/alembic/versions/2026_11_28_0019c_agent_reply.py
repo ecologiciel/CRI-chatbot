@@ -41,23 +41,65 @@ def upgrade() -> None:
         sa.Column("reviewed_by", sa.UUID(), nullable=True),
         sa.Column("reviewed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("redacted_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
         sa.PrimaryKeyConstraint("id"),
         sa.ForeignKeyConstraint(["tenant_id"], ["public.tenants.id"], ondelete="RESTRICT"),
-        sa.CheckConstraint("state IN ('pending', 'processing', 'accepted', 'uncertain', 'follow_up', 'resolved', 'canceled')", name="ck_agent_reply_state"),
-        sa.CheckConstraint("attempts IN (0, 1) AND key_version > 0", name="ck_agent_reply_counters"),
+        sa.CheckConstraint(
+            "state IN ('pending', 'processing', 'accepted', 'uncertain', 'follow_up', 'resolved', 'canceled')",
+            name="ck_agent_reply_state",
+        ),
+        sa.CheckConstraint(
+            "attempts IN (0, 1) AND key_version > 0", name="ck_agent_reply_counters"
+        ),
         sa.CheckConstraint("state <> 'pending' OR attempts = 0", name="ck_agent_reply_no_requeue"),
-        sa.CheckConstraint("state <> 'accepted' OR (provider_message_id IS NOT NULL AND length(provider_message_id) > 0)", name="ck_agent_reply_accepted_id"),
-        sa.CheckConstraint("(state = 'resolved' AND review_decision IS NOT NULL AND review_decision IN ('confirmed_delivered', 'confirmed_not_sent', 'unknown_no_retry') AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL) OR (state <> 'resolved' AND review_decision IS NULL AND reviewed_by IS NULL AND reviewed_at IS NULL)", name="ck_agent_reply_review"),
-        sa.CheckConstraint("(state = 'processing' AND lease_token IS NOT NULL AND lease_until IS NOT NULL) OR (state <> 'processing' AND lease_token IS NULL AND lease_until IS NULL)", name="ck_agent_reply_lease"),
-        sa.CheckConstraint("recipient_fingerprint ~ '^[0-9a-f]{64}$'", name="ck_agent_reply_recipient"),
+        sa.CheckConstraint(
+            "state <> 'accepted' OR (provider_message_id IS NOT NULL AND length(provider_message_id) > 0)",
+            name="ck_agent_reply_accepted_id",
+        ),
+        sa.CheckConstraint(
+            "(state = 'resolved' AND review_decision IS NOT NULL AND review_decision IN ('confirmed_delivered', 'confirmed_not_sent', 'unknown_no_retry') AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL) OR (state <> 'resolved' AND review_decision IS NULL AND reviewed_by IS NULL AND reviewed_at IS NULL)",
+            name="ck_agent_reply_review",
+        ),
+        sa.CheckConstraint(
+            "(state = 'processing' AND lease_token IS NOT NULL AND lease_until IS NOT NULL) OR (state <> 'processing' AND lease_token IS NULL AND lease_until IS NULL)",
+            name="ck_agent_reply_lease",
+        ),
+        sa.CheckConstraint(
+            "recipient_fingerprint ~ '^[0-9a-f]{64}$'", name="ck_agent_reply_recipient"
+        ),
         schema="public",
     )
-    op.create_index("uq_agent_reply_request", "agent_reply_outbox_events", ["tenant_id", "request_key"], unique=True, schema="public")
-    op.create_index("uq_agent_reply_sequence", "agent_reply_outbox_events", ["sequence"], unique=True, schema="public")
-    op.create_index("ix_agent_reply_queue", "agent_reply_outbox_events", ["state", "created_at"], schema="public")
-    op.create_index("ix_agent_reply_conversation", "agent_reply_outbox_events", ["tenant_id", "conversation_id", "sequence"], schema="public")
+    op.create_index(
+        "uq_agent_reply_request",
+        "agent_reply_outbox_events",
+        ["tenant_id", "request_key"],
+        unique=True,
+        schema="public",
+    )
+    op.create_index(
+        "uq_agent_reply_sequence",
+        "agent_reply_outbox_events",
+        ["sequence"],
+        unique=True,
+        schema="public",
+    )
+    op.create_index(
+        "ix_agent_reply_queue",
+        "agent_reply_outbox_events",
+        ["state", "created_at"],
+        schema="public",
+    )
+    op.create_index(
+        "ix_agent_reply_conversation",
+        "agent_reply_outbox_events",
+        ["tenant_id", "conversation_id", "sequence"],
+        schema="public",
+    )
 
 
 def downgrade() -> None:

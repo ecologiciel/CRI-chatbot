@@ -19,14 +19,18 @@ async def test_local_capacity_rejects_excess_and_releases_cancelled_slot():
     service = RAGEvaluationService()
     entered = 0
     all_entered = asyncio.Event()
+
     async def hold(*args):
         nonlocal entered
         entered += 1
         if entered == 4:
             all_entered.set()
         await asyncio.sleep(60)
-    with patch.object(service, "_run_with_lock", side_effect=hold), \
-         patch("app.services.rag.evaluation.CAPACITY_WAIT_SECONDS", 0.02):
+
+    with (
+        patch.object(service, "_run_with_lock", side_effect=hold),
+        patch("app.services.rag.evaluation.CAPACITY_WAIT_SECONDS", 0.02),
+    ):
         tasks = [asyncio.create_task(service.run(MagicMock(), None)) for _ in range(4)]
         try:
             await asyncio.wait_for(all_entered.wait(), 2)
@@ -54,22 +58,28 @@ async def test_silent_lock_connection_timeout_cancels_local_work():
     lock_session = AsyncMock()
     lock_session.__aenter__.return_value = lock_session
     lock_session.scalar.return_value = True
+
     async def stuck(*args, **kwargs):
         await asyncio.sleep(60)
+
     lock_session.execute.side_effect = stuck
     tenant = MagicMock()
     tenant.id = uuid.uuid4()
     tenant.db_session.return_value = lock_session
     cancelled = asyncio.Event()
+
     async def work(*args):
         try:
             await asyncio.sleep(60)
         finally:
             cancelled.set()
+
     service = RAGEvaluationService()
-    with patch.object(service, "_run_locked", side_effect=work), \
-         patch("app.services.rag.evaluation.LOCK_CHECK_INTERVAL_SECONDS", 0.01), \
-         patch("app.services.rag.evaluation.LOCK_CHECK_TIMEOUT_SECONDS", 0.02):
+    with (
+        patch.object(service, "_run_locked", side_effect=work),
+        patch("app.services.rag.evaluation.LOCK_CHECK_INTERVAL_SECONDS", 0.01),
+        patch("app.services.rag.evaluation.LOCK_CHECK_TIMEOUT_SECONDS", 0.02),
+    ):
         with pytest.raises(EvaluationLockLostError):
             await service.run(tenant, None)
     assert cancelled.is_set()
@@ -77,9 +87,17 @@ async def test_silent_lock_connection_timeout_cancels_local_work():
 
 @pytest.mark.asyncio
 async def test_early_provider_timeout_does_not_exhaust_remaining_budget():
-    cases = [SimpleNamespace(id=uuid.uuid4(), query=f"question {i}", language="fr",
-                             expected_document_ids=[], expects_abstention=True,
-                             human_faithfulness=None) for i in range(2)]
+    cases = [
+        SimpleNamespace(
+            id=uuid.uuid4(),
+            query=f"question {i}",
+            language="fr",
+            expected_document_ids=[],
+            expects_abstention=True,
+            human_faithfulness=None,
+        )
+        for i in range(2)
+    ]
     result = MagicMock()
     result.scalars.return_value = cases
     session = AsyncMock()
@@ -89,10 +107,16 @@ async def test_early_provider_timeout_does_not_exhaust_remaining_budget():
     tenant = MagicMock()
     tenant.db_session.return_value = session
     retriever = MagicMock()
-    retriever.retrieve = AsyncMock(side_effect=[TimeoutError("provider timeout"),
-                                                 SimpleNamespace(chunks=[], is_confident=False)])
-    with patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever), \
-         patch("app.services.rag.evaluation.EVALUATION_BUDGET_SECONDS", 1):
+    retriever.retrieve = AsyncMock(
+        side_effect=[
+            TimeoutError("provider timeout"),
+            SimpleNamespace(chunks=[], is_confident=False),
+        ]
+    )
+    with (
+        patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever),
+        patch("app.services.rag.evaluation.EVALUATION_BUDGET_SECONDS", 1),
+    ):
         run = await RAGEvaluationService().run(tenant, uuid.uuid4())
     assert retriever.retrieve.await_count == 2
     assert run.metrics["retrieval_failed_cases"] == 1
@@ -102,9 +126,17 @@ async def test_early_provider_timeout_does_not_exhaust_remaining_budget():
 
 @pytest.mark.asyncio
 async def test_evaluation_deadline_records_timeout_and_does_not_try_remaining_cases():
-    cases = [SimpleNamespace(id=uuid.uuid4(), query=f"question {i}", language="fr",
-                             expected_document_ids=[], expects_abstention=True,
-                             human_faithfulness=None) for i in range(2)]
+    cases = [
+        SimpleNamespace(
+            id=uuid.uuid4(),
+            query=f"question {i}",
+            language="fr",
+            expected_document_ids=[],
+            expects_abstention=True,
+            human_faithfulness=None,
+        )
+        for i in range(2)
+    ]
     result = MagicMock()
     result.scalars.return_value = cases
     session = AsyncMock()
@@ -114,11 +146,15 @@ async def test_evaluation_deadline_records_timeout_and_does_not_try_remaining_ca
     tenant = MagicMock()
     tenant.db_session.return_value = session
     retriever = MagicMock()
+
     async def blocked(*args, **kwargs):
         await asyncio.sleep(60)
+
     retriever.retrieve = AsyncMock(side_effect=blocked)
-    with patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever), \
-         patch("app.services.rag.evaluation.EVALUATION_BUDGET_SECONDS", 0.02):
+    with (
+        patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever),
+        patch("app.services.rag.evaluation.EVALUATION_BUDGET_SECONDS", 0.02),
+    ):
         run = await RAGEvaluationService().run(tenant, uuid.uuid4())
     assert retriever.retrieve.await_count == 1
     assert run.metrics["retrieval_failed_cases"] == 1
@@ -130,9 +166,14 @@ async def test_evaluation_deadline_records_timeout_and_does_not_try_remaining_ca
 
 @pytest.mark.asyncio
 async def test_external_cancellation_is_not_reported_as_retrieval_failure():
-    case = SimpleNamespace(id=uuid.uuid4(), query="question", language="fr",
-                           expected_document_ids=[], expects_abstention=True,
-                           human_faithfulness=None)
+    case = SimpleNamespace(
+        id=uuid.uuid4(),
+        query="question",
+        language="fr",
+        expected_document_ids=[],
+        expects_abstention=True,
+        human_faithfulness=None,
+    )
     result = MagicMock()
     result.scalars.return_value = [case]
     session = AsyncMock()
@@ -155,9 +196,17 @@ async def test_external_cancellation_is_not_reported_as_retrieval_failure():
 async def test_evaluation_stops_after_three_consecutive_retrieval_errors():
     from app.core.exceptions import RetrievalError
 
-    cases = [SimpleNamespace(id=uuid.uuid4(), query=f"question {i}", language="fr",
-                             expected_document_ids=[], expects_abstention=True,
-                             human_faithfulness=None) for i in range(8)]
+    cases = [
+        SimpleNamespace(
+            id=uuid.uuid4(),
+            query=f"question {i}",
+            language="fr",
+            expected_document_ids=[],
+            expects_abstention=True,
+            human_faithfulness=None,
+        )
+        for i in range(8)
+    ]
     result = MagicMock()
     result.scalars.return_value = cases
     session = AsyncMock()
@@ -167,11 +216,16 @@ async def test_evaluation_stops_after_three_consecutive_retrieval_errors():
     tenant = MagicMock()
     tenant.db_session.return_value = session
     retriever = MagicMock()
-    retriever.retrieve = AsyncMock(side_effect=[
-        RetrievalError("first"), RetrievalError("second"),
-        SimpleNamespace(chunks=[], is_confident=False),
-        RetrievalError("third"), RetrievalError("fourth"), RetrievalError("fifth"),
-    ])
+    retriever.retrieve = AsyncMock(
+        side_effect=[
+            RetrievalError("first"),
+            RetrievalError("second"),
+            SimpleNamespace(chunks=[], is_confident=False),
+            RetrievalError("third"),
+            RetrievalError("fourth"),
+            RetrievalError("fifth"),
+        ]
+    )
     with patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever):
         run = await RAGEvaluationService().run(tenant, uuid.uuid4())
     assert retriever.retrieve.await_count == 6
@@ -181,7 +235,8 @@ async def test_evaluation_stops_after_three_consecutive_retrieval_errors():
     assert run.metrics["invalid_label_cases"] == 0
     assert run.metrics["skipped_cases"] == 7
     assert [x["skipped_reason"] for x in run.metrics["case_results"][-2:]] == [
-        "retrieval_failure_limit", "retrieval_failure_limit"
+        "retrieval_failure_limit",
+        "retrieval_failure_limit",
     ]
 
 
@@ -189,12 +244,25 @@ async def test_evaluation_stops_after_three_consecutive_retrieval_errors():
 async def test_retrieval_failure_is_recorded_and_does_not_count_as_wrong_answer():
     from app.core.exceptions import RetrievalError
 
-    cases = [SimpleNamespace(id=uuid.uuid4(), query=f"question {i}", language="fr",
-                             expected_document_ids=[], expects_abstention=True,
-                             human_faithfulness=None) for i in range(2)]
-    invalid = SimpleNamespace(id=uuid.uuid4(), query="invalid", language="fr",
-                              expected_document_ids=[], expects_abstention=False,
-                              human_faithfulness=None)
+    cases = [
+        SimpleNamespace(
+            id=uuid.uuid4(),
+            query=f"question {i}",
+            language="fr",
+            expected_document_ids=[],
+            expects_abstention=True,
+            human_faithfulness=None,
+        )
+        for i in range(2)
+    ]
+    invalid = SimpleNamespace(
+        id=uuid.uuid4(),
+        query="invalid",
+        language="fr",
+        expected_document_ids=[],
+        expects_abstention=False,
+        human_faithfulness=None,
+    )
     result = MagicMock()
     result.scalars.return_value = cases + [invalid]
     session = AsyncMock()
@@ -204,10 +272,12 @@ async def test_retrieval_failure_is_recorded_and_does_not_count_as_wrong_answer(
     tenant = MagicMock()
     tenant.db_session.return_value = session
     retriever = MagicMock()
-    retriever.retrieve = AsyncMock(side_effect=[
-        RetrievalError("sensitive error must not be stored"),
-        SimpleNamespace(chunks=[], is_confident=False),
-    ])
+    retriever.retrieve = AsyncMock(
+        side_effect=[
+            RetrievalError("sensitive error must not be stored"),
+            SimpleNamespace(chunks=[], is_confident=False),
+        ]
+    )
     with patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever):
         run = await RAGEvaluationService().run(tenant, uuid.uuid4())
     assert run.case_count == 3
@@ -223,12 +293,20 @@ async def test_retrieval_failure_is_recorded_and_does_not_count_as_wrong_answer(
 
 
 def test_historical_retrieval_proxy_is_not_reported_as_observed_abstention():
-    legacy = {"mode": "monitoring_non_blocking", "abstention_accuracy": 0.9,
-              "confidence_abstention_proxy": 0.9}
-    run = RAGEvaluationRunResponse.model_validate({
-        "id": uuid.uuid4(), "case_count": 10, "metrics": legacy,
-        "triggered_by": None, "created_at": datetime.now(UTC),
-    })
+    legacy = {
+        "mode": "monitoring_non_blocking",
+        "abstention_accuracy": 0.9,
+        "confidence_abstention_proxy": 0.9,
+    }
+    run = RAGEvaluationRunResponse.model_validate(
+        {
+            "id": uuid.uuid4(),
+            "case_count": 10,
+            "metrics": legacy,
+            "triggered_by": None,
+            "created_at": datetime.now(UTC),
+        }
+    )
     assert run.metrics["abstention_accuracy"] is None
     assert run.metrics["confidence_abstention_proxy"] == 0.9
     assert run.metrics["observed_abstention_cases"] == 0
@@ -252,7 +330,9 @@ async def test_new_evaluation_cases_require_consistent_labels_and_tenant_documen
 
     for data in (
         RAGEvaluationCaseCreate(query="question"),
-        RAGEvaluationCaseCreate(query="question", expects_abstention=True, expected_document_ids=[doc_id]),
+        RAGEvaluationCaseCreate(
+            query="question", expects_abstention=True, expected_document_ids=[doc_id]
+        ),
         RAGEvaluationCaseCreate(query="  ", expects_abstention=True),
         RAGEvaluationCaseCreate(query="question", expected_document_ids=[doc_id, doc_id]),
     ):
@@ -408,25 +488,60 @@ async def test_delete_case_uses_tenant_session_and_handles_missing_case():
     assert exc.value.status_code == 404
     session.delete.assert_awaited_once()
 
+
 @pytest.mark.asyncio
 async def test_hit_rate_distinguishes_partial_document_recall_and_deduplicates_chunks():
     first, second, third = (uuid.uuid4() for _ in range(3))
     cases = [
-        SimpleNamespace(id=uuid.uuid4(), query="two sources", language="fr",
-                        expected_document_ids=[first, second], expects_abstention=False, human_faithfulness=None),
-        SimpleNamespace(id=uuid.uuid4(), query="one source", language="fr",
-                        expected_document_ids=[third], expects_abstention=False, human_faithfulness=None),
-        SimpleNamespace(id=uuid.uuid4(), query="no source", language="fr",
-                        expected_document_ids=[], expects_abstention=True, human_faithfulness=None),
+        SimpleNamespace(
+            id=uuid.uuid4(),
+            query="two sources",
+            language="fr",
+            expected_document_ids=[first, second],
+            expects_abstention=False,
+            human_faithfulness=None,
+        ),
+        SimpleNamespace(
+            id=uuid.uuid4(),
+            query="one source",
+            language="fr",
+            expected_document_ids=[third],
+            expects_abstention=False,
+            human_faithfulness=None,
+        ),
+        SimpleNamespace(
+            id=uuid.uuid4(),
+            query="no source",
+            language="fr",
+            expected_document_ids=[],
+            expects_abstention=True,
+            human_faithfulness=None,
+        ),
     ]
+
     def chunk(doc):
         return SimpleNamespace(document_id=str(doc), metadata={})
+
     retriever = MagicMock()
-    retriever.retrieve = AsyncMock(side_effect=[
-        SimpleNamespace(chunks=[chunk(first), chunk(first), chunk("other"), chunk("another"), chunk("other")], is_confident=True),
-        SimpleNamespace(chunks=[chunk("other"), chunk("other"), chunk("other"), chunk(third)], is_confident=True),
-        SimpleNamespace(chunks=[], is_confident=False),
-    ])
+    retriever.retrieve = AsyncMock(
+        side_effect=[
+            SimpleNamespace(
+                chunks=[
+                    chunk(first),
+                    chunk(first),
+                    chunk("other"),
+                    chunk("another"),
+                    chunk("other"),
+                ],
+                is_confident=True,
+            ),
+            SimpleNamespace(
+                chunks=[chunk("other"), chunk("other"), chunk("other"), chunk(third)],
+                is_confident=True,
+            ),
+            SimpleNamespace(chunks=[], is_confident=False),
+        ]
+    )
     case_result = MagicMock()
     case_result.scalars.return_value = cases
     eligible_result = MagicMock()

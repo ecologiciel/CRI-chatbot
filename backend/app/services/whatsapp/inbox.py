@@ -62,7 +62,9 @@ async def persist_incoming_message(
     }
     plaintext = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     is_opt_out = bool(
-        message.type == "text" and message.text and SegmentationService.is_stop_command(message.text.body)
+        message.type == "text"
+        and message.text
+        and SegmentationService.is_stop_command(message.text.body)
     )
 
     async with protect_ingestion(tenant):
@@ -116,10 +118,15 @@ async def persist_incoming_message(
                 # subsequent consent-checked sends see the committed opt-out.
                 await set_tenant_search_path(session, tenant.db_schema)
                 contact_id = await lock_and_opt_out(session, message.from_)
-                session.add(AuditLog(
-                    tenant_slug=tenant.slug, user_type="system", action="opt_in_change",
-                    resource_type="contact", resource_id=str(contact_id),
-                    details={"new_status": "opted_out", "source": "user_stop"},
-                ))
+                session.add(
+                    AuditLog(
+                        tenant_slug=tenant.slug,
+                        user_type="system",
+                        action="opt_in_change",
+                        resource_type="contact",
+                        resource_id=str(contact_id),
+                        details={"new_status": "opted_out", "source": "user_stop"},
+                    )
+                )
             await session.commit()
             return inserted

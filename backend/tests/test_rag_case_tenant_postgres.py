@@ -44,34 +44,46 @@ async def test_only_validated_current_documents_from_same_tenant_can_be_expected
             await conn.execute(text("CREATE TYPE public.kbdocumentstatus AS ENUM ('indexed')"))
             for schema in schemas:
                 await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
-                await conn.execute(text(f'''CREATE TABLE "{schema}".kb_documents (
+                await conn.execute(
+                    text(f"""CREATE TABLE "{schema}".kb_documents (
                     id uuid PRIMARY KEY, status public.kbdocumentstatus NOT NULL, validated_at timestamptz,
                     validated_by uuid, active_index_version integer, expires_at date
-                )'''))
-                await conn.execute(text(f'''CREATE TABLE "{schema}".rag_evaluation_cases (
+                )""")
+                )
+                await conn.execute(
+                    text(f"""CREATE TABLE "{schema}".rag_evaluation_cases (
                     id uuid PRIMARY KEY, query text NOT NULL, language varchar(5) NOT NULL,
                     expected_document_ids jsonb NOT NULL, expects_abstention boolean NOT NULL,
                     is_active boolean NOT NULL DEFAULT true, human_faithfulness boolean,
                     created_at timestamptz NOT NULL DEFAULT now(),
                     updated_at timestamptz NOT NULL DEFAULT now()
-                )'''))
+                )""")
+                )
             for schema, ident in zip(schemas, (doc_a, doc_b), strict=True):
-                await conn.execute(text(f'''INSERT INTO "{schema}".kb_documents
-                    VALUES (:id, 'indexed', now(), :validator, 1, NULL)'''),
-                    {"id": ident, "validator": uuid.uuid4()})
-            await conn.execute(text(f'''INSERT INTO "{schemas[0]}".kb_documents
-                VALUES (:id, 'indexed', now(), :validator, 1, CURRENT_DATE - 1)'''),
-                {"id": stale, "validator": uuid.uuid4()})
+                await conn.execute(
+                    text(f"""INSERT INTO "{schema}".kb_documents
+                    VALUES (:id, 'indexed', now(), :validator, 1, NULL)"""),
+                    {"id": ident, "validator": uuid.uuid4()},
+                )
+            await conn.execute(
+                text(f"""INSERT INTO "{schemas[0]}".kb_documents
+                VALUES (:id, 'indexed', now(), :validator, 1, CURRENT_DATE - 1)"""),
+                {"id": stale, "validator": uuid.uuid4()},
+            )
 
         tenant = Tenant(schemas[0])
         for ident in (doc_b, stale, uuid.uuid4()):
             with pytest.raises(HTTPException) as error:
-                await create_case(RAGEvaluationCaseCreate(query="Question", expected_document_ids=[ident]),
-                                  tenant, SimpleNamespace())
+                await create_case(
+                    RAGEvaluationCaseCreate(query="Question", expected_document_ids=[ident]),
+                    tenant,
+                    SimpleNamespace(),
+                )
             assert error.value.status_code == 422
         case = await create_case(
             RAGEvaluationCaseCreate(query="  Question  ", expected_document_ids=[doc_a]),
-            tenant, SimpleNamespace(),
+            tenant,
+            SimpleNamespace(),
         )
         assert case.query == "Question" and case.expected_document_ids == [str(doc_a)]
     finally:

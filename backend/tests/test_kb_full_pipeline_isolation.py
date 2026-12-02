@@ -3,6 +3,7 @@
 Uses real JWT signing, tenant resolution, account checks and Redis sessions.
 Real object storage is used; antivirus and audit writes are simulated.
 """
+
 import asyncio
 import io
 import os
@@ -36,7 +37,10 @@ DB_URL = os.getenv("TEST_KB_HTTP_DB_URL")
 REDIS_URL = os.getenv("TEST_KB_HTTP_REDIS_URL")
 MINIO_ENDPOINT = os.getenv("TEST_KB_HTTP_MINIO_ENDPOINT")
 QDRANT_URL = os.getenv("TEST_KB_HTTP_QDRANT_URL")
-pytestmark = pytest.mark.skipif(not DB_URL or not REDIS_URL or not MINIO_ENDPOINT or not QDRANT_URL, reason="requires isolated PostgreSQL, Redis and MinIO")
+pytestmark = pytest.mark.skipif(
+    not DB_URL or not REDIS_URL or not MINIO_ENDPOINT or not QDRANT_URL,
+    reason="requires isolated PostgreSQL, Redis and MinIO",
+)
 
 
 @pytest.mark.asyncio
@@ -72,41 +76,73 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                 await conn.run_sync(lambda c: KBDocument.__table__.create(c, checkfirst=True))
                 await conn.run_sync(lambda c: KBChunk.__table__.create(c, checkfirst=True))
         async with factory() as session:
-            session.add_all([
-                Tenant(id=t.id, slug=t.slug, name=t.name, region="fixture", status=TenantStatus.active)
-                for t in (a, b)
-            ])
+            session.add_all(
+                [
+                    Tenant(
+                        id=t.id,
+                        slug=t.slug,
+                        name=t.name,
+                        region="fixture",
+                        status=TenantStatus.active,
+                    )
+                    for t in (a, b)
+                ]
+            )
             await session.flush()
-            session.add_all([
-                Admin(id=ident, email=f"{ident}@example.invalid", password_hash="fixture", full_name="Fixture",
-                      role=AdminRole.admin_tenant, tenant_id=tenant.id, is_active=True)
-                for ident, tenant in ((admin_a, a), (admin_b, b))
-            ])
+            session.add_all(
+                [
+                    Admin(
+                        id=ident,
+                        email=f"{ident}@example.invalid",
+                        password_hash="fixture",
+                        full_name="Fixture",
+                        role=AdminRole.admin_tenant,
+                        tenant_id=tenant.id,
+                        is_active=True,
+                    )
+                    for ident, tenant in ((admin_a, a), (admin_b, b))
+                ]
+            )
             await session.commit()
         for tenant, content in ((a, b"alpha-private-fixture"), (b, b"beta-private-fixture")):
             await minio.make_bucket(tenant.minio_bucket)
-            await minio.put_object(tenant.minio_bucket, "kb/fixture.txt", io.BytesIO(content), len(content))
-        with patch("app.core.tenant.get_session_factory", return_value=factory), \
-             patch("app.core.rbac.get_session_factory", return_value=factory), \
-             patch("app.services.auth.session_manager.get_session_manager", return_value=manager), \
-             patch("app.core.audit_middleware._fire_audit", AsyncMock(return_value=True)), \
-             patch("app.api.v1.kb.get_arq_pool", return_value=queue), \
-             patch("app.api.v1.kb.get_minio", MagicMock(return_value=minio)) as get_store, \
-             patch("app.core.minio.get_minio", return_value=minio), \
-             patch("app.api.v1.kb.scan_document", AsyncMock()):
+            await minio.put_object(
+                tenant.minio_bucket, "kb/fixture.txt", io.BytesIO(content), len(content)
+            )
+        with (
+            patch("app.core.tenant.get_session_factory", return_value=factory),
+            patch("app.core.rbac.get_session_factory", return_value=factory),
+            patch("app.services.auth.session_manager.get_session_manager", return_value=manager),
+            patch("app.core.audit_middleware._fire_audit", AsyncMock(return_value=True)),
+            patch("app.api.v1.kb.get_arq_pool", return_value=queue),
+            patch("app.api.v1.kb.get_minio", MagicMock(return_value=minio)) as get_store,
+            patch("app.core.minio.get_minio", return_value=minio),
+            patch("app.api.v1.kb.scan_document", AsyncMock()),
+        ):
             for tenant, doc_id in ((a, doc_a), (b, doc_b)):
                 async with tenant.db_session() as session:
-                    session.add(KBDocument(id=doc_id, title=f"Fixture {tenant.name}", language="fr",
-                                           category=f"category-{tenant.name[-1]}",
-                                           file_path="kb/fixture.txt", status=KBDocumentStatus.pending_validation))
+                    session.add(
+                        KBDocument(
+                            id=doc_id,
+                            title=f"Fixture {tenant.name}",
+                            language="fr",
+                            category=f"category-{tenant.name[-1]}",
+                            file_path="kb/fixture.txt",
+                            status=KBDocumentStatus.pending_validation,
+                        )
+                    )
             tokens = {}
             for admin_id, tenant in ((admin_a, a), (admin_b, b)):
-                token, jti = JWTManager.create_access_token(admin_id, AdminRole.admin_tenant.value, tenant.id)
+                token, jti = JWTManager.create_access_token(
+                    admin_id, AdminRole.admin_tenant.value, tenant.id
+                )
                 await manager.register_session(str(admin_id), jti, "127.0.0.1")
                 tokens[tenant.id] = token
             headers_a = {"X-Tenant-ID": str(a.id), "Authorization": f"Bearer {tokens[a.id]}"}
             headers_b = {"X-Tenant-ID": str(b.id), "Authorization": f"Bearer {tokens[b.id]}"}
-            async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test") as client:
+            async with AsyncClient(
+                transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test"
+            ) as client:
                 for tenant, own_id, other_id, own_category, other_category in (
                     (a, doc_a, doc_b, "category-A", "category-B"),
                     (b, doc_b, doc_a, "category-B", "category-A"),
@@ -117,11 +153,14 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                     assert listing.json()["total"] == 1
                     assert [item["id"] for item in listing.json()["items"]] == [str(own_id)]
                     assert str(other_id) not in listing.text
-                    categories = await client.get("/api/v1/kb/documents/categories", headers=headers)
+                    categories = await client.get(
+                        "/api/v1/kb/documents/categories", headers=headers
+                    )
                     assert categories.status_code == 200 and categories.json() == [own_category]
                     assert other_category not in categories.text
-                    filtered = await client.get("/api/v1/kb/documents", headers=headers,
-                                                params={"category": other_category})
+                    filtered = await client.get(
+                        "/api/v1/kb/documents", headers=headers, params={"category": other_category}
+                    )
                     assert filtered.status_code == 200 and filtered.json()["total"] == 0
                 own = await client.get(f"/api/v1/kb/documents/{doc_a}", headers=headers_a)
                 assert own.status_code == 200 and own.json()["id"] == str(doc_a)
@@ -130,37 +169,87 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                 assert a_file.status_code == 200 and a_file.content == b"alpha-private-fixture"
                 assert b_file.status_code == 200 and b_file.content == b"beta-private-fixture"
                 calls_before_denials = get_store.call_count
-                switched = await client.get(f"/api/v1/kb/documents/{doc_a}", headers={**headers_a, "X-Tenant-ID": str(b.id)})
+                switched = await client.get(
+                    f"/api/v1/kb/documents/{doc_a}", headers={**headers_a, "X-Tenant-ID": str(b.id)}
+                )
                 assert switched.status_code == 403
-                assert (await client.get(f"/api/v1/kb/documents/{doc_a}", headers=headers_b)).status_code == 404
-                assert (await client.get(f"/api/v1/kb/documents/{doc_a}/file", headers=headers_b)).status_code == 404
-                evidence = {"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1", "external_ai_authorized": True}
-                assert (await client.post(f"/api/v1/kb/documents/{doc_a}/validate", headers=headers_b, json=evidence)).status_code == 404
-                assert (await client.post(f"/api/v1/kb/documents/{doc_a}/reindex", headers=headers_b)).status_code == 404
-                assert (await client.delete(f"/api/v1/kb/documents/{doc_a}", headers=headers_b)).status_code == 404
-                assert (await client.get(f"/api/v1/kb/documents/{doc_b}", headers=headers_b)).status_code == 200
-                assert (await client.get(f"/api/v1/kb/documents/{doc_b}", headers={"X-Tenant-ID": str(b.id)})).status_code == 401
+                assert (
+                    await client.get(f"/api/v1/kb/documents/{doc_a}", headers=headers_b)
+                ).status_code == 404
+                assert (
+                    await client.get(f"/api/v1/kb/documents/{doc_a}/file", headers=headers_b)
+                ).status_code == 404
+                evidence = {
+                    "source_authority": "Fixture",
+                    "source_reference": "Ref",
+                    "source_version": "v1",
+                    "external_ai_authorized": True,
+                }
+                assert (
+                    await client.post(
+                        f"/api/v1/kb/documents/{doc_a}/validate", headers=headers_b, json=evidence
+                    )
+                ).status_code == 404
+                assert (
+                    await client.post(f"/api/v1/kb/documents/{doc_a}/reindex", headers=headers_b)
+                ).status_code == 404
+                assert (
+                    await client.delete(f"/api/v1/kb/documents/{doc_a}", headers=headers_b)
+                ).status_code == 404
+                assert (
+                    await client.get(f"/api/v1/kb/documents/{doc_b}", headers=headers_b)
+                ).status_code == 200
+                assert (
+                    await client.get(
+                        f"/api/v1/kb/documents/{doc_b}", headers={"X-Tenant-ID": str(b.id)}
+                    )
+                ).status_code == 401
             assert get_store.call_count == calls_before_denials
             for tenant, document_id in ((a, doc_a), (b, doc_b)):
                 async with tenant.db_session() as session:
                     row = await session.get(KBDocument, document_id)
                     assert row.status == KBDocumentStatus.pending_validation
                     assert row.validated_at is None
-            async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test") as client:
+            async with AsyncClient(
+                transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test"
+            ) as client:
                 uploaded = await client.post(
-                    "/api/v1/kb/documents", headers=headers_a,
+                    "/api/v1/kb/documents",
+                    headers=headers_a,
                     data={"title": "Synthetic public document", "language": "fr"},
-                    files={"file": ("fixture.txt", b"Synthetic document for institution A", "text/plain")},
+                    files={
+                        "file": (
+                            "fixture.txt",
+                            b"Synthetic document for institution A",
+                            "text/plain",
+                        )
+                    },
                 )
                 assert uploaded.status_code == 202, uploaded.text
                 new_id = uploaded.json()["id"]
                 assert uploaded.json()["status"] == "pending_validation"
                 assert await queue.queued_jobs() == []
-                own_file = await client.get(f"/api/v1/kb/documents/{new_id}/file", headers=headers_a)
-                assert own_file.status_code == 200 and own_file.content == b"Synthetic document for institution A"
-                assert (await client.get(f"/api/v1/kb/documents/{new_id}/file", headers=headers_b)).status_code == 404
-                evidence = {"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1", "external_ai_authorized": True}
-                assert (await client.post(f"/api/v1/kb/documents/{new_id}/validate", headers=headers_b, json=evidence)).status_code == 404
+                own_file = await client.get(
+                    f"/api/v1/kb/documents/{new_id}/file", headers=headers_a
+                )
+                assert (
+                    own_file.status_code == 200
+                    and own_file.content == b"Synthetic document for institution A"
+                )
+                assert (
+                    await client.get(f"/api/v1/kb/documents/{new_id}/file", headers=headers_b)
+                ).status_code == 404
+                evidence = {
+                    "source_authority": "Fixture",
+                    "source_reference": "Ref",
+                    "source_version": "v1",
+                    "external_ai_authorized": True,
+                }
+                assert (
+                    await client.post(
+                        f"/api/v1/kb/documents/{new_id}/validate", headers=headers_b, json=evidence
+                    )
+                ).status_code == 404
                 assert await queue.queued_jobs() == []
                 for invalid_authorization in (None, False, "true"):
                     invalid_evidence = dict(evidence)
@@ -168,27 +257,49 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                         del invalid_evidence["external_ai_authorized"]
                     else:
                         invalid_evidence["external_ai_authorized"] = invalid_authorization
-                    denied = await client.post(f"/api/v1/kb/documents/{new_id}/validate", headers=headers_a, json=invalid_evidence)
+                    denied = await client.post(
+                        f"/api/v1/kb/documents/{new_id}/validate",
+                        headers=headers_a,
+                        json=invalid_evidence,
+                    )
                     assert denied.status_code == 422
                     assert await queue.queued_jobs() == []
-                assert (await client.get(f"/api/v1/kb/documents/{new_id}", headers=headers_a)).json()["status"] == "pending_validation"
-                accepted = await client.post(f"/api/v1/kb/documents/{new_id}/validate", headers=headers_a, json=evidence)
+                assert (
+                    await client.get(f"/api/v1/kb/documents/{new_id}", headers=headers_a)
+                ).json()["status"] == "pending_validation"
+                accepted = await client.post(
+                    f"/api/v1/kb/documents/{new_id}/validate", headers=headers_a, json=evidence
+                )
                 assert accepted.status_code == 202, accepted.text
                 assert accepted.json()["status"] == "pending"
                 jobs = await queue.queued_jobs()
                 assert len(jobs) == 1
-                assert jobs[0].function == "ingest_document_task" and jobs[0].args == (a.slug, new_id)
-                assert (await client.post(f"/api/v1/kb/documents/{new_id}/validate", headers=headers_a, json=evidence)).status_code == 422
+                assert jobs[0].function == "ingest_document_task" and jobs[0].args == (
+                    a.slug,
+                    new_id,
+                )
+                assert (
+                    await client.post(
+                        f"/api/v1/kb/documents/{new_id}/validate", headers=headers_a, json=evidence
+                    )
+                ).status_code == 422
                 assert len(await queue.queued_jobs()) == 1
                 second = await client.post(
-                    "/api/v1/kb/documents", headers=headers_a,
+                    "/api/v1/kb/documents",
+                    headers=headers_a,
                     data={"title": "Synthetic enqueue failure", "language": "fr"},
                     files={"file": ("failure.txt", b"Synthetic failure test", "text/plain")},
                 )
                 assert second.status_code == 202
                 failure_id = second.json()["id"]
-                with patch("app.api.v1.kb.get_arq_pool", side_effect=RuntimeError("private-fixture-error")):
-                    unavailable = await client.post(f"/api/v1/kb/documents/{failure_id}/validate", headers=headers_a, json=evidence)
+                with patch(
+                    "app.api.v1.kb.get_arq_pool", side_effect=RuntimeError("private-fixture-error")
+                ):
+                    unavailable = await client.post(
+                        f"/api/v1/kb/documents/{failure_id}/validate",
+                        headers=headers_a,
+                        json=evidence,
+                    )
                 assert unavailable.status_code == 503
                 assert "private-fixture-error" not in unavailable.text
                 assert len(await queue.queued_jobs()) == 1
@@ -196,21 +307,37 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                 assert failure.status_code == 200 and failure.json()["status"] == "error"
                 assert "private-fixture-error" not in failure.text
             async with engine.connect() as conn:
-                audit = (await conn.execute(text(
-                    "SELECT tenant_slug, user_id, details FROM public.audit_logs WHERE action='kb_validate' AND resource_id=:id"
-                ), {"id": new_id})).one()
+                audit = (
+                    await conn.execute(
+                        text(
+                            "SELECT tenant_slug, user_id, details FROM public.audit_logs WHERE action='kb_validate' AND resource_id=:id"
+                        ),
+                        {"id": new_id},
+                    )
+                ).one()
                 assert audit.tenant_slug == a.slug and audit.user_id == admin_a
                 assert audit.details == {"decision": "approved", "external_ai_authorized": True}
             # Create the other institution's independent approved source.
-            async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test") as client:
+            async with AsyncClient(
+                transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test"
+            ) as client:
                 uploaded_b = await client.post(
-                    "/api/v1/kb/documents", headers=headers_b,
+                    "/api/v1/kb/documents",
+                    headers=headers_b,
                     data={"title": "Synthetic B", "language": "fr"},
-                    files={"file": ("fixture-b.txt", b"Synthetic document exclusively for institution B", "text/plain")},
+                    files={
+                        "file": (
+                            "fixture-b.txt",
+                            b"Synthetic document exclusively for institution B",
+                            "text/plain",
+                        )
+                    },
                 )
                 assert uploaded_b.status_code == 202
                 id_b = uploaded_b.json()["id"]
-                approved_b = await client.post(f"/api/v1/kb/documents/{id_b}/validate", headers=headers_b, json=evidence)
+                approved_b = await client.post(
+                    f"/api/v1/kb/documents/{id_b}/validate", headers=headers_b, json=evidence
+                )
                 assert approved_b.status_code == 202
             for tenant in (a, b):
                 await qdrant.create_collection(
@@ -224,17 +351,25 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
             from app.services.rag.retrieval import RetrievalService
             from app.workers.ingestion import ingest_document_task
 
-            with patch("app.core.tenant_lifecycle.get_session_factory", return_value=factory), \
-                 patch("app.services.rag.ingestion.get_qdrant", return_value=qdrant), \
-                 patch("app.services.rag.ingestion.get_embedding_service", return_value=embedding), \
-                 patch("app.services.rag.ingestion.get_gemini_service", return_value=AsyncMock()), \
-                 patch("app.services.rag.retrieval.get_qdrant", return_value=qdrant), \
-                 patch("app.services.rag.retrieval.get_embedding_service", return_value=embedding), \
-                 patch("app.services.antivirus.scan_document", AsyncMock()), \
-                 patch("app.workers.ingestion.get_settings", return_value=MagicMock(extraction_service_url="")):
+            with (
+                patch("app.core.tenant_lifecycle.get_session_factory", return_value=factory),
+                patch("app.services.rag.ingestion.get_qdrant", return_value=qdrant),
+                patch("app.services.rag.ingestion.get_embedding_service", return_value=embedding),
+                patch("app.services.rag.ingestion.get_gemini_service", return_value=AsyncMock()),
+                patch("app.services.rag.retrieval.get_qdrant", return_value=qdrant),
+                patch("app.services.rag.retrieval.get_embedding_service", return_value=embedding),
+                patch("app.services.antivirus.scan_document", AsyncMock()),
+                patch(
+                    "app.workers.ingestion.get_settings",
+                    return_value=MagicMock(extraction_service_url=""),
+                ),
+            ):
                 service = IngestionService()
-                service._enrich_metadata = AsyncMock(side_effect=lambda texts, tenant: [{} for _ in texts])
+                service._enrich_metadata = AsyncMock(
+                    side_effect=lambda texts, tenant: [{} for _ in texts]
+                )
                 if os.getenv("TEST_KB_EXTERNAL_WORKER") == "1":
+
                     async def wait_for_external_worker():
                         while True:
                             async with a.db_session() as session:
@@ -248,11 +383,19 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                             if KBDocumentStatus.error in (status_a, status_b):
                                 raise AssertionError("External worker reported document error")
                             await asyncio.sleep(0.2)
+
                     await asyncio.wait_for(wait_for_external_worker(), timeout=50)
                 else:
-                    with patch("app.services.rag.ingestion.get_ingestion_service", return_value=service):
-                        worker = Worker([ingest_document_task], redis_pool=queue, burst=True,
-                                        handle_signals=False, poll_delay=0.01)
+                    with patch(
+                        "app.services.rag.ingestion.get_ingestion_service", return_value=service
+                    ):
+                        worker = Worker(
+                            [ingest_document_task],
+                            redis_pool=queue,
+                            burst=True,
+                            handle_signals=False,
+                            poll_delay=0.01,
+                        )
                         await worker.async_run()
                         assert worker.jobs_complete == 2
                         assert worker.jobs_failed == 0

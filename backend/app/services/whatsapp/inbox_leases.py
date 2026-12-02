@@ -52,83 +52,124 @@ async def claim_next(*, lease_seconds: int = 120) -> InboxClaim | None:
             candidate.state == "pending",
             candidate.sender_fingerprint.is_not(None),
             or_(candidate.not_before.is_(None), candidate.not_before <= func.clock_timestamp()),
-            or_(candidate.is_opt_out.is_(True), ~exists(select(1).where(
-                    earlier.tenant_id == candidate.tenant_id,
-                    earlier.sender_fingerprint == candidate.sender_fingerprint,
-                    earlier.arrival_sequence < candidate.arrival_sequence,
-                    earlier.state.in_(unresolved),
-            ))),
-            ~exists(select(1).where(
-                running.tenant_id == candidate.tenant_id,
-                running.sender_fingerprint == candidate.sender_fingerprint,
-                running.state == "processing",
-            )),
-            ~exists(select(1).where(
-                legacy.tenant_id == candidate.tenant_id,
-                legacy.sender_fingerprint.is_(None),
-                or_(legacy.state == "processing",
-                    and_(candidate.is_opt_out.is_(False), legacy.state.in_(unresolved))),
-            )),
+            or_(
+                candidate.is_opt_out.is_(True),
+                ~exists(
+                    select(1).where(
+                        earlier.tenant_id == candidate.tenant_id,
+                        earlier.sender_fingerprint == candidate.sender_fingerprint,
+                        earlier.arrival_sequence < candidate.arrival_sequence,
+                        earlier.state.in_(unresolved),
+                    )
+                ),
+            ),
+            ~exists(
+                select(1).where(
+                    running.tenant_id == candidate.tenant_id,
+                    running.sender_fingerprint == candidate.sender_fingerprint,
+                    running.state == "processing",
+                )
+            ),
+            ~exists(
+                select(1).where(
+                    legacy.tenant_id == candidate.tenant_id,
+                    legacy.sender_fingerprint.is_(None),
+                    or_(
+                        legacy.state == "processing",
+                        and_(candidate.is_opt_out.is_(False), legacy.state.in_(unresolved)),
+                    ),
+                )
+            ),
         )
         .order_by(candidate.arrival_sequence)
         .limit(100)
     )
     row = None
     async with get_session_factory()() as session:
-        for event_id, tenant_id, fingerprint, is_opt_out in (await session.execute(
-            candidates.add_columns(candidate.is_opt_out)
-        )).all():
+        for event_id, tenant_id, fingerprint, is_opt_out in (
+            await session.execute(candidates.add_columns(candidate.is_opt_out))
+        ).all():
             if not await try_lock_for_claim(session, tenant_id, fingerprint):
                 continue
             # Re-read after acquiring the stream lock: the candidate query may
             # have used a snapshot from before another claim or acceptance.
-            ungrouped = await session.scalar(select(exists().where(
-                candidate.tenant_id == tenant_id,
-                candidate.sender_fingerprint.is_(None),
-                candidate.state.in_(("processing",) if is_opt_out else unresolved),
-            )))
+            ungrouped = await session.scalar(
+                select(
+                    exists().where(
+                        candidate.tenant_id == tenant_id,
+                        candidate.sender_fingerprint.is_(None),
+                        candidate.state.in_(("processing",) if is_opt_out else unresolved),
+                    )
+                )
+            )
             if ungrouped:
                 continue
-            active = await session.scalar(select(exists().where(
-                candidate.tenant_id == tenant_id,
-                candidate.sender_fingerprint == fingerprint,
-                candidate.state == "processing",
-            )))
+            active = await session.scalar(
+                select(
+                    exists().where(
+                        candidate.tenant_id == tenant_id,
+                        candidate.sender_fingerprint == fingerprint,
+                        candidate.state == "processing",
+                    )
+                )
+            )
             if active:
                 continue
-            first_query = (
-                select(candidate.id, candidate.state)
-                .where(candidate.tenant_id == tenant_id,
-                       candidate.sender_fingerprint == fingerprint,
-                       candidate.state.in_(unresolved))
+            first_query = select(candidate.id, candidate.state).where(
+                candidate.tenant_id == tenant_id,
+                candidate.sender_fingerprint == fingerprint,
+                candidate.state.in_(unresolved),
             )
             if is_opt_out:
-                first_query = first_query.where(candidate.state == "pending", candidate.is_opt_out.is_(True))
-            first = (await session.execute(first_query.order_by(candidate.arrival_sequence).limit(1))).one_or_none()
+                first_query = first_query.where(
+                    candidate.state == "pending", candidate.is_opt_out.is_(True)
+                )
+            first = (
+                await session.execute(first_query.order_by(candidate.arrival_sequence).limit(1))
+            ).one_or_none()
             if first is None or first.id != event_id or first.state != "pending":
                 continue
             # Do not skip to a later event if an unrelated transaction has
             # locked the first row for review or retention.
-            locked = (await session.execute(
-                select(candidate.id).where(
-                    candidate.id == event_id, candidate.state == "pending",
-                    or_(candidate.not_before.is_(None), candidate.not_before <= func.clock_timestamp()),
+            locked = (
+                await session.execute(
+                    select(candidate.id)
+                    .where(
+                        candidate.id == event_id,
+                        candidate.state == "pending",
+                        or_(
+                            candidate.not_before.is_(None),
+                            candidate.not_before <= func.clock_timestamp(),
+                        ),
+                    )
+                    .with_for_update(skip_locked=True)
                 )
-                .with_for_update(skip_locked=True)
-            )).scalar_one_or_none()
+            ).scalar_one_or_none()
             if locked is None:
                 continue
             statement = (
                 update(candidate)
                 .execution_options(synchronize_session=False)
                 .where(candidate.id == event_id, candidate.state == "pending")
-                .values(state="processing", attempts=candidate.attempts + 1, not_before=None,
-                        lease_token=token, lease_until=func.clock_timestamp() + duration,
-                        updated_at=func.clock_timestamp())
-                .returning(candidate.id, candidate.tenant_id, candidate.phone_number_id,
-                           candidate.provider_message_id, candidate.key_version,
-                           candidate.ciphertext, candidate.lease_until, candidate.sender_fingerprint,
-                           candidate.is_opt_out)
+                .values(
+                    state="processing",
+                    attempts=candidate.attempts + 1,
+                    not_before=None,
+                    lease_token=token,
+                    lease_until=func.clock_timestamp() + duration,
+                    updated_at=func.clock_timestamp(),
+                )
+                .returning(
+                    candidate.id,
+                    candidate.tenant_id,
+                    candidate.phone_number_id,
+                    candidate.provider_message_id,
+                    candidate.key_version,
+                    candidate.ciphertext,
+                    candidate.lease_until,
+                    candidate.sender_fingerprint,
+                    candidate.is_opt_out,
+                )
             )
             row = (await session.execute(statement)).one_or_none()
             if row is not None:
@@ -211,7 +252,9 @@ async def defer_claim(event_id: uuid.UUID, token: uuid.UUID, *, delay_seconds: i
             WhatsAppInboxEvent.is_opt_out.is_(False),
         )
         .values(
-            state="pending", lease_token=None, lease_until=None,
+            state="pending",
+            lease_token=None,
+            lease_until=None,
             not_before=func.clock_timestamp() + timedelta(seconds=delay_seconds),
             updated_at=func.clock_timestamp(),
         )

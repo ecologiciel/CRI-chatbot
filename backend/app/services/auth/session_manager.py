@@ -62,10 +62,15 @@ class SessionManager:
         """Invalidate the token and only the session bound to its signed ID."""
         prefix = f"{_SESSION_PREFIX}:{admin_id}"
         invalidated = await self._redis.eval(
-            _LOGOUT_IF_SAME_SESSION, 5,
-            f"auth:refresh_token:{refresh_jti}", f"{prefix}:refresh_session",
-            f"{prefix}:active", f"{prefix}:ip", f"{prefix}:refresh_ip",
-            session_id, _ACCESS_TOKEN_TTL,
+            _LOGOUT_IF_SAME_SESSION,
+            5,
+            f"auth:refresh_token:{refresh_jti}",
+            f"{prefix}:refresh_session",
+            f"{prefix}:active",
+            f"{prefix}:ip",
+            f"{prefix}:refresh_ip",
+            session_id,
+            _ACCESS_TOKEN_TTL,
         )
         if invalidated:
             ACTIVE_SESSIONS.labels(tenant="").dec()

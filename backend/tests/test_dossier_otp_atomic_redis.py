@@ -77,7 +77,9 @@ async def test_concurrent_verification_consumes_code_once(environment):
     stored = await redis.get(service._redis_key(tenant, "dossier_otp", PHONE))
     assert stored != code.encode()
     assert stored != hashlib.sha256(code.encode()).hexdigest().encode()
-    outcomes = await asyncio.gather(*(service.verify_and_create_session(PHONE, code, tenant) for _ in range(30)))
+    outcomes = await asyncio.gather(
+        *(service.verify_and_create_session(PHONE, code, tenant) for _ in range(30))
+    )
     assert sum(value is not None for value in outcomes) == 1
 
 
@@ -273,7 +275,9 @@ async def test_concurrent_wrong_attempts_cannot_bruteforce_or_reuse(environment)
     code = await make_active_challenge(service, PHONE, tenant)
     invalid = "000000" if code != "000000" else "999999"
     assert not any(
-        await asyncio.gather(*(service.verify_and_create_session(PHONE, invalid, tenant) for _ in range(20)))
+        await asyncio.gather(
+            *(service.verify_and_create_session(PHONE, invalid, tenant) for _ in range(20))
+        )
     )
     assert await service.verify_and_create_session(PHONE, code, tenant) is None
 
@@ -287,10 +291,14 @@ async def test_generation_budget_is_atomic_and_not_bypassed_by_new_code(environm
     # A newer challenge can supersede an earlier one before activation.
     assert 1 <= sum(isinstance(value, str) for value in outcomes) <= 3
     assert sum(isinstance(value, RateLimitExceededError) for value in outcomes) == 12
-    assert sum(
-        isinstance(value, RuntimeError) and str(value) == "Challenge activation failed"
-        for value in outcomes
-    ) + sum(isinstance(value, str) for value in outcomes) == 3
+    assert (
+        sum(
+            isinstance(value, RuntimeError) and str(value) == "Challenge activation failed"
+            for value in outcomes
+        )
+        + sum(isinstance(value, str) for value in outcomes)
+        == 3
+    )
     with pytest.raises(RateLimitExceededError):
         await make_active_challenge(service, PHONE, tenant)
 
@@ -405,9 +413,9 @@ async def test_replaced_session_cannot_validate_and_token_is_not_stored(environm
     assert 0 < await redis.ttl(key) <= 10
     assert await service.validate_dossier_session(PHONE, second, tenant)
     assert await redis.ttl(key) > 1700
-    assert not await service.invalidate_session(PHONE, tenant, expected_token=first)
+    assert not await service.invalidate_session_if_matches(PHONE, tenant, expected_token=first)
     assert await service.validate_dossier_session(PHONE, second, tenant)
-    assert await service.invalidate_session(PHONE, tenant, expected_token=second)
+    assert await service.invalidate_session_if_matches(PHONE, tenant, expected_token=second)
     assert not await service.validate_dossier_session(PHONE, second, tenant)
 
 

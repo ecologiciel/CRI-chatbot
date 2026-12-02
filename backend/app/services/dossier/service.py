@@ -93,7 +93,9 @@ class DossierService:
         phone: str,
     ) -> Contact | None:
         """Look up a contact by phone number within an existing session."""
-        result = await session.execute(select(Contact).where(Contact.phone.in_(phone_variants(phone))))
+        result = await session.execute(
+            select(Contact).where(Contact.phone.in_(phone_variants(phone)))
+        )
         return result.scalar_one_or_none()
 
     # ── Public methods ───────────────────────────────────────────

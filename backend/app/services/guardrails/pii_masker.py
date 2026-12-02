@@ -65,7 +65,9 @@ _PHONE_RE = re.compile(
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 
 # Amounts in dirhams: digits followed by MAD, DH, or dirhams
-_AMOUNT_RE = re.compile(r"\b\d[\d\s.,]*\s*(?:MAD|DH|dirhams?|درهم(?:اً|ًا|ا)?|دراهم)(?!\w)", re.IGNORECASE)
+_AMOUNT_RE = re.compile(
+    r"\b\d[\d\s.,]*\s*(?:MAD|DH|dirhams?|درهم(?:اً|ًا|ا)?|دراهم)(?!\w)", re.IGNORECASE
+)
 
 # CRI dossier/file numbers: RC-12345, INV-2024-001, DOS-20240001, DSR/12345
 _DOSSIER_RE = re.compile(r"\b(?:RC|INV|DOS|DSR|D)[-/]\d{4,}(?:[-/]\d+)*\b", re.IGNORECASE)

@@ -291,11 +291,17 @@ async def escalation_ws_endpoint(
             except Exception:
                 await websocket.close(code=4001, reason="Session no longer valid")
                 return
-            await websocket.send_text(json.dumps({
-                "event": event_name,
-                "data": data,
-                "timestamp": datetime.now(UTC).isoformat(),
-            }, default=str, ensure_ascii=False))
+            await websocket.send_text(
+                json.dumps(
+                    {
+                        "event": event_name,
+                        "data": data,
+                        "timestamp": datetime.now(UTC).isoformat(),
+                    },
+                    default=str,
+                    ensure_ascii=False,
+                )
+            )
 
     async def _watch_access() -> None:
         """Close idle connections after revocation, expiry or tenant changes."""

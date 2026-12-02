@@ -79,7 +79,9 @@ class KMSService:
             tenant_id=str(tenant_id),
         )
 
-    async def generate_tenant_key_in_session(self, tenant_id: uuid.UUID, session: AsyncSession) -> None:
+    async def generate_tenant_key_in_session(
+        self, tenant_id: uuid.UUID, session: AsyncSession
+    ) -> None:
         """Create the initial key within the caller's transaction."""
         # 1. Generate random 32-byte data key
         data_key = secrets.token_bytes(32)

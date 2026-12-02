@@ -180,7 +180,11 @@ async def tenant_resource_health(
             whatsapp_configured = bool(config.get("phone_number_id") and config.get("access_token"))
         except Exception as exc:
             # A key or database outage is not evidence that the channel is unconfigured.
-            logger.warning("tenant_health_whatsapp_unavailable", tenant_id=str(tenant.id), error_type=type(exc).__name__)
+            logger.warning(
+                "tenant_health_whatsapp_unavailable",
+                tenant_id=str(tenant.id),
+                error_type=type(exc).__name__,
+            )
             whatsapp_configured = None
         items.append(
             {
@@ -256,35 +260,54 @@ async def update_whatsapp_channel(
         raise CRIEncryptionError("Channel encryption unavailable")
     cipher = VersionedEnvelopeService(factory, settings.kms_master_key)
     async with factory() as session:
-        tenant = (await session.execute(
-            select(Tenant).where(Tenant.id == tenant_id).with_for_update()
-        )).scalar_one_or_none()
+        tenant = (
+            await session.execute(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
+        ).scalar_one_or_none()
         if tenant is None:
             raise ResourceNotFoundError("Institution introuvable")
         if tenant.status == TenantStatus.provisioning:
-            raise TenantLifecycleBusyError("Institution en cours de création ; modification indisponible.")
+            raise TenantLifecycleBusyError(
+                "Institution en cours de création ; modification indisponible."
+            )
         existing = await load_channel_config(
-            tenant_id, tenant.whatsapp_config, cipher, session=session,
+            tenant_id,
+            tenant.whatsapp_config,
+            cipher,
+            session=session,
             require_encryption=settings.whatsapp_config_require_encryption is True,
         )
         merged = {**(existing or {}), **data.model_dump()}
         tenant.whatsapp_config = await prepare_channel_config_write(
-            tenant_id, merged, tenant.whatsapp_config, cipher,
-            require_encryption=True, session=session,
+            tenant_id,
+            merged,
+            tenant.whatsapp_config,
+            cipher,
+            require_encryption=True,
+            session=session,
         )
-        session.add(AuditLog(
-            tenant_slug=tenant.slug, user_id=uuid.UUID(admin.sub), user_type="admin",
-            action="wa_channel_update", resource_type="tenant", resource_id=str(tenant_id),
-            details={"channel": "whatsapp"},
-        ))
+        session.add(
+            AuditLog(
+                tenant_slug=tenant.slug,
+                user_id=uuid.UUID(admin.sub),
+                user_type="admin",
+                action="wa_channel_update",
+                resource_type="tenant",
+                resource_id=str(tenant_id),
+                details={"channel": "whatsapp"},
+            )
+        )
         try:
             await session.commit()
         except IntegrityError as exc:
             await session.rollback()
             if "uq_tenants_whatsapp_phone" in str(exc.orig):
-                raise DuplicateResourceError("Cet identifiant WhatsApp est déjà attribué à une institution.") from exc
+                raise DuplicateResourceError(
+                    "Cet identifiant WhatsApp est déjà attribué à une institution."
+                ) from exc
             raise
-    return WhatsAppConfigView(phone_number_id=data.phone_number_id, business_account_id=data.business_account_id)
+    return WhatsAppConfigView(
+        phone_number_id=data.phone_number_id, business_account_id=data.business_account_id
+    )
 
 
 @router.patch("/{tenant_id}", response_model=TenantAdminResponse)
@@ -304,7 +327,9 @@ async def update_tenant(
     """
     factory = get_session_factory()
     async with factory() as session:
-        result = await session.execute(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
+        result = await session.execute(
+            select(Tenant).where(Tenant.id == tenant_id).with_for_update()
+        )
         tenant = result.scalar_one_or_none()
 
         if not tenant:
@@ -316,24 +341,36 @@ async def update_tenant(
         # Provisioning owns this record until all resources are created.
         # In particular, a generic PATCH must not activate an incomplete tenant.
         update_data = data.model_dump(exclude_unset=True)
-        if tenant.status == TenantStatus.provisioning or update_data.get("status") == TenantStatus.provisioning:
-            raise TenantLifecycleBusyError("Institution en cours de création ; modification indisponible.")
+        if (
+            tenant.status == TenantStatus.provisioning
+            or update_data.get("status") == TenantStatus.provisioning
+        ):
+            raise TenantLifecycleBusyError(
+                "Institution en cours de création ; modification indisponible."
+            )
         failed_provisioning = PROVISIONING_FAILURE_MARKER in (tenant.public_config or {})
         if failed_provisioning and update_data.get("status") == TenantStatus.active:
-            raise TenantLifecycleBusyError("Création incomplète : une vérification technique est nécessaire avant activation.")
+            raise TenantLifecycleBusyError(
+                "Création incomplète : une vérification technique est nécessaire avant activation."
+            )
         if failed_provisioning and "public_config" in update_data:
             # Preserve the marker when replacing the public configuration.
             update_data["public_config"] = {
-                **update_data["public_config"], PROVISIONING_FAILURE_MARKER: True,
+                **update_data["public_config"],
+                PROVISIONING_FAILURE_MARKER: True,
             }
 
         if "max_admins" in update_data:
             limit = update_data["max_admins"]
             if limit is None:
                 raise ValidationError("La limite de comptes ne peut pas être vide.")
-            active_count = (await session.execute(
-                select(func.count()).where(Admin.tenant_id == tenant_id, Admin.is_active.is_(True))
-            )).scalar_one()
+            active_count = (
+                await session.execute(
+                    select(func.count()).where(
+                        Admin.tenant_id == tenant_id, Admin.is_active.is_(True)
+                    )
+                )
+            ).scalar_one()
             if active_count > limit:
                 raise ValidationError(
                     "La limite est inférieure au nombre de comptes actifs.",
@@ -352,9 +389,16 @@ async def update_tenant(
                     settings.whatsapp_config_require_encryption is True
                     or (isinstance(previous, dict) and is_sealed_or_malformed(previous))
                 )
-                cipher = VersionedEnvelopeService(factory, settings.kms_master_key) if needs_cipher and settings.kms_master_key else None
+                cipher = (
+                    VersionedEnvelopeService(factory, settings.kms_master_key)
+                    if needs_cipher and settings.kms_master_key
+                    else None
+                )
                 value = await prepare_channel_config_write(
-                    tenant_id, value, previous, cipher,
+                    tenant_id,
+                    value,
+                    previous,
+                    cipher,
                     require_encryption=settings.whatsapp_config_require_encryption is True,
                     session=session,
                 )
@@ -363,11 +407,17 @@ async def update_tenant(
         if update_data:
             # Persist only field names, never credentials or configuration values.
             # The audit record and tenant changes must commit or roll back together.
-            session.add(AuditLog(
-                tenant_slug=tenant.slug, user_id=uuid.UUID(admin.sub), user_type="admin",
-                action="tenant_update", resource_type="tenant", resource_id=str(tenant_id),
-                details={"fields": sorted(update_data)},
-            ))
+            session.add(
+                AuditLog(
+                    tenant_slug=tenant.slug,
+                    user_id=uuid.UUID(admin.sub),
+                    user_type="admin",
+                    action="tenant_update",
+                    resource_type="tenant",
+                    resource_id=str(tenant_id),
+                    details={"fields": sorted(update_data)},
+                )
+            )
         try:
             await session.commit()
         except IntegrityError as exc:

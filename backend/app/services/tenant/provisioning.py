@@ -165,8 +165,16 @@ async def _assert_template_compatible(session: Any) -> None:
     if (
         actual != expected
         or len(foreign_keys) != len(expected)
-        or any(row[5] != "a" or row[7] != "s" or row[8] or row[9] or not row[10]
-               or row[11] != 1 or row[12] != 1 for row in foreign_keys)
+        or any(
+            row[5] != "a"
+            or row[7] != "s"
+            or row[8]
+            or row[9]
+            or not row[10]
+            or row[11] != 1
+            or row[12] != 1
+            for row in foreign_keys
+        )
     ):
         raise TenantProvisioningError(
             "Les relations du modèle d'institution ont changé ; provisionnement suspendu."
@@ -202,7 +210,9 @@ class TenantProvisioningService:
     def __init__(self) -> None:
         self.logger = logger.bind(service="tenant_provisioning")
 
-    async def provision_tenant(self, data: TenantCreate, *, actor_id: uuid.UUID | None = None) -> Tenant:
+    async def provision_tenant(
+        self, data: TenantCreate, *, actor_id: uuid.UUID | None = None
+    ) -> Tenant:
         """Full provisioning pipeline with automatic rollback.
 
         Steps: DB record → PG schema → Qdrant collection →
@@ -224,8 +234,7 @@ class TenantProvisioningService:
 
         settings = get_settings()
         sealed_provisioning = (
-            data.whatsapp_config is not None
-            and settings.whatsapp_config_require_encryption is True
+            data.whatsapp_config is not None and settings.whatsapp_config_require_encryption is True
         )
         if sealed_provisioning and not settings.kms_master_key:
             raise TenantProvisioningError("Clé de chiffrement du canal indisponible")
@@ -322,7 +331,9 @@ class TenantProvisioningService:
                 details={"cleanup_failures": failures, "tenant_id": str(tenant.id)},
             ) from exc
 
-    async def deprovision_tenant(self, slug: str, *, tenant_id: uuid.UUID, actor_id: uuid.UUID) -> None:
+    async def deprovision_tenant(
+        self, slug: str, *, tenant_id: uuid.UUID, actor_id: uuid.UUID
+    ) -> None:
         """Remove all resources for a tenant.
 
         Continues on partial failure so as many resources as possible
@@ -336,7 +347,9 @@ class TenantProvisioningService:
         async with protect_removal(slug):
             await self._deprovision_locked(slug, tenant_id, actor_id)
 
-    async def _deprovision_locked(self, slug: str, tenant_id: uuid.UUID, actor_id: uuid.UUID) -> None:
+    async def _deprovision_locked(
+        self, slug: str, tenant_id: uuid.UUID, actor_id: uuid.UUID
+    ) -> None:
         """Remove tenant resources while holding its lifecycle lock."""
         log = self.logger.bind(slug=slug, action="deprovision")
         failures: list[str] = []
@@ -356,14 +369,18 @@ class TenantProvisioningService:
                     raise TenantProvisioningError(
                         "Tenant identity changed or disappeared; resources were not removed"
                     )
-                retained_events = await session.scalar(select(or_(
-                    exists().where(WhatsAppInboxEvent.tenant_id == tenant_id),
-                    exists().where(WhatsAppStatusEvent.tenant_id == tenant_id),
-                    exists().where(AgentReplyOutboxEvent.tenant_id == tenant_id),
-                    exists().where(NotificationOutboxEvent.tenant_id == tenant_id),
-                    exists().where(NotificationTransition.tenant_id == tenant_id),
-                    exists().where(DossierImportRequest.tenant_id == tenant_id),
-                )))
+                retained_events = await session.scalar(
+                    select(
+                        or_(
+                            exists().where(WhatsAppInboxEvent.tenant_id == tenant_id),
+                            exists().where(WhatsAppStatusEvent.tenant_id == tenant_id),
+                            exists().where(AgentReplyOutboxEvent.tenant_id == tenant_id),
+                            exists().where(NotificationOutboxEvent.tenant_id == tenant_id),
+                            exists().where(NotificationTransition.tenant_id == tenant_id),
+                            exists().where(DossierImportRequest.tenant_id == tenant_id),
+                        )
+                    )
+                )
                 if retained_events:
                     raise TenantRetentionConflictError(
                         "Des traitements ou événements doivent être conservés ; suppression suspendue pour revue."
@@ -372,11 +389,16 @@ class TenantProvisioningService:
                 await session.execute(
                     update(Admin).where(Admin.tenant_id == tenant.id).values(is_active=False)
                 )
-                session.add(AuditLog(
-                    tenant_slug=slug, user_id=actor_id, user_type="admin",
-                    action="tenant_delete_start", resource_type="tenant",
-                    resource_id=str(tenant_id),
-                ))
+                session.add(
+                    AuditLog(
+                        tenant_slug=slug,
+                        user_id=actor_id,
+                        user_type="admin",
+                        action="tenant_delete_start",
+                        resource_type="tenant",
+                        resource_id=str(tenant_id),
+                    )
+                )
                 await session.commit()
                 log.info("step_completed", step="deactivated")
         except TenantProvisioningError:
@@ -469,13 +491,14 @@ class TenantProvisioningService:
 
     # ── Private step methods ──
 
-    async def _create_tenant_record(self, data: TenantCreate, *, actor_id: uuid.UUID | None = None) -> Tenant:
+    async def _create_tenant_record(
+        self, data: TenantCreate, *, actor_id: uuid.UUID | None = None
+    ) -> Tenant:
         """Insert tenant row in public.tenants with status=provisioning."""
         factory = get_session_factory()
         settings = get_settings()
         sealed_provisioning = (
-            data.whatsapp_config is not None
-            and settings.whatsapp_config_require_encryption is True
+            data.whatsapp_config is not None and settings.whatsapp_config_require_encryption is True
         )
         if sealed_provisioning and not settings.kms_master_key:
             raise TenantProvisioningError("Clé de chiffrement du canal indisponible")
@@ -491,7 +514,9 @@ class TenantProvisioningService:
                 slug=data.slug,
                 region=data.region,
                 logo_url=data.logo_url,
-                whatsapp_config=None if sealed_provisioning else (
+                whatsapp_config=None
+                if sealed_provisioning
+                else (
                     data.whatsapp_config.model_dump()
                     if data.whatsapp_config is not None
                     and hasattr(data.whatsapp_config, "model_dump")
@@ -524,15 +549,23 @@ class TenantProvisioningService:
                     cipher = VersionedEnvelopeService(factory, settings.kms_master_key)
                     config = data.whatsapp_config.model_dump()
                     tenant.whatsapp_config = await seal_channel_config(
-                        tenant.id, config, cipher, session=session,
+                        tenant.id,
+                        config,
+                        cipher,
+                        session=session,
                     )
                 # Record the initiating actor without storing configuration values.
-                session.add(AuditLog(
-                    tenant_slug=data.slug, user_id=actor_id,
-                    user_type="admin" if actor_id is not None else "system",
-                    action="tenant_create", resource_type="tenant", resource_id=str(tenant.id),
-                    details={"phase": "provisioning"},
-                ))
+                session.add(
+                    AuditLog(
+                        tenant_slug=data.slug,
+                        user_id=actor_id,
+                        user_type="admin" if actor_id is not None else "system",
+                        action="tenant_create",
+                        resource_type="tenant",
+                        resource_id=str(tenant.id),
+                        details={"phase": "provisioning"},
+                    )
+                )
                 await session.commit()
             except IntegrityError as exc:
                 await session.rollback()
@@ -635,25 +668,37 @@ class TenantProvisioningService:
             await minio.make_bucket(bucket_name)
 
     async def _activate_tenant(
-        self, tenant_id: uuid.UUID, *, slug: str, actor_id: uuid.UUID | None = None,
+        self,
+        tenant_id: uuid.UUID,
+        *,
+        slug: str,
+        actor_id: uuid.UUID | None = None,
     ) -> None:
         """Activate only an unchanged provisioning record, with atomic audit."""
         factory = get_session_factory()
         async with factory() as session:
             result = await session.execute(
-                update(Tenant).where(
-                    Tenant.id == tenant_id, Tenant.slug == slug,
+                update(Tenant)
+                .where(
+                    Tenant.id == tenant_id,
+                    Tenant.slug == slug,
                     Tenant.status == TenantStatus.provisioning,
-                ).values(status=TenantStatus.active)
+                )
+                .values(status=TenantStatus.active)
             )
             if result.rowcount != 1:
                 raise TenantProvisioningError("Activation impossible : institution modifiée")
-            session.add(AuditLog(
-                tenant_slug=slug, user_id=actor_id,
-                user_type="admin" if actor_id is not None else "system",
-                action="tenant_activate", resource_type="tenant", resource_id=str(tenant_id),
-                details={"phase": "active"},
-            ))
+            session.add(
+                AuditLog(
+                    tenant_slug=slug,
+                    user_id=actor_id,
+                    user_type="admin" if actor_id is not None else "system",
+                    action="tenant_activate",
+                    resource_type="tenant",
+                    resource_id=str(tenant_id),
+                    details={"phase": "active"},
+                )
+            )
             await session.commit()
 
     # ── Rollback helpers ──
@@ -674,7 +719,10 @@ class TenantProvisioningService:
             tenant.status = TenantStatus.inactive
             # This backend-owned marker survives audit retention and prevents a
             # partially compensated tenant from being activated by a generic edit.
-            tenant.public_config = {**(tenant.public_config or {}), PROVISIONING_FAILURE_MARKER: True}
+            tenant.public_config = {
+                **(tenant.public_config or {}),
+                PROVISIONING_FAILURE_MARKER: True,
+            }
             await session.execute(
                 update(Admin).where(Admin.tenant_id == tenant_id).values(is_active=False)
             )

@@ -319,9 +319,13 @@ class TestDatabaseQueries:
 
 @pytest.mark.asyncio
 async def test_handle_propagates_superseded_outbound(service, monkeypatch):
-    from app.services.whatsapp.outbound_fence import OutboundSupersededError
     from unittest.mock import AsyncMock
-    monkeypatch.setattr(service, "_show_root", AsyncMock(side_effect=OutboundSupersededError("fixture")))
+
+    from app.services.whatsapp.outbound_fence import OutboundSupersededError
+
+    monkeypatch.setattr(
+        service, "_show_root", AsyncMock(side_effect=OutboundSupersededError("fixture"))
+    )
     with pytest.raises(OutboundSupersededError):
         await service.handle({}, TEST_TENANT)
 
@@ -329,7 +333,10 @@ async def test_handle_propagates_superseded_outbound(service, monkeypatch):
 @pytest.mark.asyncio
 async def test_handle_hides_sensitive_diagnostics(service, monkeypatch):
     from unittest.mock import AsyncMock, MagicMock
-    monkeypatch.setattr(service, "_show_root", AsyncMock(side_effect=RuntimeError("private-message-123")))
+
+    monkeypatch.setattr(
+        service, "_show_root", AsyncMock(side_effect=RuntimeError("private-message-123"))
+    )
     service._logger = MagicMock()
     result = await service.handle({}, TEST_TENANT)
     assert "private-message-123" not in str(result)

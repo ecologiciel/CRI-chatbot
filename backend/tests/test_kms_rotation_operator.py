@@ -120,6 +120,7 @@ def test_failed_apply_rolls_back_before_restart(operator_module, deployment, mon
     events = []
     monkeypatch.setattr(op, "assert_no_unmanaged_key_writers", lambda: None)
     monkeypatch.setattr(op, "writer_ids", lambda: ["a", "b", "c", "d"])
+    monkeypatch.setattr(op, "containers", lambda _service: [])
     monkeypatch.setattr(op, "verify_writer_images", lambda _: "sha256:" + "a" * 64)
     monkeypatch.setattr(
         op,
@@ -132,7 +133,7 @@ def test_failed_apply_rolls_back_before_restart(operator_module, deployment, mon
     )
     monkeypatch.setattr(operator_module, "command", lambda *args, **kwargs: "sha256:" + "a" * 64)
     monkeypatch.setattr(op, "quiesce", lambda: events.append("stopped"))
-    monkeypatch.setattr(op, "start_writers", lambda: events.append("started"))
+    monkeypatch.setattr(op, "start_writers", lambda _services: events.append("started"))
 
     def coordinator(action, image):
         events.append(action)

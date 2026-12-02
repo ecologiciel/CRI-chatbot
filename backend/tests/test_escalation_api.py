@@ -230,10 +230,14 @@ class TestMiddlewareExclusions:
 
 async def _mode_with(environment, enabled):
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from app.api.v1.escalation import reply_mode
+
     settings = MagicMock(environment=environment, agent_reply_outbox_enabled=enabled)
-    with (patch("app.api.v1.escalation.get_settings", return_value=settings),
-          patch("app.api.v1.escalation.get_redis", return_value=AsyncMock())):
+    with (
+        patch("app.api.v1.escalation.get_settings", return_value=settings),
+        patch("app.api.v1.escalation.get_redis", return_value=AsyncMock()),
+    ):
         return await reply_mode(tenant=MagicMock(), admin=MagicMock())
 
 

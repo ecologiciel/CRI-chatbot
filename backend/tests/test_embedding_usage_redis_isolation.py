@@ -36,10 +36,12 @@ async def test_batches_recorded_on_partial_failure_and_separated_by_tenant():
         embedding_dimension=2,
         embedding_batch_size=2,
     )
+
     def response(n):
         return SimpleNamespace(
             embeddings=[SimpleNamespace(values=[0.1, 0.2]) for _ in range(n)], usage_metadata=None
         )
+
     try:
         with (
             patch("app.services.ai.embeddings.genai.Client"),

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -29,6 +30,12 @@ from app.workers.import_dossier import (
 
 TEST_TENANT_SLUG = "rabat"
 TEST_TENANT_ID = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+
+
+@asynccontextmanager
+async def _fixture_import_lock(_tenant):
+    """Only the lock is simulated; its PostgreSQL behavior has separate tests."""
+    yield
 
 
 # -- Helpers ----------------------------------------------------------------
@@ -84,7 +91,7 @@ def _make_minio_response(content: bytes = b"fake-file-content") -> AsyncMock:
     response = AsyncMock()
     response.read = AsyncMock(return_value=content)
     response.close = MagicMock()
-    response.release = AsyncMock()
+    response.release = MagicMock()
     return response
 
 
@@ -160,6 +167,7 @@ class TestSyncLogComplete:
                 return_value=mock_import_service,
             ),
             patch("app.core.redis.get_redis", return_value=AsyncMock()),
+            patch("app.workers.import_dossier.serialized_tenant_import", _fixture_import_lock),
         ):
             MockResolver.from_slug = AsyncMock(return_value=tenant)
             mock_get_minio.return_value.get_object = AsyncMock(
@@ -220,6 +228,7 @@ class TestEdgeCasesComplete:
                 return_value=mock_import_service,
             ),
             patch("app.core.redis.get_redis", return_value=AsyncMock()),
+            patch("app.workers.import_dossier.serialized_tenant_import", _fixture_import_lock),
         ):
             MockResolver.from_slug = AsyncMock(return_value=tenant)
             mock_get_minio.return_value.get_object = AsyncMock(

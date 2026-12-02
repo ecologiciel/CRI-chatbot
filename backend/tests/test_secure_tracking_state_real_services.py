@@ -48,9 +48,15 @@ async def test_tracking_challenge_audits_to_postgres_without_secret_data(environ
     )
     monkeypatch.setattr(audit_service, "get_session_factory", lambda: sessions)
     service = AtomicDossierOTPService()
-    keys = [service._redis_key(tenant, kind, PHONE) for kind in (
-        "dossier_otp", "dossier_otp_attempts", "dossier_otp_verify_attempts", "dossier_session"
-    )]
+    keys = [
+        service._redis_key(tenant, kind, PHONE)
+        for kind in (
+            "dossier_otp",
+            "dossier_otp_attempts",
+            "dossier_otp_verify_attempts",
+            "dossier_session",
+        )
+    ]
     try:
         challenge = await service.issue_challenge(PHONE, tenant)
         assert await service.activate_challenge(PHONE, tenant, challenge)
@@ -59,19 +65,30 @@ async def test_tracking_challenge_audits_to_postgres_without_secret_data(environ
         other = await service.issue_challenge(PHONE, tenant)
         assert await service.cancel_challenge(PHONE, tenant, other)
         async with sessions() as session:
-            rows = (await session.execute(
-                text("SELECT action, resource_id, details FROM public.audit_logs "
-                     "WHERE tenant_slug=:slug AND resource_type='dossier_otp' ORDER BY created_at"),
-                {"slug": tenant.slug},
-            )).all()
+            rows = (
+                await session.execute(
+                    text(
+                        "SELECT action, resource_id, details FROM public.audit_logs "
+                        "WHERE tenant_slug=:slug AND resource_type='dossier_otp' ORDER BY created_at"
+                    ),
+                    {"slug": tenant.slug},
+                )
+            ).all()
         assert [row.action for row in rows] == [
-            "otp_generate", "otp_session_created", "otp_generate", "otp_cancel"
+            "otp_generate",
+            "otp_session_created",
+            "otp_generate",
+            "otp_cancel",
         ]
         for row in rows:
             assert row.resource_id is None
             assert row.details["tenant_id"] == str(tenant.id)
             assert len(row.details["subject_ref"]) == 64
-            assert PHONE not in repr(row) and challenge.code not in repr(row) and token not in repr(row)
+            assert (
+                PHONE not in repr(row)
+                and challenge.code not in repr(row)
+                and token not in repr(row)
+            )
     finally:
         await redis.delete(*keys)
 

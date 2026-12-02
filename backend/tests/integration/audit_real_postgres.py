@@ -26,7 +26,9 @@ async def main():
     async with get_session_factory()() as session:
         assert await session.scalar(select(func.count()).select_from(AuditLog)) == 1
     async with engine.begin() as conn:
-        await conn.execute(text("ALTER TABLE public.audit_logs RENAME TO audit_fixture_unavailable"))
+        await conn.execute(
+            text("ALTER TABLE public.audit_logs RENAME TO audit_fixture_unavailable")
+        )
     assert await service.log_action(entry) is False
     await close_engine()
     print("AUDIT_REAL_POSTGRES_SUCCESS_AND_FAILURE_OK", flush=True)

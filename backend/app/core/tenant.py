@@ -174,7 +174,9 @@ class TenantResolver:
     # --- Internal helpers ---
 
     @staticmethod
-    async def _build_context(tenant: Tenant, *, session: AsyncSession | None = None) -> TenantContext:  # noqa: F821
+    async def _build_context(
+        tenant: Tenant, *, session: AsyncSession | None = None
+    ) -> TenantContext:  # noqa: F821
         """Resolve credentials from the authoritative, tenant-bound envelope."""
         from app.core.config import get_settings
         from app.services.crypto.versioned_envelope import VersionedEnvelopeService
@@ -189,7 +191,9 @@ class TenantResolver:
         if isinstance(stored, dict) and is_sealed_or_malformed(stored) and settings.kms_master_key:
             cipher = VersionedEnvelopeService(get_session_factory(), settings.kms_master_key)
         config = await load_channel_config(
-            tenant.id, stored, cipher,
+            tenant.id,
+            stored,
+            cipher,
             require_encryption=settings.whatsapp_config_require_encryption is True,
             session=session,
         )

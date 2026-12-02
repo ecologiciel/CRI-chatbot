@@ -42,7 +42,9 @@ async def decrypt_claim(claim: InboxClaim, cipher: VersionedEnvelopeService) -> 
     if not claim.sender_fingerprint or not hmac.compare_digest(expected, claim.sender_fingerprint):
         raise ValueError("Inbox conversation identifier mismatch")
     is_opt_out = bool(
-        message.type == "text" and message.text and SegmentationService.is_stop_command(message.text.body)
+        message.type == "text"
+        and message.text
+        and SegmentationService.is_stop_command(message.text.body)
     )
     if claim.is_opt_out != is_opt_out:
         raise ValueError("Inbox opt-out flag mismatch")

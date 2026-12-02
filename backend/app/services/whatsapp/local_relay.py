@@ -4,6 +4,7 @@ TLS terminates at Traefik. Only Meta's signature and the exact request body
 are forwarded; the backend still authenticates the signature per institution.
 Never log request URLs: verification tokens are query parameters.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -41,7 +42,9 @@ async def lifespan(app: FastAPI):
     app.state.relay_secret = secret
     app.state.relay_client = httpx.AsyncClient(
         timeout=httpx.Timeout(15.0, connect=3.0),
-        limits=httpx.Limits(max_connections=MAX_CONCURRENT, max_keepalive_connections=MAX_CONCURRENT),
+        limits=httpx.Limits(
+            max_connections=MAX_CONCURRENT, max_keepalive_connections=MAX_CONCURRENT
+        ),
         follow_redirects=False,
         trust_env=False,
     )
@@ -68,7 +71,9 @@ async def relay(slug: str, request: Request) -> Response:
     if len(query) > MAX_QUERY_BYTES or any(byte < 32 or byte > 126 for byte in query):
         raise HTTPException(status_code=400, detail="Invalid request")
     signatures = request.headers.getlist("x-hub-signature-256")
-    if request.method == "POST" and (len(signatures) != 1 or not _SIGNATURE.fullmatch(signatures[0])):
+    if request.method == "POST" and (
+        len(signatures) != 1 or not _SIGNATURE.fullmatch(signatures[0])
+    ):
         raise HTTPException(status_code=403, detail="Webhook rejected")
     try:
         await asyncio.wait_for(_slots.acquire(), timeout=0.1)
@@ -81,8 +86,12 @@ async def relay(slug: str, request: Request) -> Response:
             if len(lengths) > 1:
                 raise HTTPException(status_code=400, detail="Invalid request")
             length = lengths[0] if lengths else None
-            if length is not None and (len(length) > 10 or not length.isascii()
-                                       or not length.isdecimal() or int(length) > MAX_BODY_BYTES):
+            if length is not None and (
+                len(length) > 10
+                or not length.isascii()
+                or not length.isdecimal()
+                or int(length) > MAX_BODY_BYTES
+            ):
                 raise HTTPException(status_code=413, detail="Request too large")
             try:
                 async with asyncio.timeout(10):
@@ -99,18 +108,30 @@ async def relay(slug: str, request: Request) -> Response:
             headers["Content-Type"] = "application/json"
         client = request.app.state.relay_client
         try:
-            async with client.stream(request.method, url, headers=headers, content=bytes(body)) as upstream:
+            async with client.stream(
+                request.method, url, headers=headers, content=bytes(body)
+            ) as upstream:
                 if not 200 <= upstream.status_code < 300:
-                    raise HTTPException(status_code=upstream.status_code if 400 <= upstream.status_code < 500 else 503,
-                                        detail="Webhook rejected" if 400 <= upstream.status_code < 500 else "Webhook unavailable")
+                    raise HTTPException(
+                        status_code=upstream.status_code
+                        if 400 <= upstream.status_code < 500
+                        else 503,
+                        detail="Webhook rejected"
+                        if 400 <= upstream.status_code < 500
+                        else "Webhook unavailable",
+                    )
                 response_body = bytearray()
                 async for chunk in upstream.aiter_bytes():
                     if len(response_body) + len(chunk) > MAX_REPLY_BYTES:
                         raise HTTPException(status_code=503, detail="Webhook unavailable")
                     response_body.extend(chunk)
                 media_type = "text/plain" if request.method == "GET" else "application/json"
-                return Response(bytes(response_body), status_code=upstream.status_code, media_type=media_type,
-                                headers={"Cache-Control": "no-store"})
+                return Response(
+                    bytes(response_body),
+                    status_code=upstream.status_code,
+                    media_type=media_type,
+                    headers={"Cache-Control": "no-store"},
+                )
         except httpx.HTTPError:
             raise HTTPException(status_code=503, detail="Webhook unavailable") from None
     finally:

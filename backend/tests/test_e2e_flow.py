@@ -274,8 +274,12 @@ class TestHappyPath:
     """Full pipeline: text message → LangGraph → response."""
 
     @pytest.mark.asyncio()
-    @pytest.mark.parametrize("notice,expected", [("accepted", "suppressed"), ("uncertain", "uncertain")])
-    async def test_suppressed_response_never_records_a_fake_outbound(self, handler_env, notice, expected):
+    @pytest.mark.parametrize(
+        "notice,expected", [("accepted", "suppressed"), ("uncertain", "uncertain")]
+    )
+    async def test_suppressed_response_never_records_a_fake_outbound(
+        self, handler_env, notice, expected
+    ):
         from app.services.whatsapp.outbound_fence import OutboundSupersededError
         from app.services.whatsapp.privacy import NoticeResult
 
@@ -288,14 +292,25 @@ class TestHappyPath:
         tracking.get_state.return_value = MagicMock(step=MagicMock(value="idle"))
         with (
             patch(RUN_CONV_PATH, new_callable=AsyncMock, return_value=_make_run_result()),
-            patch("app.services.orchestrator.tracking_state.TrackingStateManager", return_value=tracking),
+            patch(
+                "app.services.orchestrator.tracking_state.TrackingStateManager",
+                return_value=tracking,
+            ),
         ):
-            outcome = await handler.handle_message(TEST_TENANT, _make_text_message(), None, durable=True)
+            outcome = await handler.handle_message(
+                TEST_TENANT, _make_text_message(), None, durable=True
+            )
         assert outcome.value == expected
-        assert all(call.args[2] != MessageDirection.outbound for call in mocks["conv_svc"].add_message.await_args_list)
+        assert all(
+            call.args[2] != MessageDirection.outbound
+            for call in mocks["conv_svc"].add_message.await_args_list
+        )
         mocks["session_mgr"].increment_quota.assert_not_awaited()
+
     @pytest.mark.asyncio()
-    async def test_takeover_before_privacy_notice_keeps_inbound_and_suppresses_bot(self, handler_env):
+    async def test_takeover_before_privacy_notice_keeps_inbound_and_suppresses_bot(
+        self, handler_env
+    ):
         handler, mocks = handler_env
         _setup_happy_path(mocks)
         mocks["conv_svc"].get_status.return_value = ConversationStatus.active
@@ -315,7 +330,9 @@ class TestHappyPath:
         run.assert_not_awaited()
 
     @pytest.mark.asyncio()
-    @pytest.mark.parametrize("status", [ConversationStatus.escalated, ConversationStatus.human_handled])
+    @pytest.mark.parametrize(
+        "status", [ConversationStatus.escalated, ConversationStatus.human_handled]
+    )
     async def test_open_handoff_persists_inbound_without_bot_reply(self, handler_env, status):
         handler, mocks = handler_env
         _, conversation, _ = _setup_happy_path(mocks)
@@ -338,11 +355,13 @@ class TestHappyPath:
         _setup_happy_path(mocks)
         mocks["conv_svc"].get_status.return_value = ConversationStatus.active
         calls = 0
+
         @asynccontextmanager
         async def deny_reply(*_args):
             nonlocal calls
             calls += 1
             yield calls == 1
+
         mocks["conv_svc"].guard_bot_reply = MagicMock(side_effect=deny_reply)
         with patch(RUN_CONV_PATH, new_callable=AsyncMock, return_value=_make_run_result()):
             await handler.handle_message(TEST_TENANT, _make_text_message(), None)
@@ -355,12 +374,15 @@ class TestHappyPath:
         handler, mocks = handler_env
         _setup_happy_path(mocks)
         observed = []
+
         async def send_text(*_args):
             observed.append("answer")
             return "wamid.reply"
+
         async def send_buttons(*_args):
             observed.append("feedback")
             return "wamid.feedback"
+
         mocks["sender"].send_text.side_effect = send_text
         mocks["sender"].send_buttons.side_effect = send_buttons
         with patch(RUN_CONV_PATH, new_callable=AsyncMock, return_value=_make_run_result()) as run:
@@ -373,16 +395,21 @@ class TestHappyPath:
     async def test_unavailable_send_guard_never_sends_an_unfenced_reply(self, handler_env):
         handler, mocks = handler_env
         _setup_happy_path(mocks)
+
         @asynccontextmanager
         async def fail_guard(*_args):
             raise TimeoutError("fixture lock unavailable")
             yield  # pragma: no cover
+
         mocks["conv_svc"].guard_bot_reply = MagicMock(side_effect=fail_guard)
         with patch(RUN_CONV_PATH, new_callable=AsyncMock, return_value=_make_run_result()):
             outcome = await handler.handle_message(TEST_TENANT, _make_text_message(), None)
         assert outcome.value == "uncertain"
         mocks["sender"].send_text.assert_not_awaited()
-        assert mocks["conv_svc"].add_message.await_args_list[-1].kwargs["metadata"]["delivery_state"] == "unconfirmed"
+        assert (
+            mocks["conv_svc"].add_message.await_args_list[-1].kwargs["metadata"]["delivery_state"]
+            == "unconfirmed"
+        )
 
     @pytest.mark.asyncio()
     async def test_new_escalation_transition_is_not_suppressed(self, handler_env):
@@ -548,8 +575,12 @@ class TestStopPriority:
         contact.opt_in_status = OptInStatus.opted_out
         segmentation = AsyncMock()
         segmentation.process_stop_command.return_value = False
-        with patch("app.services.whatsapp.handler.get_segmentation_service", return_value=segmentation):
-            outcome = await handler.handle_message(TEST_TENANT, _make_text_message(body="STOP"), None, durable=True)
+        with patch(
+            "app.services.whatsapp.handler.get_segmentation_service", return_value=segmentation
+        ):
+            outcome = await handler.handle_message(
+                TEST_TENANT, _make_text_message(body="STOP"), None, durable=True
+            )
         assert outcome == HandlingOutcome.accepted
         mocks["sender"].send_text.assert_awaited_once()
 
@@ -655,8 +686,11 @@ class TestFeedbackRouting:
     @pytest.mark.asyncio()
     @pytest.mark.parametrize(
         ("record_fails", "ack", "expected"),
-        [(False, "wamid.ack", "accepted"), (True, "wamid.ack", "uncertain"),
-         (False, None, "uncertain")],
+        [
+            (False, "wamid.ack", "accepted"),
+            (True, "wamid.ack", "uncertain"),
+            (False, None, "uncertain"),
+        ],
     )
     async def test_durable_feedback_requires_record_and_provider_acceptance(
         self, handler_env, record_fails, ack, expected
@@ -716,11 +750,13 @@ class TestFeedbackRouting:
         handler, mocks = handler_env
         _, conversation, _ = _setup_happy_path(mocks)
         calls = 0
+
         @asynccontextmanager
         async def deny_reply(*_args):
             nonlocal calls
             calls += 1
             yield calls == 1
+
         mocks["conv_svc"].guard_bot_reply = MagicMock(side_effect=deny_reply)
         mocks["conv_svc"].get_latest_sources.return_value = []
         await handler.handle_message(TEST_TENANT, _make_text_message("source"), None)
@@ -732,13 +768,17 @@ class TestFeedbackRouting:
     async def test_human_takeover_suppresses_feedback_ack(self, handler_env):
         handler, mocks = handler_env
         _setup_happy_path(mocks)
+
         @asynccontextmanager
         async def deny_reply(*_args):
             yield False
+
         mocks["conv_svc"].guard_bot_reply = MagicMock(side_effect=deny_reply)
         session = _make_mock_db_session(query_result=_make_mock_message())
         with patch.object(TenantContext, "db_session", return_value=session):
-            await handler._handle_feedback(TEST_TENANT, _make_feedback_message(), uuid.uuid4(), TEST_PHONE)
+            await handler._handle_feedback(
+                TEST_TENANT, _make_feedback_message(), uuid.uuid4(), TEST_PHONE
+            )
         mocks["feedback_svc"].create_feedback.assert_awaited_once()
         mocks["sender"].send_text.assert_not_awaited()
 
@@ -819,7 +859,9 @@ class TestRateLimiting:
         handler, mocks = handler_env
         mocks["redis"].eval.return_value = 11
         handler._privacy_service = AsyncMock()
-        outcome = await handler.handle_message(TEST_TENANT, _make_text_message(), None, durable=True)
+        outcome = await handler.handle_message(
+            TEST_TENANT, _make_text_message(), None, durable=True
+        )
         assert outcome == HandlingOutcome.deferred
         mocks["session_mgr"].is_duplicate_message.assert_not_awaited()
         mocks["contact_svc"].get_or_create.assert_not_awaited()
@@ -880,7 +922,10 @@ class TestRateLimiting:
         mocks["conv_svc"].guard_bot_reply = MagicMock(side_effect=deny_reply)
         from app.services.whatsapp.handler import HandlingOutcome
 
-        assert await handler.handle_message(TEST_TENANT, _make_text_message(), None) == HandlingOutcome.uncertain
+        assert (
+            await handler.handle_message(TEST_TENANT, _make_text_message(), None)
+            == HandlingOutcome.uncertain
+        )
         mocks["conv_svc"].add_message.assert_not_awaited()
         mocks["sender"].send_text.assert_not_awaited()
 
@@ -905,7 +950,9 @@ class TestQuota:
         assert mocks["conv_svc"].add_message.await_count == 1
 
     @pytest.mark.asyncio()
-    async def test_explicit_handoff_is_recorded_without_sending_when_quota_exhausted(self, handler_env):
+    async def test_explicit_handoff_is_recorded_without_sending_when_quota_exhausted(
+        self, handler_env
+    ):
         from app.services.whatsapp.handler import HandlingOutcome
 
         handler, mocks = handler_env
@@ -924,7 +971,9 @@ class TestQuota:
         mocks["sender"].send_text.assert_not_awaited()
 
     @pytest.mark.asyncio()
-    async def test_negated_handoff_does_not_create_escalation_when_quota_exhausted(self, handler_env):
+    async def test_negated_handoff_does_not_create_escalation_when_quota_exhausted(
+        self, handler_env
+    ):
         handler, mocks = handler_env
         _setup_happy_path(mocks)
         mocks["session_mgr"].check_quota.return_value = _make_quota(is_exhausted=True)
@@ -1075,18 +1124,27 @@ class TestContactLanguageUpdate:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind,language", [("image", Language.fr), ("audio", Language.ar), ("image", Language.en)])
-async def test_unreadable_media_asks_for_text_without_generating_answer(handler_env, kind, language):
+@pytest.mark.parametrize(
+    "kind,language", [("image", Language.fr), ("audio", Language.ar), ("image", Language.en)]
+)
+async def test_unreadable_media_asks_for_text_without_generating_answer(
+    handler_env, kind, language
+):
     from app.services.whatsapp.handler import MEDIA_UNAVAILABLE_MESSAGES
     from app.services.whatsapp.media import MediaResult
+
     handler, mocks = handler_env
     contact, _, _ = _setup_happy_path(mocks, contact=_make_mock_contact(language=language))
-    mocks["media"].process_media.return_value = MediaResult("", "bucket/stored", kind, "unavailable", False)
+    mocks["media"].process_media.return_value = MediaResult(
+        "", "bucket/stored", kind, "unavailable", False
+    )
     msg = _make_image_message() if kind == "image" else _make_audio_message()
     with patch(RUN_CONV_PATH, new_callable=AsyncMock) as run:
         await handler.handle_message(TEST_TENANT, msg, None)
     run.assert_not_awaited()
-    mocks["sender"].send_text.assert_awaited_once_with(TEST_TENANT, TEST_PHONE, MEDIA_UNAVAILABLE_MESSAGES[language.value])
+    mocks["sender"].send_text.assert_awaited_once_with(
+        TEST_TENANT, TEST_PHONE, MEDIA_UNAVAILABLE_MESSAGES[language.value]
+    )
     inbound = mocks["conv_svc"].add_message.await_args_list[0]
     assert inbound.kwargs["media_url"] == "bucket/stored"
     if kind == "image":

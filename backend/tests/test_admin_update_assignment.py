@@ -106,7 +106,11 @@ async def test_null_role_rejected(context):
 async def test_reactivation_of_active_tenant_succeeds(context):
     target, caller, session = context
     session.execute.side_effect = [
-        MagicMock(all=lambda: [SimpleNamespace(id=target.tenant_id, status=TenantStatus.active, max_admins=10)]),
+        MagicMock(
+            all=lambda: [
+                SimpleNamespace(id=target.tenant_id, status=TenantStatus.active, max_admins=10)
+            ]
+        ),
         MagicMock(scalar_one=lambda: 0),
     ]
     with (

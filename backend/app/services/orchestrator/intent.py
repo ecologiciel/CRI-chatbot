@@ -49,21 +49,43 @@ _PERSONAL_TRACKING_PATTERNS = (
 # Narrow explicit handoff requests are handled without an LLM. Do not match a
 # generic mention of an agent, which may be a question about an institution.
 _HUMAN_REQUEST_PATTERNS = (
-    re.compile(r"\b(?:parler|discuter|échanger|echanger|communiquer)\s+(?:avec|à|a)\s+(?:(?:un|une|le|la)\s+)?(?:agent|conseiller|conseillère|conseillere|humain|humaine|personne)\b", re.IGNORECASE),
-    re.compile(r"\b(?:je\s+veux|je\s+voudrais|je\s+souhaite)\s+(?:(?:un|une)\s+)(?:agent|conseiller|conseillère|conseillere|humain|humaine|personne)\b", re.IGNORECASE),
-    re.compile(r"\b(?:speak|talk|chat)\s+(?:to|with)\s+(?:(?:a|an|the)\s+)?(?:human|agent|advisor|adviser|person)\b", re.IGNORECASE),
-    re.compile(r"(?:التحدث|التكلم|اتحدث|تحدث|التواصل)\s+(?:مع|الى|إلى)\s+(?:موظف|مستشار|إنسان|انسان)"),
+    re.compile(
+        r"\b(?:parler|discuter|échanger|echanger|communiquer)\s+(?:avec|à|a)\s+(?:(?:un|une|le|la)\s+)?(?:agent|conseiller|conseillère|conseillere|humain|humaine|personne)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:je\s+veux|je\s+voudrais|je\s+souhaite)\s+(?:(?:un|une)\s+)(?:agent|conseiller|conseillère|conseillere|humain|humaine|personne)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:speak|talk|chat)\s+(?:to|with)\s+(?:(?:a|an|the)\s+)?(?:human|agent|advisor|adviser|person)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:التحدث|التكلم|اتحدث|تحدث|التواصل)\s+(?:مع|الى|إلى)\s+(?:موظف|مستشار|إنسان|انسان)"
+    ),
 )
-_HUMAN_ONLY = re.compile(r"^(?:agent|conseiller|conseillère|conseillere|humain|humain[e]?|human|advisor|موظف|مستشار)[.!؟?\s]*$", re.IGNORECASE)
-_NEGATED_REQUEST = re.compile(r"\b(?:ne|n['’])\s*.{0,80}\b(?:pas|plus|jamais)\b|\b(?:don['’]t|do not|not|never)\b|(?:لا\s+أريد|لا\s+اريد|لا\s+أرغب)", re.IGNORECASE)
+_HUMAN_ONLY = re.compile(
+    r"^(?:agent|conseiller|conseillère|conseillere|humain|humain[e]?|human|advisor|موظف|مستشار)[.!؟?\s]*$",
+    re.IGNORECASE,
+)
+_NEGATED_REQUEST = re.compile(
+    r"\b(?:ne|n['’])\s*.{0,80}\b(?:pas|plus|jamais)\b|\b(?:don['’]t|do not|not|never)\b|(?:لا\s+أريد|لا\s+اريد|لا\s+أرغب)",
+    re.IGNORECASE,
+)
 
 
 def explicit_human_request(query: str) -> bool:
     """Recognize direct positive requests, leaving ambiguous phrasing to classification."""
     q = query.strip()
-    return bool(q and not _NEGATED_REQUEST.search(q) and (
-        _HUMAN_ONLY.fullmatch(q) or any(pattern.search(q) for pattern in _HUMAN_REQUEST_PATTERNS)
-    ))
+    return bool(
+        q
+        and not _NEGATED_REQUEST.search(q)
+        and (
+            _HUMAN_ONLY.fullmatch(q)
+            or any(pattern.search(q) for pattern in _HUMAN_REQUEST_PATTERNS)
+        )
+    )
 
 
 def quick_intent_detect(query: str) -> str | None:
@@ -150,8 +172,10 @@ class IntentDetector:
         # An off-topic verdict always wins, and the speculative task is
         # cancelled when it is no longer needed.
         human_request = explicit_human_request(query)
-        quick = IntentType.ESCALADE if human_request else (
-            None if tracking_active else quick_intent_detect(query)
+        quick = (
+            IntentType.ESCALADE
+            if human_request
+            else (None if tracking_active else quick_intent_detect(query))
         )
         intent_raw: str | None = None
         if not tracking_active and quick is None:

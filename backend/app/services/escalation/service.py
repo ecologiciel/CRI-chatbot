@@ -93,18 +93,27 @@ ALREADY_ESCALATED_MESSAGES: dict[str, str] = {
     "en": "Your request has already been recorded for review. A response time cannot be guaranteed. You can contact the institution through its official channels.",
 }
 
-async def _assert_no_open_agent_reply(session, tenant_id: uuid.UUID, conversation_id: uuid.UUID) -> None:
+
+async def _assert_no_open_agent_reply(
+    session, tenant_id: uuid.UUID, conversation_id: uuid.UUID
+) -> None:
     """Serialize legacy actions with durable registration for this conversation."""
     await session.execute(
         select(Conversation.id).where(Conversation.id == conversation_id).with_for_update()
     )
-    pending = (await session.execute(
-        select(AgentReplyOutboxEvent.id).where(
-            AgentReplyOutboxEvent.tenant_id == tenant_id,
-            AgentReplyOutboxEvent.conversation_id == conversation_id,
-            AgentReplyOutboxEvent.state.in_(["pending", "processing", "uncertain", "follow_up"]),
-        ).limit(1)
-    )).scalar_one_or_none()
+    pending = (
+        await session.execute(
+            select(AgentReplyOutboxEvent.id)
+            .where(
+                AgentReplyOutboxEvent.tenant_id == tenant_id,
+                AgentReplyOutboxEvent.conversation_id == conversation_id,
+                AgentReplyOutboxEvent.state.in_(
+                    ["pending", "processing", "uncertain", "follow_up"]
+                ),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
     if pending is not None:
         raise EscalationConflictError("Une réponse est en attente ou nécessite une vérification")
 
@@ -306,21 +315,30 @@ class EscalationService:
             # All creation paths serialize on the conversation row. Concurrent
             # requests therefore reuse a pending/assigned case instead of
             # creating competing human handoffs.
-            conversation = (await session.execute(
-                select(Conversation).where(Conversation.id == conversation_id).with_for_update()
-            )).scalar_one_or_none()
+            conversation = (
+                await session.execute(
+                    select(Conversation).where(Conversation.id == conversation_id).with_for_update()
+                )
+            ).scalar_one_or_none()
             if conversation is None:
                 raise ResourceNotFoundError("Conversation introuvable")
-            existing = (await session.execute(
-                select(Escalation).where(
-                    Escalation.conversation_id == conversation_id,
-                    Escalation.status.in_((
-                        EscalationStatus.pending,
-                        EscalationStatus.assigned,
-                        EscalationStatus.in_progress,
-                    )),
-                ).order_by(Escalation.created_at.desc()).limit(1)
-            )).scalar_one_or_none()
+            existing = (
+                await session.execute(
+                    select(Escalation)
+                    .where(
+                        Escalation.conversation_id == conversation_id,
+                        Escalation.status.in_(
+                            (
+                                EscalationStatus.pending,
+                                EscalationStatus.assigned,
+                                EscalationStatus.in_progress,
+                            )
+                        ),
+                    )
+                    .order_by(Escalation.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
             if existing is not None:
                 return existing
             if conversation.status != ConversationStatus.active:
@@ -339,12 +357,21 @@ class EscalationService:
 
             await session.flush()
             esc_id = escalation.id
-            session.add(AuditLog(
-                tenant_slug=tenant.slug, user_id=None, user_type="system",
-                action="create", resource_type="escalation", resource_id=str(esc_id),
-                details={"trigger": trigger.value, "priority": priority.value,
-                         "conversation_id": str(conversation_id)},
-            ))
+            session.add(
+                AuditLog(
+                    tenant_slug=tenant.slug,
+                    user_id=None,
+                    user_type="system",
+                    action="create",
+                    resource_type="escalation",
+                    resource_id=str(esc_id),
+                    details={
+                        "trigger": trigger.value,
+                        "priority": priority.value,
+                        "conversation_id": str(conversation_id),
+                    },
+                )
+            )
 
         self._logger.info(
             "escalation_created",
@@ -476,7 +503,10 @@ class EscalationService:
             if escalation.status != EscalationStatus.pending:
                 raise EscalationConflictError(
                     "Escalade déjà attribuée ou clôturée",
-                    details={"escalation_id": str(escalation_id), "current_status": escalation.status.value},
+                    details={
+                        "escalation_id": str(escalation_id),
+                        "current_status": escalation.status.value,
+                    },
                 )
 
             escalation.assigned_to = admin_id
@@ -488,10 +518,16 @@ class EscalationService:
                 .where(Conversation.id == escalation.conversation_id)
                 .values(status=ConversationStatus.human_handled),
             )
-            session.add(AuditLog(
-                tenant_slug=tenant.slug, user_id=admin_id, user_type="admin",
-                action="assign", resource_type="escalation", resource_id=str(escalation_id),
-            ))
+            session.add(
+                AuditLog(
+                    tenant_slug=tenant.slug,
+                    user_id=admin_id,
+                    user_type="admin",
+                    action="assign",
+                    resource_type="escalation",
+                    resource_id=str(escalation_id),
+                )
+            )
 
         self._logger.info(
             "escalation_assigned",
@@ -559,18 +595,23 @@ class EscalationService:
             if escalation.status not in (EscalationStatus.assigned, EscalationStatus.in_progress):
                 raise EscalationConflictError(
                     "Escalade non disponible pour réponse",
-                    details={"escalation_id": str(escalation_id), "current_status": escalation.status.value},
+                    details={
+                        "escalation_id": str(escalation_id),
+                        "current_status": escalation.status.value,
+                    },
                 )
 
             await _assert_no_open_agent_reply(session, tenant.id, escalation.conversation_id)
 
             # Serialize a human reply with a concurrent STOP for this contact.
-            contact = (await session.execute(
-                select(Contact)
-                .join(Conversation, Conversation.contact_id == Contact.id)
-                .where(Conversation.id == escalation.conversation_id)
-                .with_for_update(of=Contact)
-            )).scalar_one()
+            contact = (
+                await session.execute(
+                    select(Contact)
+                    .join(Conversation, Conversation.contact_id == Contact.id)
+                    .where(Conversation.id == escalation.conversation_id)
+                    .with_for_update(of=Contact)
+                )
+            ).scalar_one()
             if contact.opt_in_status == OptInStatus.opted_out:
                 raise EscalationConflictError("Le contact a retiré son consentement WhatsApp")
 
@@ -653,7 +694,10 @@ class EscalationService:
             if escalation.status in (EscalationStatus.resolved, EscalationStatus.closed):
                 raise EscalationConflictError(
                     "Escalade déjà clôturée",
-                    details={"escalation_id": str(escalation_id), "current_status": escalation.status.value},
+                    details={
+                        "escalation_id": str(escalation_id),
+                        "current_status": escalation.status.value,
+                    },
                 )
 
             await _assert_no_open_agent_reply(session, tenant.id, escalation.conversation_id)
@@ -671,10 +715,16 @@ class EscalationService:
                 ),
             )
 
-            session.add(AuditLog(
-                tenant_slug=tenant.slug, user_id=admin_id, user_type="admin",
-                action="close", resource_type="escalation", resource_id=str(escalation_id),
-            ))
+            session.add(
+                AuditLog(
+                    tenant_slug=tenant.slug,
+                    user_id=admin_id,
+                    user_type="admin",
+                    action="close",
+                    resource_type="escalation",
+                    resource_id=str(escalation_id),
+                )
+            )
 
         self._logger.info(
             "escalation_closed",
@@ -690,12 +740,14 @@ class EscalationService:
             try:
                 closure_msg = CLOSURE_MESSAGES.get(language, CLOSURE_MESSAGES["fr"])
                 async with tenant.db_session() as session:
-                    contact = (await session.execute(
-                        select(Contact)
-                        .join(Conversation, Conversation.contact_id == Contact.id)
-                        .where(Conversation.id == escalation.conversation_id)
-                        .with_for_update(of=Contact)
-                    )).scalar_one()
+                    contact = (
+                        await session.execute(
+                            select(Contact)
+                            .join(Conversation, Conversation.contact_id == Contact.id)
+                            .where(Conversation.id == escalation.conversation_id)
+                            .with_for_update(of=Contact)
+                        )
+                    ).scalar_one()
                     if contact.opt_in_status != OptInStatus.opted_out:
                         await self._sender.send_text(tenant, contact.phone, closure_msg)
             except Exception as exc:
@@ -1015,11 +1067,13 @@ class EscalationService:
         async with tenant.db_session() as session:
             statement = select(Message).where(Message.conversation_id == conversation_id)
             if before_id is not None:
-                cursor = (await session.execute(
-                    select(Message.timestamp, Message.id).where(
-                        Message.id == before_id, Message.conversation_id == conversation_id
+                cursor = (
+                    await session.execute(
+                        select(Message.timestamp, Message.id).where(
+                            Message.id == before_id, Message.conversation_id == conversation_id
+                        )
                     )
-                )).one_or_none()
+                ).one_or_none()
                 if cursor is None:
                     raise ResourceNotFoundError("Message de référence introuvable")
                 statement = statement.where(tuple_(Message.timestamp, Message.id) < tuple_(*cursor))

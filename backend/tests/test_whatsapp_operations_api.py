@@ -16,7 +16,10 @@ from app.schemas.auth import AdminTokenPayload
 async def test_disabled_intake_does_not_claim_worker_or_query_backlog():
     tenant = TenantContext(uuid.uuid4(), "alpha", "Alpha", "active", None)
     with (
-        patch("app.api.v1.whatsapp_operations.get_settings", return_value=MagicMock(whatsapp_durable_inbox_enabled=False)),
+        patch(
+            "app.api.v1.whatsapp_operations.get_settings",
+            return_value=MagicMock(whatsapp_durable_inbox_enabled=False),
+        ),
         patch("app.api.v1.whatsapp_operations.get_session_factory") as factory,
         patch("app.api.v1.whatsapp_operations.get_redis") as redis,
     ):

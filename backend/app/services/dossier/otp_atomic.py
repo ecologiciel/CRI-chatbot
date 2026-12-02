@@ -17,6 +17,7 @@ from app.core.config import get_settings
 from app.core.exceptions import RateLimitExceededError
 from app.core.metrics import OTP_ATTEMPTS, OTP_FAILURES, OTP_SUCCESS, RATE_LIMIT_TRIGGERED
 from app.core.redis import get_redis
+from app.core.tenant import TenantContext
 from app.core.tracking_identity import subject_key
 from app.schemas.audit import AuditLogCreate
 from app.services.audit.service import get_audit_service
@@ -40,6 +41,7 @@ class IssuedChallenge:
 
     code: str = field(repr=False)
     handle: str = field(repr=False)
+
 
 # Each script runs entirely within Redis. A generation budget is independent
 # of the verification budget; creating a new code cannot remove that budget.
@@ -200,8 +202,10 @@ class AtomicDossierOTPService(DossierOTPService):
             # Do not delete a newer challenge generated concurrently.
             try:
                 await redis.eval(
-                    _DELETE_CHALLENGE, 1,
-                    self._redis_key(tenant, "dossier_otp", phone), challenge,
+                    _DELETE_CHALLENGE,
+                    1,
+                    self._redis_key(tenant, "dossier_otp", phone),
+                    challenge,
                 )
             except Exception:
                 self._logger.warning("otp_challenge_cleanup_failed", tenant=tenant.slug)
@@ -216,8 +220,10 @@ class AtomicDossierOTPService(DossierOTPService):
         if not re.fullmatch(re.escape(digest) + r":[0-9a-f]{32}", challenge.handle, re.ASCII):
             raise ValueError("Invalid challenge")
         removed = await get_redis().eval(
-            _DELETE_CHALLENGE, 1,
-            self._redis_key(tenant, "dossier_otp", phone), challenge.handle,
+            _DELETE_CHALLENGE,
+            1,
+            self._redis_key(tenant, "dossier_otp", phone),
+            challenge.handle,
         )
         await self._audit(tenant, "otp_cancel", phone, details={"removed": bool(removed)})
         return removed == 1
@@ -230,8 +236,10 @@ class AtomicDossierOTPService(DossierOTPService):
         if not re.fullmatch(re.escape(digest) + r":[0-9a-f]{32}", challenge.handle, re.ASCII):
             raise ValueError("Invalid challenge")
         activated = await get_redis().eval(
-            _ACTIVATE_CHALLENGE, 1,
-            self._redis_key(tenant, "dossier_otp", phone), challenge.handle,
+            _ACTIVATE_CHALLENGE,
+            1,
+            self._redis_key(tenant, "dossier_otp", phone),
+            challenge.handle,
         )
         return activated == 1
 
@@ -267,7 +275,9 @@ class AtomicDossierOTPService(DossierOTPService):
         OTP_ATTEMPTS.labels(tenant=tenant.slug).inc()
         if result != 1:
             OTP_FAILURES.labels(tenant=tenant.slug).inc()
-            await self._audit(tenant, "otp_verify_fail", phone, details={"reason": "invalid_or_expired"})
+            await self._audit(
+                tenant, "otp_verify_fail", phone, details={"reason": "invalid_or_expired"}
+            )
             return None
         OTP_SUCCESS.labels(tenant=tenant.slug).inc()
         try:
@@ -276,8 +286,10 @@ class AtomicDossierOTPService(DossierOTPService):
             # Never revoke a newer session from a concurrent successful flow.
             try:
                 await get_redis().eval(
-                    _DELETE_SESSION, 1,
-                    self._redis_key(tenant, "dossier_session", phone), session_digest,
+                    _DELETE_SESSION,
+                    1,
+                    self._redis_key(tenant, "dossier_session", phone),
+                    session_digest,
                 )
             except Exception:
                 self._logger.warning("otp_session_cleanup_failed", tenant=tenant.slug)
@@ -299,7 +311,11 @@ class AtomicDossierOTPService(DossierOTPService):
             == 1
         )
 
-    async def invalidate_session(self, phone, tenant, *, expected_token):
+    async def invalidate_session(self, phone: str, tenant: TenantContext) -> None:
+        """Reject the inherited unconditional-delete interface for atomic sessions."""
+        raise RuntimeError("Atomic session invalidation requires the expected token")
+
+    async def invalidate_session_if_matches(self, phone, tenant, *, expected_token):
         if not isinstance(expected_token, str) or not _SESSION.fullmatch(expected_token):
             return False
         digest = self._digest(phone, expected_token, tenant, purpose=b"dossier-session-v1")

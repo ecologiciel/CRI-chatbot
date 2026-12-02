@@ -137,7 +137,9 @@ class ConversationService:
             )
             return conversation
 
-    async def get_status(self, tenant: TenantContext, conversation_id: uuid.UUID) -> ConversationStatus:
+    async def get_status(
+        self, tenant: TenantContext, conversation_id: uuid.UUID
+    ) -> ConversationStatus:
         """Read current state again before dispatching an automated response."""
         async with tenant.db_session() as session:
             result = await session.execute(
@@ -150,7 +152,10 @@ class ConversationService:
 
     @asynccontextmanager
     async def guard_bot_reply(
-        self, tenant: TenantContext, conversation_id: uuid.UUID, escalation_id: uuid.UUID | None = None,
+        self,
+        tenant: TenantContext,
+        conversation_id: uuid.UUID,
+        escalation_id: uuid.UUID | None = None,
     ) -> AsyncIterator[bool]:
         """Serialize the start of a provider call with human takeover.
 
@@ -185,11 +190,13 @@ class ConversationService:
                     # A savepoint keeps the transaction usable after NOWAIT.
                     try:
                         async with session.begin_nested():
-                            contact = (await session.execute(
-                                select(Contact.opt_in_status)
-                                .where(Contact.id == conversation.contact_id)
-                                .with_for_update(nowait=True)
-                            )).scalar_one_or_none()
+                            contact = (
+                                await session.execute(
+                                    select(Contact.opt_in_status)
+                                    .where(Contact.id == conversation.contact_id)
+                                    .with_for_update(nowait=True)
+                                )
+                            ).scalar_one_or_none()
                     except DBAPIError as exc:
                         if getattr(exc.orig, "sqlstate", None) != "55P03":
                             raise

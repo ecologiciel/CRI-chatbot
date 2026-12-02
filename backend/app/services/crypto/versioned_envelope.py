@@ -50,7 +50,9 @@ class VersionedEnvelopeService:
             raise ValueError("Invalid envelope context")
         return f"cri-envelope-v1:{tenant_id}:{purpose}:{record_id}:{version}".encode("ascii")
 
-    async def _key(self, tenant_id: uuid.UUID, version: int | None, session: AsyncSession | None = None) -> tuple[int, bytes]:
+    async def _key(
+        self, tenant_id: uuid.UUID, version: int | None, session: AsyncSession | None = None
+    ) -> tuple[int, bytes]:
         statement = select(TenantKey.key_version, TenantKey.encrypted_key).where(
             TenantKey.tenant_id == tenant_id
         )
@@ -75,7 +77,12 @@ class VersionedEnvelopeService:
             raise CRIDecryptionError("Tenant encryption key unavailable") from exc
 
     async def encrypt(
-        self, plaintext: bytes, *, tenant_id: uuid.UUID, purpose: str, record_id: uuid.UUID,
+        self,
+        plaintext: bytes,
+        *,
+        tenant_id: uuid.UUID,
+        purpose: str,
+        record_id: uuid.UUID,
         session: AsyncSession | None = None,
     ) -> VersionedEnvelope:
         version, key = await self._key(tenant_id, None, session)
@@ -88,7 +95,11 @@ class VersionedEnvelopeService:
             raise CRIEncryptionError("Unable to encrypt tenant record") from exc
 
     async def whatsapp_sender_fingerprint(
-        self, *, tenant_id: uuid.UUID, channel_id: str, sender_id: str,
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        channel_id: str,
+        sender_id: str,
         session: AsyncSession | None = None,
     ) -> str:
         """Return a stable, tenant-bound opaque conversation key.

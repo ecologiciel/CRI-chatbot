@@ -68,23 +68,41 @@ async def process_one_reply(ctx: dict) -> str:
     try:
         return await execute_agent_reply(claim, cipher=cipher, sender=WhatsAppSenderService())
     except Exception as exc:
-        logger.warning("agent_reply_execution_failed", event_id=str(claim.id), error_type=type(exc).__name__)
+        logger.warning(
+            "agent_reply_execution_failed", event_id=str(claim.id), error_type=type(exc).__name__
+        )
         try:
             async with factory() as session:
-                await quarantine_reply(session, claim,
-                                       precondition_failed=isinstance(exc, AgentReplyPreconditionError))
-                slug = (await session.execute(select(Tenant.slug).where(Tenant.id == claim.tenant_id))).scalar_one()
-                session.add(AuditLog(
-                    tenant_slug=slug, user_type="system", action="agent_reply_review",
-                    resource_type="agent_reply", resource_id=str(claim.id),
-                    details={"reason": "precondition_changed" if isinstance(exc, AgentReplyPreconditionError) else "provider_unconfirmed"},
-                ))
+                await quarantine_reply(
+                    session, claim, precondition_failed=isinstance(exc, AgentReplyPreconditionError)
+                )
+                slug = (
+                    await session.execute(select(Tenant.slug).where(Tenant.id == claim.tenant_id))
+                ).scalar_one()
+                session.add(
+                    AuditLog(
+                        tenant_slug=slug,
+                        user_type="system",
+                        action="agent_reply_review",
+                        resource_type="agent_reply",
+                        resource_id=str(claim.id),
+                        details={
+                            "reason": "precondition_changed"
+                            if isinstance(exc, AgentReplyPreconditionError)
+                            else "provider_unconfirmed"
+                        },
+                    )
+                )
                 await session.commit()
             return "uncertain"
         except AgentReplyLeaseLostError:
             return "lease_lost"
         except Exception as mark_exc:
-            logger.error("agent_reply_quarantine_failed", event_id=str(claim.id), error_type=type(mark_exc).__name__)
+            logger.error(
+                "agent_reply_quarantine_failed",
+                event_id=str(claim.id),
+                error_type=type(mark_exc).__name__,
+            )
             return "await_reaper"
 
 

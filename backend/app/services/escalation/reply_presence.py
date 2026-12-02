@@ -19,7 +19,9 @@ async def publish_presence() -> None:
     if not get_settings().agent_reply_outbox_enabled:
         return
     async with get_session_factory()() as session:
-        exists = await session.scalar(text("SELECT to_regclass('public.agent_reply_outbox_events') IS NOT NULL"))
+        exists = await session.scalar(
+            text("SELECT to_regclass('public.agent_reply_outbox_events') IS NOT NULL")
+        )
         if not exists:
             raise RuntimeError("Agent reply table unavailable")
     await get_redis().set(HEARTBEAT_KEY, "1", ex=HEARTBEAT_TTL_SECONDS)

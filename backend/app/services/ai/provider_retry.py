@@ -35,9 +35,9 @@ def _is_retryable(exc: BaseException) -> bool:
 
 
 def _is_rate_limited(exc: BaseException) -> bool:
-    return (
-        isinstance(exc, genai_errors.APIError) and exc.code == 429
-    ) or isinstance(exc, _RATE_LIMIT_EXCEPTIONS)
+    return (isinstance(exc, genai_errors.APIError) and exc.code == 429) or isinstance(
+        exc, _RATE_LIMIT_EXCEPTIONS
+    )
 
 
 def _daily_request_quota_exhausted(exc: BaseException) -> bool:
@@ -51,7 +51,10 @@ def _daily_request_quota_exhausted(exc: BaseException) -> bool:
     if not isinstance(error, dict) or not isinstance(error.get("details"), list):
         return False
     for item in error["details"]:
-        if not isinstance(item, dict) or item.get("@type") != "type.googleapis.com/google.rpc.QuotaFailure":
+        if (
+            not isinstance(item, dict)
+            or item.get("@type") != "type.googleapis.com/google.rpc.QuotaFailure"
+        ):
             continue
         violations = item.get("violations")
         if not isinstance(violations, list):
@@ -65,5 +68,3 @@ def _daily_request_quota_exhausted(exc: BaseException) -> bool:
                 if "requests" in identifier and "perday" in identifier:
                     return True
     return False
-
-

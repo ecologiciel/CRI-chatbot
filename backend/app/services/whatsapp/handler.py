@@ -179,7 +179,9 @@ class MessageHandler:
                 # Hold the same lock as agent takeover while deciding whether
                 # the automatic notice may be sent. If takeover wins the race,
                 # continue to the handoff path instead of sending the notice.
-                async with self._conversation_service.guard_bot_reply(tenant, conversation.id) as allowed:
+                async with self._conversation_service.guard_bot_reply(
+                    tenant, conversation.id
+                ) as allowed:
                     if allowed:
                         outbound_attempted = True
                         sent = await self._sender.send_text(
@@ -201,7 +203,9 @@ class MessageHandler:
                 )
                 if not handoff_observed:
                     try:
-                        async with self._conversation_service.guard_bot_reply(tenant, conversation.id) as allowed:
+                        async with self._conversation_service.guard_bot_reply(
+                            tenant, conversation.id
+                        ) as allowed:
                             if not allowed:
                                 handoff_observed = True
                             else:
@@ -216,7 +220,9 @@ class MessageHandler:
                         uncertain = True
 
             # 6. Extract content from the message
-            content, media_url, msg_type, media_unavailable = await self._extract_content(tenant, msg)
+            content, media_url, msg_type, media_unavailable = await self._extract_content(
+                tenant, msg
+            )
 
             # 6.5 STOP command opt-out (CNDP §9.9)
             if content and SegmentationService.is_stop_command(content):
@@ -259,7 +265,10 @@ class MessageHandler:
             # Do not resume the bot while a human handoff is open. The inbound
             # message was persisted above; notify the operator interface
             # without putting message content or the phone number on pub/sub.
-            if await self._conversation_service.get_status(tenant, conversation.id) in HUMAN_HANDOFF_STATUSES:
+            if (
+                await self._conversation_service.get_status(tenant, conversation.id)
+                in HUMAN_HANDOFF_STATUSES
+            ):
                 try:
                     await get_redis().publish(
                         f"{tenant.slug}:escalations:message",
@@ -298,15 +307,24 @@ class MessageHandler:
                 from app.services.guardrails.input_guard import InputGuardService
                 from app.services.orchestrator.intent import explicit_human_request
 
-                if (msg.type == "text" and content and explicit_human_request(content)
-                        and InputGuardService(local_only=True).check_local(content, tenant) is None):
+                if (
+                    msg.type == "text"
+                    and content
+                    and explicit_human_request(content)
+                    and InputGuardService(local_only=True).check_local(content, tenant) is None
+                ):
                     service = EscalationService(None, self._sender, get_audit_service())
                     await service.create_escalation(
-                        conversation_id=conversation.id, trigger=EscalationTrigger.explicit_request,
-                        user_message=content, tenant=tenant, summarize=False,
+                        conversation_id=conversation.id,
+                        trigger=EscalationTrigger.explicit_request,
+                        user_message=content,
+                        tenant=tenant,
+                        summarize=False,
                     )
                     return HandlingOutcome.uncertain
-                async with self._conversation_service.guard_bot_reply(tenant, conversation.id) as allowed:
+                async with self._conversation_service.guard_bot_reply(
+                    tenant, conversation.id
+                ) as allowed:
                     if not allowed:
                         with contextlib.suppress(Exception):
                             await get_redis().publish(
@@ -324,12 +342,22 @@ class MessageHandler:
             if self._is_feedback_reply(msg):
                 outbound_attempted = True
                 confirmed = await self._handle_feedback(tenant, msg, conversation.id, phone)
-                return HandlingOutcome.accepted if confirmed and not uncertain else HandlingOutcome.uncertain
+                return (
+                    HandlingOutcome.accepted
+                    if confirmed and not uncertain
+                    else HandlingOutcome.uncertain
+                )
 
             if self._is_source_command(content):
                 outbound_attempted = True
-                confirmed = await self._handle_source_command(tenant, conversation.id, phone, content, wamid)
-                return HandlingOutcome.accepted if confirmed and not uncertain else HandlingOutcome.uncertain
+                confirmed = await self._handle_source_command(
+                    tenant, conversation.id, phone, content, wamid
+                )
+                return (
+                    HandlingOutcome.accepted
+                    if confirmed and not uncertain
+                    else HandlingOutcome.uncertain
+                )
 
             # 11. Get conversation history for LangGraph context
             try:
@@ -363,7 +391,9 @@ class MessageHandler:
             if media_unavailable:
                 language = contact.language.value
                 result = {
-                    "response": MEDIA_UNAVAILABLE_MESSAGES.get(language, MEDIA_UNAVAILABLE_MESSAGES["fr"]),
+                    "response": MEDIA_UNAVAILABLE_MESSAGES.get(
+                        language, MEDIA_UNAVAILABLE_MESSAGES["fr"]
+                    ),
                     "intent": "media_unavailable",
                     "language": language,
                     "confidence": 0.0,
@@ -409,7 +439,9 @@ class MessageHandler:
             try:
                 escalation_id = result.get("escalation_id")
                 async with self._conversation_service.guard_bot_reply(
-                    tenant, conversation.id, uuid.UUID(str(escalation_id)) if escalation_id else None,
+                    tenant,
+                    conversation.id,
+                    uuid.UUID(str(escalation_id)) if escalation_id else None,
                 ) as allowed:
                     if allowed:
                         outbound_attempted = True
@@ -488,10 +520,20 @@ class MessageHandler:
                             tenant, conversation.id
                         ) as allowed:
                             if allowed:
+                                feedback_intent = result.get("intent")
+                                feedback_language = result.get("language")
                                 await FeedbackCollector(self._sender).collect(
-                                    {"channel": "whatsapp", "phone": phone,
-                                     "intent": result.get("intent", ""),
-                                     "language": result.get("language", "fr")}, tenant,
+                                    {
+                                        "channel": "whatsapp",
+                                        "phone": phone,
+                                        "intent": feedback_intent
+                                        if isinstance(feedback_intent, str)
+                                        else "",
+                                        "language": feedback_language
+                                        if isinstance(feedback_language, str)
+                                        else "fr",
+                                    },
+                                    tenant,
                                 )
                     except Exception:
                         self._logger.warning("feedback_after_reply_failed", tenant=tenant.slug)
@@ -548,7 +590,9 @@ class MessageHandler:
             # Best-effort error message to user
             if not durable and conversation is not None and not outbound_attempted:
                 with contextlib.suppress(Exception):
-                    async with self._conversation_service.guard_bot_reply(tenant, conversation.id) as allowed:
+                    async with self._conversation_service.guard_bot_reply(
+                        tenant, conversation.id
+                    ) as allowed:
                         if allowed:
                             await self._sender.send_text(
                                 tenant, phone, PromptTemplates.get_message("error_generic", "fr")
@@ -651,7 +695,12 @@ class MessageHandler:
                 msg.audio.mime_type,
             )
             if media_result.success:
-                return media_result.extracted_text, media_result.minio_path, MessageType.audio, False
+                return (
+                    media_result.extracted_text,
+                    media_result.minio_path,
+                    MessageType.audio,
+                    False,
+                )
             return None, media_result.minio_path or None, MessageType.audio, True
 
         if msg.type == "interactive" and msg.interactive:
@@ -735,7 +784,9 @@ class MessageHandler:
         ack_key = FEEDBACK_ACK_KEYS.get(rating, "feedback_ack_positive")
         ack_text = PromptTemplates.get_message(ack_key, "fr")
         try:
-            async with self._conversation_service.guard_bot_reply(tenant, conversation_id) as allowed:
+            async with self._conversation_service.guard_bot_reply(
+                tenant, conversation_id
+            ) as allowed:
                 if not allowed:
                     return False
                 acknowledged = await self._sender.send_text(tenant, phone, ack_text)
@@ -776,7 +827,9 @@ class MessageHandler:
             "local n = redis.call('INCR', KEYS[1]); "
             "if redis.call('TTL', KEYS[1]) < 0 then "
             "redis.call('EXPIRE', KEYS[1], ARGV[1]); end; return n",
-            1, key, USER_RATE_LIMIT_WINDOW,
+            1,
+            key,
+            USER_RATE_LIMIT_WINDOW,
         )
         return count > 20
 

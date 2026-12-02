@@ -61,7 +61,9 @@ def verify_tenant_challenge(tenant: TenantContext, mode: str, token: str, challe
 
 
 def authenticate_tenant_payload(
-    tenant: TenantContext, raw_body: bytes, signature: str | None,
+    tenant: TenantContext,
+    raw_body: bytes,
+    signature: str | None,
 ) -> WhatsAppWebhookPayload:
     """Verify this tenant's signature, then bind every event to its phone ID."""
     secret = _secret(tenant.whatsapp_config, "app_secret")
@@ -79,10 +81,16 @@ def authenticate_tenant_payload(
     changes = [change for entry in payload.entry for change in entry.changes]
     if (
         payload.object != "whatsapp_business_account"
-        or not isinstance(phone, str) or not phone.isascii() or not phone.isdecimal()
+        or not isinstance(phone, str)
+        or not phone.isascii()
+        or not phone.isdecimal()
         or not changes
-        or any(change.field != "messages" or change.value.metadata.phone_number_id != phone
-               or not (change.value.messages or change.value.statuses) for change in changes)
+        or any(
+            change.field != "messages"
+            or change.value.metadata.phone_number_id != phone
+            or not (change.value.messages or change.value.statuses)
+            for change in changes
+        )
     ):
         raise TenantWebhookPayloadError("Webhook event does not match the configured channel")
     return payload

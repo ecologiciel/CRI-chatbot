@@ -1,4 +1,5 @@
 """Run a synthetic evaluation against disposable PostgreSQL, without an AI provider."""
+
 import asyncio
 import os
 import uuid
@@ -32,19 +33,25 @@ async def main():
         async with engine.begin() as conn:
             for schema in ("tenant_alpha", "tenant_bravo"):
                 await conn.execute(text(f"CREATE SCHEMA {schema}"))
-                await conn.execute(text(f"""CREATE TABLE {schema}.rag_evaluation_cases (
+                await conn.execute(
+                    text(f"""CREATE TABLE {schema}.rag_evaluation_cases (
                     id uuid PRIMARY KEY, query text NOT NULL, language varchar(5) NOT NULL,
                     expected_document_ids jsonb NOT NULL, expects_abstention boolean NOT NULL,
                     is_active boolean NOT NULL, human_faithfulness boolean,
-                    created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL)"""))
-                await conn.execute(text(f"""CREATE TABLE {schema}.rag_evaluation_runs (
+                    created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL)""")
+                )
+                await conn.execute(
+                    text(f"""CREATE TABLE {schema}.rag_evaluation_runs (
                     id uuid PRIMARY KEY, case_count integer NOT NULL, metrics jsonb NOT NULL,
-                    triggered_by uuid, created_at timestamptz NOT NULL DEFAULT now())"""))
+                    triggered_by uuid, created_at timestamptz NOT NULL DEFAULT now())""")
+                )
                 for i in range(5):
-                    await conn.execute(text(f"""INSERT INTO {schema}.rag_evaluation_cases
+                    await conn.execute(
+                        text(f"""INSERT INTO {schema}.rag_evaluation_cases
                         VALUES (:id, :query, 'fr', '[]'::jsonb, true, true, NULL,
                                 now() + make_interval(secs => :i), now())"""),
-                        {"id": uuid.uuid4(), "query": f"synthetic {i}", "i": i})
+                        {"id": uuid.uuid4(), "query": f"synthetic {i}", "i": i},
+                    )
 
         @asynccontextmanager
         async def scoped(tenant):
@@ -57,14 +64,18 @@ async def main():
         bravo = TenantContext(uuid.uuid4(), "bravo", "Synthetic", "active", None)
         started = asyncio.Event()
         blocked = True
+
         async def hold(tenant, _admin):
             if tenant.id == alpha.id and blocked:
                 started.set()
                 await asyncio.sleep(60)
             return tenant.slug
+
         service = RAGEvaluationService()
-        with patch.object(TenantContext, "db_session", scoped), \
-             patch.object(service, "_run_locked", side_effect=hold):
+        with (
+            patch.object(TenantContext, "db_session", scoped),
+            patch.object(service, "_run_locked", side_effect=hold),
+        ):
             first = asyncio.create_task(service.run(alpha, None))
             await asyncio.wait_for(started.wait(), timeout=5)
             try:
@@ -86,11 +97,15 @@ async def main():
             held = []
             for slot in range(4):
                 conn = await stack.enter_async_context(engine.connect())
-                await conn.execute(text("SELECT pg_advisory_xact_lock(:namespace, :slot)"),
-                                   {"namespace": EVALUATION_SLOT_LOCK_NAMESPACE, "slot": slot})
+                await conn.execute(
+                    text("SELECT pg_advisory_xact_lock(:namespace, :slot)"),
+                    {"namespace": EVALUATION_SLOT_LOCK_NAMESPACE, "slot": slot},
+                )
                 held.append(conn)
-            with patch.object(TenantContext, "db_session", scoped), \
-                 patch.object(service, "_run_locked", new=AsyncMock(return_value="allowed")):
+            with (
+                patch.object(TenantContext, "db_session", scoped),
+                patch.object(service, "_run_locked", new=AsyncMock(return_value="allowed")),
+            ):
                 try:
                     await service.run(alpha, None)
                     raise AssertionError("Global capacity was not enforced")
@@ -102,21 +117,29 @@ async def main():
 
         lock_lost_started = asyncio.Event()
         worker_cancelled = asyncio.Event()
+
         async def hold_until_connection_dies(tenant, _admin):
             lock_lost_started.set()
             try:
                 await asyncio.sleep(60)
             finally:
                 worker_cancelled.set()
-        with patch.object(TenantContext, "db_session", scoped), \
-             patch.object(service, "_run_locked", side_effect=hold_until_connection_dies), \
-             patch("app.services.rag.evaluation.LOCK_CHECK_INTERVAL_SECONDS", 0.05):
+
+        with (
+            patch.object(TenantContext, "db_session", scoped),
+            patch.object(service, "_run_locked", side_effect=hold_until_connection_dies),
+            patch("app.services.rag.evaluation.LOCK_CHECK_INTERVAL_SECONDS", 0.05),
+        ):
             first = asyncio.create_task(service.run(alpha, None))
             await asyncio.wait_for(lock_lost_started.wait(), timeout=5)
             async with engine.begin() as conn:
-                pid = (await conn.execute(text("""SELECT pid FROM pg_locks
+                pid = (
+                    await conn.execute(
+                        text("""SELECT pid FROM pg_locks
                     WHERE locktype='advisory' AND objsubid=1 AND granted AND database=(SELECT oid FROM pg_database
-                    WHERE datname=current_database())"""))).scalar_one()
+                    WHERE datname=current_database())""")
+                    )
+                ).scalar_one()
                 await conn.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": pid})
             try:
                 await asyncio.wait_for(first, timeout=5)
@@ -129,43 +152,60 @@ async def main():
         retriever = MagicMock()
         retriever.retrieve = AsyncMock(side_effect=RetrievalError("synthetic-private-error"))
         tenant = TenantContext(uuid.uuid4(), "alpha", "Synthetic", "active", None)
-        with patch.object(TenantContext, "db_session", scoped), \
-             patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever):
+        with (
+            patch.object(TenantContext, "db_session", scoped),
+            patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever),
+        ):
             run = await RAGEvaluationService().run(tenant, uuid.uuid4())
         assert retriever.retrieve.await_count == 3
         assert run.metrics["retrieval_failed_cases"] == 3
         assert run.metrics["not_attempted_cases"] == 2
         async with engine.connect() as conn:
-            saved = (await conn.execute(text("SELECT metrics FROM tenant_alpha.rag_evaluation_runs"))).scalar_one()
-            other = (await conn.execute(text("SELECT count(*) FROM tenant_bravo.rag_evaluation_runs"))).scalar_one()
+            saved = (
+                await conn.execute(text("SELECT metrics FROM tenant_alpha.rag_evaluation_runs"))
+            ).scalar_one()
+            other = (
+                await conn.execute(text("SELECT count(*) FROM tenant_bravo.rag_evaluation_runs"))
+            ).scalar_one()
         assert saved["retrieval_failed_cases"] == 3 and saved["not_attempted_cases"] == 2
         assert "synthetic-private-error" not in str(saved)
         assert other == 0
+
         async def blocked(*args, **kwargs):
             await asyncio.sleep(60)
+
         retriever.retrieve = AsyncMock(side_effect=blocked)
-        with patch.object(TenantContext, "db_session", scoped), \
-             patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever), \
-             patch("app.services.rag.evaluation.EVALUATION_BUDGET_SECONDS", 0.05):
+        with (
+            patch.object(TenantContext, "db_session", scoped),
+            patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever),
+            patch("app.services.rag.evaluation.EVALUATION_BUDGET_SECONDS", 0.05),
+        ):
             timed = await RAGEvaluationService().run(tenant, uuid.uuid4())
         assert retriever.retrieve.await_count == 1
         assert timed.metrics["case_results"][0]["skipped_reason"] == "retrieval_timeout"
         assert timed.metrics["not_attempted_cases"] == 4
         async with engine.connect() as conn:
-            saved_timeout = (await conn.execute(text(
-                "SELECT metrics FROM tenant_alpha.rag_evaluation_runs WHERE id=:id"),
-                {"id": timed.id})).scalar_one()
+            saved_timeout = (
+                await conn.execute(
+                    text("SELECT metrics FROM tenant_alpha.rag_evaluation_runs WHERE id=:id"),
+                    {"id": timed.id},
+                )
+            ).scalar_one()
         assert saved_timeout["case_results"][1]["skipped_reason"] == "evaluation_time_limit"
         print("PASS: deadline timeout and unattempted cases persisted")
         second_started = asyncio.Event()
+
         async def interrupted(*args, **kwargs):
             if retriever.retrieve.await_count == 1:
                 return SimpleNamespace(chunks=[], is_confident=False)
             second_started.set()
             await asyncio.sleep(60)
+
         retriever.retrieve = AsyncMock(side_effect=interrupted)
-        with patch.object(TenantContext, "db_session", scoped), \
-             patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever):
+        with (
+            patch.object(TenantContext, "db_session", scoped),
+            patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever),
+        ):
             task = asyncio.create_task(RAGEvaluationService().run(tenant, uuid.uuid4()))
             await asyncio.wait_for(second_started.wait(), timeout=5)
             task.cancel()
@@ -175,8 +215,12 @@ async def main():
             except asyncio.CancelledError:
                 pass
         async with engine.connect() as conn:
-            partial = (await conn.execute(text("""SELECT metrics FROM tenant_alpha.rag_evaluation_runs
-                WHERE metrics->>'status' = 'running'"""))).scalar_one()
+            partial = (
+                await conn.execute(
+                    text("""SELECT metrics FROM tenant_alpha.rag_evaluation_runs
+                WHERE metrics->>'status' = 'running'""")
+                )
+            ).scalar_one()
         assert partial["processed_cases"] == 1 and len(partial["case_results"]) == 1
         print("PASS: cancellation retained one committed result with incomplete status")
         # Exercise the real HTTP routes and response serialization while
@@ -191,14 +235,25 @@ async def main():
 
         http_app = FastAPI()
         http_app.include_router(router)
-        identity = AdminTokenPayload(sub=str(uuid.uuid4()), role="admin_tenant", tenant_id=str(tenant.id),
-                                     exp=9999999999, iat=0, jti="fixture", type="access")
+        identity = AdminTokenPayload(
+            sub=str(uuid.uuid4()),
+            role="admin_tenant",
+            tenant_id=str(tenant.id),
+            exp=9999999999,
+            iat=0,
+            jti="fixture",
+            type="access",
+        )
         http_app.dependency_overrides[get_current_admin] = lambda: identity
         http_app.dependency_overrides[get_current_tenant] = lambda: tenant
         retriever.retrieve = AsyncMock(side_effect=RetrievalError("fixture error"))
-        with patch.object(TenantContext, "db_session", scoped), \
-             patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever):
-            async with AsyncClient(transport=ASGITransport(app=http_app), base_url="http://fixture") as client:
+        with (
+            patch.object(TenantContext, "db_session", scoped),
+            patch("app.services.rag.evaluation.get_retrieval_service", return_value=retriever),
+        ):
+            async with AsyncClient(
+                transport=ASGITransport(app=http_app), base_url="http://fixture"
+            ) as client:
                 response = await client.post("/kb/evaluations/runs")
                 assert response.status_code == 201, response.text
                 assert response.json()["metrics"]["retrieval_failed_cases"] == 3
@@ -207,9 +262,11 @@ async def main():
                 assert any(item["metrics"].get("status") == "running" for item in listed.json())
                 assert any(item["id"] == response.json()["id"] for item in listed.json())
                 http_started = asyncio.Event()
+
                 async def wait_for_cancel(*args, **kwargs):
                     http_started.set()
                     await asyncio.sleep(60)
+
                 retriever.retrieve = AsyncMock(side_effect=wait_for_cancel)
                 first_http = asyncio.create_task(client.post("/kb/evaluations/runs"))
                 await asyncio.wait_for(http_started.wait(), timeout=5)
@@ -221,7 +278,9 @@ async def main():
                 except asyncio.CancelledError:
                     pass
         print("PASS: HTTP run and listing serialize partial outcomes; authentication overridden")
-        print("PASS: PostgreSQL persisted partial results in the correct tenant; provider simulated")
+        print(
+            "PASS: PostgreSQL persisted partial results in the correct tenant; provider simulated"
+        )
     finally:
         await engine.dispose()
 

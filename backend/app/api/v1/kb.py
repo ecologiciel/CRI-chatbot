@@ -238,15 +238,17 @@ async def validate_document(
         document.error_message = None
         # Approval must not be committed without its actor and audit event.
         # Keep free-text source metadata out of the shared audit log.
-        session.add(AuditLog(
-            tenant_slug=tenant.slug,
-            user_id=uuid.UUID(str(admin.sub)),
-            user_type="admin",
-            action="kb_validate",
-            resource_type="kb_document",
-            resource_id=str(document_id),
-            details={"decision": "approved", "external_ai_authorized": True},
-        ))
+        session.add(
+            AuditLog(
+                tenant_slug=tenant.slug,
+                user_id=uuid.UUID(str(admin.sub)),
+                user_type="admin",
+                action="kb_validate",
+                resource_type="kb_document",
+                resource_id=str(document_id),
+                details={"decision": "approved", "external_ai_authorized": True},
+            )
+        )
         await session.flush()
         await session.refresh(document)
         response = KBDocumentResponse.model_validate(document)

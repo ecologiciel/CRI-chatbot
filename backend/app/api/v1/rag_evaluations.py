@@ -44,9 +44,7 @@ async def create_case(
         )
     async with tenant.db_session() as session:
         if expected:
-            result = await session.execute(
-                eligible_documents_query(expected)
-            )
+            result = await session.execute(eligible_documents_query(expected))
             if set(result.scalars()) != set(expected):
                 raise HTTPException(
                     status_code=422,
@@ -101,11 +99,17 @@ async def run_evaluation(
     try:
         return await get_rag_evaluation_service().run(tenant, uuid.UUID(admin.sub))
     except EvaluationInProgressError:
-        raise HTTPException(status_code=409, detail="Une évaluation est déjà en cours pour cette institution.") from None
+        raise HTTPException(
+            status_code=409, detail="Une évaluation est déjà en cours pour cette institution."
+        ) from None
     except EvaluationLockLostError:
-        raise HTTPException(status_code=503, detail="Évaluation interrompue : consultez les résultats enregistrés.") from None
+        raise HTTPException(
+            status_code=503, detail="Évaluation interrompue : consultez les résultats enregistrés."
+        ) from None
     except EvaluationCapacityError:
-        raise HTTPException(status_code=503, detail="Capacité d’évaluation atteinte. Réessayez plus tard.") from None
+        raise HTTPException(
+            status_code=503, detail="Capacité d’évaluation atteinte. Réessayez plus tard."
+        ) from None
 
 
 @router.get("/runs", response_model=list[RAGEvaluationRunResponse])

@@ -23,8 +23,10 @@ async def lock_for_acceptance(session, tenant_id: uuid.UUID, fingerprint: str) -
 
 async def try_lock_for_claim(session, tenant_id: uuid.UUID, fingerprint: str) -> bool:
     return bool(
-        (await session.execute(
-            text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": lock_key(tenant_id, fingerprint)},
-        )).scalar_one()
+        (
+            await session.execute(
+                text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": lock_key(tenant_id, fingerprint)},
+            )
+        ).scalar_one()
     )

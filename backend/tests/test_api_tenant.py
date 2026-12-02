@@ -156,7 +156,10 @@ class TestCreateTenantEndpoint:
         assert data["status"] == "active"
         # Channel identifiers are returned; all credentials are write-only.
         assert "whatsapp_config" in data
-        assert data["whatsapp_config"] == {"phone_number_id": "123456", "business_account_id": "biz-123"}
+        assert data["whatsapp_config"] == {
+            "phone_number_id": "123456",
+            "business_account_id": "biz-123",
+        }
         assert "secret-token" not in response.text
         assert "verify-secret" not in response.text
         assert "other-secret-value" not in response.text
@@ -453,7 +456,9 @@ class TestGetTenantEndpoint:
 
 class TestUpdateTenantEndpoint:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("current,requested", [("provisioning", "active"), ("active", "provisioning")])
+    @pytest.mark.parametrize(
+        "current,requested", [("provisioning", "active"), ("active", "provisioning")]
+    )
     async def test_provisioning_state_cannot_be_changed_by_patch(self, current, requested):
         tenant_id = uuid.uuid4()
         tenant_orm = _make_tenant_orm(id=tenant_id, status=TenantStatus(current))
@@ -461,8 +466,14 @@ class TestUpdateTenantEndpoint:
         factory, session = _mock_session_factory(result_value=tenant_orm)
         try:
             with patch("app.api.v1.tenant.get_session_factory", return_value=factory):
-                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                    response = await client.patch(f"/api/v1/tenants/{tenant_id}", json={"status": requested, "name": "Must not change"}, headers={"Authorization": "Bearer mock-token"})
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.patch(
+                        f"/api/v1/tenants/{tenant_id}",
+                        json={"status": requested, "name": "Must not change"},
+                        headers={"Authorization": "Bearer mock-token"},
+                    )
             assert response.status_code == 409
             assert tenant_orm.name != "Must not change"
             session.commit.assert_not_awaited()
@@ -521,17 +532,29 @@ class TestUpdateTenantEndpoint:
         factory, _ = _mock_session_factory(result_value=tenant_orm)
         try:
             with patch("app.api.v1.tenant.get_session_factory", return_value=factory):
-                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
                     response = await client.patch(
                         f"/api/v1/tenants/{tenant_id}",
-                        json={"whatsapp_config": {"phone_number_id": "123456", "access_token": "new-private-token", "verify_token": "new-private-verifier", "custom_secret": "new-extra-secret"}},
+                        json={
+                            "whatsapp_config": {
+                                "phone_number_id": "123456",
+                                "access_token": "new-private-token",
+                                "verify_token": "new-private-verifier",
+                                "custom_secret": "new-extra-secret",
+                            }
+                        },
                     )
         finally:
             app.dependency_overrides.pop(get_current_admin, None)
         assert response.status_code == 200
         assert tenant_orm.whatsapp_config["access_token"] == "new-private-token"
         assert set(response.json()["whatsapp_config"]) == {"phone_number_id", "business_account_id"}
-        assert all(value not in response.text for value in ("new-private-token", "new-private-verifier", "new-extra-secret"))
+        assert all(
+            value not in response.text
+            for value in ("new-private-token", "new-private-verifier", "new-extra-secret")
+        )
 
     @pytest.mark.asyncio
     async def test_update_nonexistent_tenant(self):
@@ -583,9 +606,12 @@ class TestDeleteTenantEndpoint:
                 service.return_value.deprovision_tenant = AsyncMock(
                     side_effect=TenantRetentionConflictError("suppression suspendue pour revue")
                 )
-                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
                     response = await client.delete(
-                        f"/api/v1/tenants/{tenant_id}", headers={"Authorization": "Bearer mock-token"}
+                        f"/api/v1/tenants/{tenant_id}",
+                        headers={"Authorization": "Bearer mock-token"},
                     )
         finally:
             app.dependency_overrides.pop(get_current_admin, None)
@@ -624,7 +650,9 @@ class TestDeleteTenantEndpoint:
             app.dependency_overrides.pop(get_current_admin, None)
 
         assert response.status_code == 204
-        MockService.return_value.deprovision_tenant.assert_awaited_once_with("rabat", tenant_id=tenant_id, actor_id=uuid.UUID(payload.sub))
+        MockService.return_value.deprovision_tenant.assert_awaited_once_with(
+            "rabat", tenant_id=tenant_id, actor_id=uuid.UUID(payload.sub)
+        )
 
     @pytest.mark.asyncio
     async def test_delete_nonexistent_tenant(self):

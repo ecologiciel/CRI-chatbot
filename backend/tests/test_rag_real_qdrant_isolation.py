@@ -2,6 +2,7 @@
 
 Embeddings are synthetic and deliberately identical; no provider is called.
 """
+
 import os
 import uuid
 from datetime import UTC, date, datetime, timedelta
@@ -46,10 +47,15 @@ async def test_real_qdrant_retrieval_is_bounded_by_tenant_and_published_db():
         async with engine.begin() as conn:
             await conn.run_sync(lambda c: Tenant.__table__.create(c, checkfirst=True))
             for tenant in (a, b):
-                await conn.execute(Tenant.__table__.insert().values(
-                    id=tenant.id, name=tenant.name, slug=tenant.slug,
-                    region="fixture", status=TenantStatus.active,
-                ))
+                await conn.execute(
+                    Tenant.__table__.insert().values(
+                        id=tenant.id,
+                        name=tenant.name,
+                        slug=tenant.slug,
+                        region="fixture",
+                        status=TenantStatus.active,
+                    )
+                )
                 await conn.execute(text(f"CREATE SCHEMA {tenant.db_schema}"))
                 await conn.execute(text(f"SET LOCAL search_path TO {tenant.db_schema}, public"))
                 await conn.run_sync(lambda c: KBDocument.__table__.create(c, checkfirst=True))
@@ -68,19 +74,31 @@ async def test_real_qdrant_retrieval_is_bounded_by_tenant_and_published_db():
         ):
             for tenant, document_id in ((a, doc_a), (b, doc_b)):
                 async with tenant.db_session() as session:
-                    session.add(KBDocument(
-                        id=document_id, title=tenant.name, language="fr", status=KBDocumentStatus.pending,
-                        source_authority="Fixture", source_reference="Guide", source_version="v1",
-                        validated_at=datetime.now(UTC), validated_by=uuid.uuid4(),
-                    ))
+                    session.add(
+                        KBDocument(
+                            id=document_id,
+                            title=tenant.name,
+                            language="fr",
+                            status=KBDocumentStatus.pending,
+                            source_authority="Fixture",
+                            source_reference="Guide",
+                            source_version="v1",
+                            validated_at=datetime.now(UTC),
+                            validated_by=uuid.uuid4(),
+                        )
+                    )
                 await qdrant.create_collection(
                     tenant.qdrant_collection,
                     vectors_config=models.VectorParams(size=768, distance=models.Distance.COSINE),
                 )
             service = IngestionService()
             service._enrich_metadata = AsyncMock(return_value=[{}])
-            await service.ingest_document(a, doc_a, "Contenu synthétique réservé à A.", "Institution A")
-            await service.ingest_document(b, doc_b, "Contenu synthétique réservé à B.", "Institution B")
+            await service.ingest_document(
+                a, doc_a, "Contenu synthétique réservé à A.", "Institution A"
+            )
+            await service.ingest_document(
+                b, doc_b, "Contenu synthétique réservé à B.", "Institution B"
+            )
             service._enrich_metadata.reset_mock()
             embedding.embed_batch.reset_mock()
             invalid_cases = [
@@ -94,16 +112,23 @@ async def test_real_qdrant_retrieval_is_bounded_by_tenant_and_published_db():
             for overrides in invalid_cases:
                 invalid_id = uuid.uuid4()
                 values = {
-                    "id": invalid_id, "title": "Invalid fixture", "language": "fr",
-                    "status": KBDocumentStatus.pending, "source_authority": "Fixture",
-                    "source_reference": "Guide", "source_version": "v1",
-                    "validated_at": datetime.now(UTC), "validated_by": uuid.uuid4(),
+                    "id": invalid_id,
+                    "title": "Invalid fixture",
+                    "language": "fr",
+                    "status": KBDocumentStatus.pending,
+                    "source_authority": "Fixture",
+                    "source_reference": "Guide",
+                    "source_version": "v1",
+                    "validated_at": datetime.now(UTC),
+                    "validated_by": uuid.uuid4(),
                 }
                 values.update(overrides)
                 async with a.db_session() as session:
                     session.add(KBDocument(**values))
                 with pytest.raises(IngestionError, match="non autorisé"):
-                    await service.ingest_document(a, invalid_id, "Texte qui ne doit pas être envoyé.", "Invalid")
+                    await service.ingest_document(
+                        a, invalid_id, "Texte qui ne doit pas être envoyé.", "Invalid"
+                    )
                 async with a.db_session() as session:
                     original = await session.get(KBDocument, invalid_id)
                     assert original.status == values["status"]
@@ -111,12 +136,19 @@ async def test_real_qdrant_retrieval_is_bounded_by_tenant_and_published_db():
             embedding.embed_batch.assert_not_awaited()
             revoked_id = uuid.uuid4()
             async with a.db_session() as session:
-                session.add(KBDocument(
-                    id=revoked_id, title="Revoked fixture", language="fr",
-                    status=KBDocumentStatus.pending, source_authority="Fixture",
-                    source_reference="Guide", source_version="v1",
-                    validated_at=datetime.now(UTC), validated_by=uuid.uuid4(),
-                ))
+                session.add(
+                    KBDocument(
+                        id=revoked_id,
+                        title="Revoked fixture",
+                        language="fr",
+                        status=KBDocumentStatus.pending,
+                        source_authority="Fixture",
+                        source_reference="Guide",
+                        source_version="v1",
+                        validated_at=datetime.now(UTC),
+                        validated_by=uuid.uuid4(),
+                    )
+                )
 
             async def revoke_during_enrichment(*args, **kwargs):
                 async with a.db_session() as session:
@@ -143,13 +175,22 @@ async def test_real_qdrant_retrieval_is_bounded_by_tenant_and_published_db():
             # Even a vector copied into B's collection must not cross the DB boundary.
             await qdrant.upsert(
                 b.qdrant_collection,
-                points=[models.PointStruct(id=a_result.chunks[0].chunk_id, vector=[0.1] * 768,
-                                           payload={"language": "fr", "content": "forged A"})],
+                points=[
+                    models.PointStruct(
+                        id=a_result.chunks[0].chunk_id,
+                        vector=[0.1] * 768,
+                        payload={"language": "fr", "content": "forged A"},
+                    )
+                ],
                 wait=True,
             )
             # A forged vector payload for B cannot override its authoritative DB text.
-            await qdrant.set_payload(b.qdrant_collection, payload={"content": "forged A", "title": "forged"},
-                                     points=[b_result.chunks[0].chunk_id], wait=True)
+            await qdrant.set_payload(
+                b.qdrant_collection,
+                payload={"content": "forged A", "title": "forged"},
+                points=[b_result.chunks[0].chunk_id],
+                wait=True,
+            )
             after = await retrieval.retrieve(b, "question", language="fr")
             assert [x.document_id for x in after.chunks] == [str(doc_b)]
             assert "réservé à B" in after.chunks[0].content
@@ -169,16 +210,25 @@ async def test_real_qdrant_retrieval_is_bounded_by_tenant_and_published_db():
                     assert point_id not in await retrieval._lexical_point_ids(a, "Contenu", "fr", 5)
                     assert await retrieval._load_published_chunks(a, [point_id]) == {}
                     assert (await retrieval.retrieve(a, "question", language="fr")).chunks == []
-                    assert [x.document_id for x in (await retrieval.retrieve(b, "question", language="fr")).chunks] == [str(doc_b)]
+                    assert [
+                        x.document_id
+                        for x in (await retrieval.retrieve(b, "question", language="fr")).chunks
+                    ] == [str(doc_b)]
                 async with a.db_session() as session:
                     document = await session.get(KBDocument, doc_a)
                     setattr(document, field, "restored")
-            assert [x.document_id for x in (await retrieval.retrieve(a, "question", language="fr")).chunks] == [str(doc_a)]
+            assert [
+                x.document_id
+                for x in (await retrieval.retrieve(a, "question", language="fr")).chunks
+            ] == [str(doc_a)]
             async with a.db_session() as session:
                 document = await session.get(KBDocument, doc_a)
                 document.expires_at = date.today() - timedelta(days=1)
             assert (await retrieval.retrieve(a, "question", language="fr")).chunks == []
-            assert [x.document_id for x in (await retrieval.retrieve(b, "question", language="fr")).chunks] == [str(doc_b)]
+            assert [
+                x.document_id
+                for x in (await retrieval.retrieve(b, "question", language="fr")).chunks
+            ] == [str(doc_b)]
     finally:
         await qdrant.close()
         async with engine.begin() as conn:

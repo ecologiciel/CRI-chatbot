@@ -180,17 +180,23 @@ class TestPhoneNormalisation:
         sanitized = import_service.sanitize_row(row)
         assert sanitized.phone == "+212612345678"
 
-    @pytest.mark.parametrize("phone", ["+212612345", "+2126123456789", "+212٦١٢٣٤٥٦٧٨", "061234567٨"])
+    @pytest.mark.parametrize(
+        "phone", ["+212612345", "+2126123456789", "+212٦١٢٣٤٥٦٧٨", "061234567٨"]
+    )
     def test_rejects_malformed_moroccan_numbers(self, import_service, phone):
         row = DossierImportRow(row_number=1, phone=phone)
         assert import_service.sanitize_row(row).phone is None
 
     def test_invalid_phone_cannot_link_imported_dossier(self, import_service):
         invalid = "+212612345"
-        row = import_service.sanitize_row(DossierImportRow(row_number=1, numero="TEST", phone=invalid))
+        row = import_service.sanitize_row(
+            DossierImportRow(row_number=1, numero="TEST", phone=invalid)
+        )
         session = MagicMock()
         sync_id = uuid4()
-        import_service._create_dossier(row, sync_id, {invalid: uuid4()}, session, ImportReport(sync_id))
+        import_service._create_dossier(
+            row, sync_id, {invalid: uuid4()}, session, ImportReport(sync_id)
+        )
         dossier = session.add.call_args.args[0]
         assert dossier.contact_id is None
 
@@ -213,7 +219,9 @@ class TestPhoneNormalisation:
         assert row.phone_invalid
         assert report.rows_errored == 1
         assert report.rows_updated == report.rows_imported == 0
-        assert report.errors == [{"row": 7, "field": "phone", "error": "Numéro de téléphone invalide"}]
+        assert report.errors == [
+            {"row": 7, "field": "phone", "error": "Numéro de téléphone invalide"}
+        ]
         assert "+212612345" not in str(report.errors)
         existing.assert_not_called()
         session.add.assert_not_called()

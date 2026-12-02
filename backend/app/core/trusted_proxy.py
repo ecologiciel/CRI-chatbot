@@ -4,6 +4,7 @@ The proxy must strip untrusted incoming forwarded headers and overwrite the
 authentication header. Direct clients keep their socket address. This does
 not authenticate users or prove an address is a real person.
 """
+
 from __future__ import annotations
 
 import hmac
@@ -31,7 +32,12 @@ class TrustedProxyIPMiddleware:
         # regardless of whether it was valid.
         sanitized = [(name, value) for name, value in headers if name.lower() != _SECRET_HEADER]
         child = dict(scope, headers=sanitized)
-        if self.secret and len(proofs) == 1 and hmac.compare_digest(proofs[0], self.secret) and len(forwarded) == 1:
+        if (
+            self.secret
+            and len(proofs) == 1
+            and hmac.compare_digest(proofs[0], self.secret)
+            and len(forwarded) == 1
+        ):
             try:
                 # Traefik appends its immediate client as the rightmost entry.
                 # Its entrypoint must reject untrusted forwarded input.

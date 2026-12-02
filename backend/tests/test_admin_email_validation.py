@@ -51,7 +51,9 @@ async def test_admin_creation_refuses_inactive_tenant():
     )
     session = AsyncMock()
     session.__aenter__.return_value = session
-    session.execute.return_value = MagicMock(scalar_one_or_none=lambda: MagicMock(status=TenantStatus.inactive))
+    session.execute.return_value = MagicMock(
+        scalar_one_or_none=lambda: MagicMock(status=TenantStatus.inactive)
+    )
     with patch("app.api.v1.admins.get_session_factory", return_value=lambda: session):
         with pytest.raises(AppValidationError, match="institution inactive"):
             await create_admin(data, caller)
@@ -69,11 +71,20 @@ async def test_duplicate_account_error_does_not_expose_email():
     from app.schemas.auth import AdminTokenPayload
 
     data = admin("private-fixture@example.com")
-    caller = AdminTokenPayload(sub=str(uuid.uuid4()), role="super_admin", tenant_id=None,
-                               exp=9999999999, iat=1700000000, jti=str(uuid.uuid4()), type="access")
+    caller = AdminTokenPayload(
+        sub=str(uuid.uuid4()),
+        role="super_admin",
+        tenant_id=None,
+        exp=9999999999,
+        iat=1700000000,
+        jti=str(uuid.uuid4()),
+        type="access",
+    )
     session = AsyncMock()
     session.__aenter__.return_value = session
-    status = MagicMock(scalar_one_or_none=lambda: MagicMock(status=TenantStatus.active, max_admins=10))
+    status = MagicMock(
+        scalar_one_or_none=lambda: MagicMock(status=TenantStatus.active, max_admins=10)
+    )
     count = MagicMock(scalar_one=lambda: 0)
     existing = MagicMock(scalar_one_or_none=lambda: object())
     session.execute.side_effect = [status, count, existing]

@@ -49,10 +49,15 @@ def test_mutation_waits_for_audit_and_reports_outcome(outcome):
 async def test_audit_error_does_not_log_exception_contents():
     service = AuditService()
     service._logger = MagicMock()
-    data = AuditLogCreate(tenant_slug="fixture", user_type="system", action="create", resource_type="test")
+    data = AuditLogCreate(
+        tenant_slug="fixture", user_type="system", action="create", resource_type="test"
+    )
     metric = MagicMock()
     with (
-        patch("app.services.audit.service.get_session_factory", side_effect=RuntimeError("private-value")),
+        patch(
+            "app.services.audit.service.get_session_factory",
+            side_effect=RuntimeError("private-value"),
+        ),
         patch("app.services.audit.service.AUDIT_WRITE_TOTAL", metric),
     ):
         assert await service.log_action(data) is False

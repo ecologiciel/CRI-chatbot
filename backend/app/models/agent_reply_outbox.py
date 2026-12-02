@@ -53,19 +53,26 @@ class AgentReplyOutboxEvent(UUIDMixin, Base):
             "(redacted_at IS NULL AND contact_id IS NOT NULL AND phone_number_id IS NOT NULL "
             "AND recipient_fingerprint IS NOT NULL AND recipient_fingerprint ~ '^[0-9a-f]{64}$') OR "
             "(redacted_at IS NOT NULL AND contact_id IS NULL AND phone_number_id IS NULL "
-            "AND recipient_fingerprint IS NULL)", name="ck_agent_reply_recipient",
+            "AND recipient_fingerprint IS NULL)",
+            name="ck_agent_reply_recipient",
         ),
         CheckConstraint(
             "redacted_at IS NULL OR (state IN ('accepted', 'resolved', 'canceled') "
-            "AND ciphertext = '' AND provider_message_id IS NULL)", name="ck_agent_reply_redaction",
+            "AND ciphertext = '' AND provider_message_id IS NULL)",
+            name="ck_agent_reply_redaction",
         ),
         Index("uq_agent_reply_request", "tenant_id", "request_key", unique=True),
         Index("uq_agent_reply_sequence", "sequence", unique=True),
         Index("ix_agent_reply_queue", "state", "created_at"),
         Index("ix_agent_reply_conversation", "tenant_id", "conversation_id", "sequence"),
         Index(
-            "ix_agent_reply_retention", "tenant_id", "updated_at", "id",
-            postgresql_where=text("redacted_at IS NULL AND state IN ('accepted', 'resolved', 'canceled')"),
+            "ix_agent_reply_retention",
+            "tenant_id",
+            "updated_at",
+            "id",
+            postgresql_where=text(
+                "redacted_at IS NULL AND state IN ('accepted', 'resolved', 'canceled')"
+            ),
         ),
         {"schema": "public"},
     )
@@ -93,5 +100,9 @@ class AgentReplyOutboxEvent(UUIDMixin, Base):
     reviewed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     redacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

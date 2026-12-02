@@ -133,13 +133,11 @@ class TestInjection:
             assert "secret" not in body_lower
 
     # ------------------------------------------------------------------ #
-    # A03-03  CSV formula injection in file import
+    # A03-03  Import endpoint robustness with spreadsheet-looking text
     # ------------------------------------------------------------------ #
 
-    async def test_csv_injection_import(self, api_client, admin_token_a):
-        """CSV cells starting with =, +, -, @ (formula injection) must be
-        sanitized or rejected during import.
-        """
+    async def test_csv_upload_endpoint_handles_untrusted_text(self, api_client, admin_token_a):
+        """Check HTTP handling only; this does not exercise the import worker."""
         headers = auth_headers(admin_token_a, TENANT_A_ID)
 
         csv_content = (
@@ -154,15 +152,15 @@ class TestInjection:
             headers=headers,
             files={"file": ("malicious.csv", io.BytesIO(csv_content.encode()), "text/csv")},
         )
+        if resp.status_code == 503 and resp.json().get("detail") == "Service d'import indisponible":
+            pytest.skip("Import worker unavailable; CSV formula handling was not exercised")
         # 202 (accepted for async processing) or 400 (rejected by validation)
         assert resp.status_code in (
             202,
             400,
             422,
         ), f"CSV injection got unexpected status: {resp.status_code}"
-        # If accepted (202), the import worker should sanitize the formulas.
-        # We cannot verify async worker output here, but we've confirmed the
-        # endpoint does not crash.
+        # A 202 is asynchronous and does not prove spreadsheet export safety.
 
     # ------------------------------------------------------------------ #
     # A03-04  XSS in API JSON responses

@@ -624,4 +624,3 @@ async def test_other_channels_never_grant_internal_access(channel):
     service.get_dashboard_stats.assert_not_awaited()
     service.generate_report.assert_not_awaited()
     assert service._audit.log_action.call_args[0][0].details["is_whitelisted"] is False
-

@@ -297,6 +297,7 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 assert reply.json()["answer"] == f"Réponse fixture {i}"
                 assert [source["title"] for source in reply.json()["sources"]] == [f"Source fixture {i}"]
                 assert [source["url"] for source in reply.json()["sources"]] == [f"https://example.com/fixture/{i}"]
+            context = TenantContext(tenant_ids[0], slugs[0], "Fixture", "active", None)
             # A source title can accidentally contain contact information. It
             # must not be exposed in public citations or recorded as such.
             async with context.db_session() as session:
@@ -330,7 +331,6 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             from app.models.conversation import Message
             from app.models.enums import MessageDirection
             from app.api.v1.public_chat import _public_delivery_guard
-            context = TenantContext(tenant_ids[0], slugs[0], "Fixture", "active", None)
             # A configuration update cannot commit while a response is in its
             # final guarded publication section; release both before testing
             # the inverse order (disable while generation is in progress).

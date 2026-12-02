@@ -36,16 +36,22 @@ async def test_real_consent_outbox_migration_and_tenant_delete_guard():
                 with Operations.context(context):
                     migration.upgrade()
                 columns = {col["name"] for col in inspect(sync_conn).get_columns("consent_audit_outbox", schema="public")}
-                assert columns == {"id", "sequence", "tenant_id", "tenant_slug", "actor_id", "user_type", "contact_id", "details", "occurred_at", "failure_count", "next_attempt_at", "last_error_type"}
+                assert columns == {"id", "sequence", "tenant_id", "tenant_slug", "actor_id", "user_type", "contact_id", "details", "occurred_at", "failure_count", "next_attempt_at", "last_error_type", "reason_state", "reason_ciphertext", "reason_key_version"}
 
             await conn.run_sync(upgrade)
             await conn.execute(text("""INSERT INTO public.consent_audit_outbox
-                (id,tenant_id,tenant_slug,user_type,contact_id,details)
-                VALUES (:event,:tenant,'fixture','system',:contact,'{}'::jsonb)"""),
+                (id,tenant_id,tenant_slug,user_type,contact_id,details,reason_state)
+                VALUES (:event,:tenant,'fixture','system',:contact,'{}'::jsonb,'key_unavailable')"""),
                 {"event": event_id, "tenant": tenant_id, "contact": contact_id})
         with pytest.raises(IntegrityError):
             async with engine.begin() as conn:
                 await conn.execute(text("DELETE FROM public.tenants WHERE id=:id"), {"id": tenant_id})
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as conn:
+                await conn.execute(text("""INSERT INTO public.consent_audit_outbox
+                    (id,tenant_id,tenant_slug,user_type,contact_id,details,reason_state,reason_ciphertext)
+                    VALUES (:event,:tenant,'fixture','system',:contact,'{}'::jsonb,'encrypted','opaque')"""),
+                    {"event": uuid.uuid4(), "tenant": tenant_id, "contact": contact_id})
         async with engine.connect() as conn:
             assert await conn.scalar(text("SELECT count(*) FROM public.consent_audit_outbox WHERE tenant_id=:id"), {"id": tenant_id}) == 1
         with pytest.raises(RuntimeError):

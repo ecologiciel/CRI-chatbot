@@ -345,7 +345,7 @@ async def change_opt_in_status(
 ) -> OptInChangeLog:
     """Change contact opt-in status with CNDP-compliant audit logging."""
     service = get_contact_service()
-    contact, previous = await service.change_opt_in_status(
+    contact, previous, reason_status = await service.change_opt_in_status(
         tenant,
         contact_id,
         new_status=data.new_status,
@@ -358,6 +358,7 @@ async def change_opt_in_status(
         reason=data.reason,
         changed_by=str(admin.sub),
         changed_at=contact.updated_at,
+        audit_reason_status=reason_status,
     )
 
 

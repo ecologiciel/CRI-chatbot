@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -65,6 +65,7 @@ class OptInChangeLog(BaseModel):
     reason: str
     changed_by: str
     changed_at: datetime
+    audit_reason_status: Literal["encrypted", "key_unavailable", "not_recorded_no_change"]
 
 
 # ---------------------------------------------------------------------------

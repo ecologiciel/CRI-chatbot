@@ -19,7 +19,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import selectinload
 
-from app.core.exceptions import DuplicateResourceError, ResourceNotFoundError
+from app.core.exceptions import CRIDecryptionError, CRIEncryptionError, DuplicateResourceError, ResourceNotFoundError
 from app.core.tenant import TenantContext
 from app.models.consent_audit_outbox import ConsentAuditOutbox
 from app.models.campaign import Campaign, CampaignRecipient
@@ -27,6 +27,7 @@ from app.models.contact import Contact
 from app.models.conversation import Conversation, Message
 from app.models.enums import ContactSource, Language, OptInStatus
 from app.schemas.contact import ContactCreate, ContactUpdate
+from app.services.audit.consent_outbox import REASON_PURPOSE, get_consent_reason_cipher
 from app.services.contact.phone_identity import phone_variants
 
 logger = structlog.get_logger()
@@ -426,7 +427,7 @@ class ContactService:
         new_status: OptInStatus,
         reason: str,
         admin_id: uuid.UUID | None = None,
-    ) -> tuple[Contact, str]:
+    ) -> tuple[Contact, str, str]:
         """Change a contact's opt-in status with CNDP-compliant audit logging.
 
         Args:
@@ -437,7 +438,7 @@ class ContactService:
             admin_id: Admin who initiated the change (None for system).
 
         Returns:
-            Tuple of (updated contact, previous status value string).
+            Tuple of (updated contact, previous status, reason retention state).
 
         Raises:
             ResourceNotFoundError: If the contact does not exist.
@@ -455,18 +456,37 @@ class ContactService:
 
             previous = contact.opt_in_status.value
             if contact.opt_in_status == new_status:
-                return contact, previous
+                return contact, previous, "not_recorded_no_change"
 
+            event_id = uuid.uuid4()
+            envelope = None
+            reason_state = "encrypted"
+            try:
+                envelope = await get_consent_reason_cipher().encrypt(
+                    reason.encode("utf-8"), tenant_id=tenant.id, purpose=REASON_PURPOSE,
+                    record_id=event_id, session=session,
+                )
+            except (CRIEncryptionError, CRIDecryptionError, ValueError) as exc:
+                if new_status != OptInStatus.opted_out:
+                    raise
+                # Keep the opt-out even if its free-text reason cannot be
+                # protected. Make the omission explicit to the API caller.
+                reason_state = "key_unavailable"
+                self._logger.warning("consent_reason_not_retained", error_type=type(exc).__name__)
             contact.opt_in_status = new_status
             # Commit the new status and an audit intention together. The
             # separate audit table can be unavailable without losing an opt-out.
             session.add(ConsentAuditOutbox(
+                id=event_id,
                 tenant_id=tenant.id,
                 tenant_slug=tenant.slug,
                 actor_id=uuid.UUID(str(admin_id)) if admin_id else None,
                 user_type="admin" if admin_id else "system",
                 contact_id=contact_id,
-                details={"previous_status": previous, "new_status": new_status.value, "reason": reason},
+                details={"previous_status": previous, "new_status": new_status.value},
+                reason_state=reason_state,
+                reason_ciphertext=envelope.ciphertext if envelope else None,
+                reason_key_version=envelope.version if envelope else None,
             ))
             await session.flush()
 
@@ -478,7 +498,7 @@ class ContactService:
             new=new_status.value,
         )
 
-        return contact, previous
+        return contact, previous, reason_state
 
     async def get_contact_history(
         self,

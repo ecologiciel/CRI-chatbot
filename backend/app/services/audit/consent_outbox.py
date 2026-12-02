@@ -3,9 +3,29 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select, update
 
+from app.core.config import get_settings
 from app.core.database import get_session_factory
 from app.models.audit import AuditLog
 from app.models.consent_audit_outbox import ConsentAuditOutbox
+from app.services.crypto.versioned_envelope import VersionedEnvelopeService
+
+REASON_PURPOSE = "consent_audit_reason"
+
+
+def get_consent_reason_cipher() -> VersionedEnvelopeService:
+    return VersionedEnvelopeService(get_session_factory(), get_settings().kms_master_key)
+
+
+def _audit_entry(event: ConsentAuditOutbox) -> AuditLog:
+    return AuditLog(
+        id=event.id, tenant_slug=event.tenant_slug, user_id=event.actor_id,
+        user_type=event.user_type, action="opt_in_change", resource_type="contact",
+        resource_id=str(event.contact_id),
+        details={**event.details, "occurred_at": event.occurred_at.isoformat(),
+                 "outbox_sequence": event.sequence, "reason_state": event.reason_state,
+                 "reason_ciphertext": event.reason_ciphertext, "reason_key_version": event.reason_key_version,
+                 "reason_purpose": REASON_PURPOSE, "reason_tenant_id": str(event.tenant_id)},
+    )
 
 
 async def deliver_consent_audits(batch_size: int = 50) -> int:
@@ -23,13 +43,7 @@ async def deliver_consent_audits(batch_size: int = 50) -> int:
                 .limit(batch_size).with_for_update(skip_locked=True)
             )).scalars().all()
             for event in events:
-                session.add(AuditLog(
-                    id=event.id, tenant_slug=event.tenant_slug, user_id=event.actor_id,
-                    user_type=event.user_type, action="opt_in_change", resource_type="contact",
-                    resource_id=str(event.contact_id),
-                    details={**event.details, "occurred_at": event.occurred_at.isoformat(),
-                             "outbox_sequence": event.sequence},
-                ))
+                session.add(_audit_entry(event))
                 await session.delete(event)
             await session.flush()
         return len(events)
@@ -54,13 +68,7 @@ async def deliver_next_consent_audit() -> str:
             event_id, failures = event.id, event.failure_count
             try:
                 async with session.begin_nested():
-                    session.add(AuditLog(
-                        id=event.id, tenant_slug=event.tenant_slug, user_id=event.actor_id,
-                        user_type=event.user_type, action="opt_in_change", resource_type="contact",
-                        resource_id=str(event.contact_id),
-                        details={**event.details, "occurred_at": event.occurred_at.isoformat(),
-                                 "outbox_sequence": event.sequence},
-                    ))
+                    session.add(_audit_entry(event))
                     await session.delete(event)
                     await session.flush()
             except Exception as exc:

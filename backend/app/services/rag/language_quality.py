@@ -16,6 +16,12 @@ _LOWER_LATIN = re.compile(r"(?<![A-Za-zÀ-ÖØ-öø-ÿ])([a-zà-öø-ÿ]{4,})(?!
 _LATIN_BEFORE_ARABIC = re.compile(
     r"(?<![A-Za-zÀ-ÖØ-öø-ÿ])([a-zà-öø-ÿ]{4,})\s*\(\s*[\u0600-\u06ff]"
 )
+# Common translated procedure words are not proper names merely because a
+# model capitalized them or because they appeared in a French source.
+_CAPITAL_PROCEDURE_TRANSLATION = re.compile(
+    r'(?<![A-Za-zÀ-ÖØ-öø-ÿ])(Importation|Exportation|Certification|Contrôle|Controle|Tarif|Entry)'
+    r'["«»\s]*\(\s*[\u0600-\u06ff]'
+)
 _CAPITAL_LATIN = re.compile(r"(?<![A-Za-z])([A-Z][a-z]{3,})(?![A-Za-z])")
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
 
@@ -42,6 +48,9 @@ def unexpected_arabic_script(answer: str, query: str, chunks: list[RetrievedChun
            for word in _CAPITAL_LATIN.findall(_URL.sub("", answer))):
         return True
     query_terms = set(_LOWER_LATIN.findall(query.lower()))
+    if any(word.casefold() not in query.casefold()
+           for word in _CAPITAL_PROCEDURE_TRANSLATION.findall(_URL.sub("", answer))):
+        return True
     if any(word not in query_terms for word in _LATIN_BEFORE_ARABIC.findall(answer)):
         return True
     allowed = set(query_terms)

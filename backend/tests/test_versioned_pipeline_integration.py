@@ -12,6 +12,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.tenant import TenantContext
+from app.core.exceptions import IngestionError
 from app.models.enums import KBDocumentStatus, TenantStatus
 from app.models.kb import KBChunk, KBDocument
 from app.models.tenant import Tenant
@@ -143,10 +144,11 @@ async def test_reindex_failure_preserves_published_search():
                 assert "Deuxième version" in result.chunks[0].content
                 assert result.chunks[0].metadata["page_numbers"] == []
                 embedding.embed_batch.side_effect = RuntimeError("provider unavailable")
-                with pytest.raises(Exception, match="provider unavailable"):
+                with pytest.raises(IngestionError, match="Le traitement a échoué") as failure:
                     await service.reindex_document(
                         tenant, document_id, "Nouvelle version.", "Guide"
                     )
+                assert "provider unavailable" not in str(failure.value)
                 result = await RetrievalService().retrieve(tenant, "guide")
                 assert len(result.chunks) == 1
                 assert "Deuxième version" in result.chunks[0].content
@@ -185,10 +187,11 @@ async def test_reindex_failure_preserves_published_search():
                     raise RuntimeError("interrupted after vector write")
 
                 with patch.object(qdrant, "upsert", side_effect=fail_after_write):
-                    with pytest.raises(Exception, match="interrupted after vector write"):
+                    with pytest.raises(IngestionError, match="Le traitement a échoué") as failure:
                         await service.reindex_document(
                             tenant, document_id, "Version interrompue.", "Guide"
                         )
+                    assert "interrupted after vector write" not in str(failure.value)
                 result = await RetrievalService().retrieve(tenant, "guide")
                 assert len(result.chunks) == 1
                 assert result.chunks[0].content == published_content

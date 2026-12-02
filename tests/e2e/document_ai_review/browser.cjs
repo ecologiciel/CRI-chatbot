@@ -13,6 +13,8 @@ const server = http.createServer((req,res) => {
   try {
     const page=await browser.newPage({acceptDownloads:true});
     const serverErrors=[];
+    let authA;
+    page.on('request', r => { if (r.url().endsWith('/api/v1/kb/documents') && r.headers().authorization) authA = r.headers(); });
     page.on('requestfailed', r => console.log('REQUEST_FAILED', new URL(r.url()).pathname, r.failure()?.errorText));
     page.on('response', r => { if (new URL(r.url()).pathname.startsWith('/api/')) { console.log('API_STATUS', new URL(r.url()).pathname, r.status()); if (r.status()>=500) serverErrors.push(new URL(r.url()).pathname); } });
     await page.goto('http://127.0.0.1:8080/admin/login');
@@ -23,6 +25,17 @@ const server = http.createServer((req,res) => {
     await page.goto('http://127.0.0.1:8080/admin/kb');
     const row=page.getByRole('row').filter({hasText:'Document fictif de contrôle'});
     await row.waitFor({timeout:30000});
+    assert.equal(await page.getByText('Document fictif institution B').count(),0);
+    assert(authA && authA.authorization && authA['x-tenant-id']);
+    const other = '66666666-6666-4666-8666-666666666666';
+    for (const suffix of ['', '/file', '/ai-review', '/ai-authorization-evidence']) {
+      const response = await page.request.get(`http://127.0.0.1:8080/api/v1/kb/documents/${other}${suffix}`, {headers:authA});
+      assert.equal(response.status(),404, `cross-tenant GET ${suffix}`);
+    }
+    const forbiddenReview = await page.request.post(`http://127.0.0.1:8080/api/v1/kb/documents/${other}/ai-review/revoke`, {headers:authA});
+    assert.equal(forbiddenReview.status(),404);
+    const switched = await page.request.get('http://127.0.0.1:8080/api/v1/kb/documents', {headers:{...authA,'x-tenant-id':'44444444-4444-4444-8444-444444444444'}});
+    assert.equal(switched.status(),403);
     await row.getByRole('button').click();
     await page.getByRole('menuitem',{name:'Voir'}).click();
     const dialog=page.getByRole('dialog');
@@ -45,7 +58,26 @@ const server = http.createServer((req,res) => {
     await dialog.getByRole('button',{name:'Retirer la décision'}).click();
     assert.equal((await revoke).status(),200);
     await dialog.getByText('La décision a été retirée.').waitFor();
+    const pageB=await browser.newPage();
+    let authB;
+    pageB.on('request', r => { if (r.url().endsWith('/api/v1/kb/documents') && r.headers().authorization) authB = r.headers(); });
+    await pageB.goto('http://127.0.0.1:8080/admin/login');
+    await pageB.getByLabel('Email').fill('reviewerb@example.com');
+    await pageB.getByLabel('Mot de passe').fill('FixturePassword123!');
+    await pageB.getByRole('button',{name:'Se connecter'}).click();
+    await pageB.waitForURL(/\/admin\/(dashboard|kb)/,{timeout:30000});
+    await pageB.goto('http://127.0.0.1:8080/admin/kb');
+    await pageB.getByText('Document fictif institution B').waitFor({timeout:30000});
+    assert.equal(await pageB.getByText('Document fictif de contrôle').count(),0);
+    assert(authB && authB.authorization);
+    const reverse = await pageB.request.get('http://127.0.0.1:8080/api/v1/kb/documents/33333333-3333-4333-8333-333333333333/file',{headers:authB});
+    assert.equal(reverse.status(),404);
+    const own = await pageB.request.get(`http://127.0.0.1:8080/api/v1/kb/documents/${other}/file`,{headers:authB});
+    assert.equal(own.status(),200);
+    assert.equal(await own.text(),'Fichier prive de institution B');
+    await pageB.close();
     assert.deepEqual(serverErrors,[], 'API returned server errors');
+    console.log('TWO_INSTITUTION_BROWSER_ISOLATION_OK');
     console.log('AUTHENTICATED_UI_API_REVIEW_AND_REVOKE_OK');
   } finally {await browser.close(); server.close();}
 })().catch(error=>{console.error(error.stack); server.close(); process.exitCode=1;});

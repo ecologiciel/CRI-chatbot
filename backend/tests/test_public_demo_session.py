@@ -258,3 +258,8 @@ def test_public_citation_omits_urls_with_detected_secrets_or_identifiers(url):
 def test_public_citation_retains_benign_official_urls(url):
     from app.api.v1.public_chat import _public_citation
     assert _public_citation({"title": "Source", "url": url}).url == url
+
+@pytest.mark.parametrize("url", ["https://%5B/source", "https://example.com/source?x=%0a"])
+def test_public_citation_omits_urls_invalid_after_decoding(url):
+    from app.api.v1.public_chat import _public_citation
+    assert _public_citation({"title": "Source", "url": url}).url is None

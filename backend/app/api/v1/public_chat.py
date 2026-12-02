@@ -94,9 +94,16 @@ def _public_citation(source: dict) -> PublicSource:
     url = citation.url
     if url:
         decoded = unquote(unquote(url))
-        parsed = urlsplit(decoded)
+        try:
+            parsed = urlsplit(decoded)
+        except ValueError:
+            # Encoded delimiters can make an otherwise valid URL invalid
+            # when decoded. Omit it instead of failing the entire chat turn.
+            parsed = None
+        if parsed is None or any(ord(char) < 32 or ord(char) == 127 for char in decoded):
+            parsed = None
         keys = [re.sub(r"[^a-z0-9]", "", key.lower())
-                for part in (parsed.query, parsed.fragment)
+                for part in ((parsed.query, parsed.fragment) if parsed else ())
                 for key, _ in parse_qsl(part, keep_blank_values=True)]
         secret_key = any(
             any(marker in key for marker in (
@@ -107,7 +114,7 @@ def _public_citation(source: dict) -> PublicSource:
         )
         identifiers = any(match.pii_type in {"email", "phone", "cin", "iban", "dossier"}
                           for match in masker.mask(decoded).pii_found)
-        if secret_key or identifiers:
+        if parsed is None or secret_key or identifiers:
             url = None
     return citation.model_copy(update={
         "title": masker.mask(citation.title).masked_text if citation.title else citation.title,

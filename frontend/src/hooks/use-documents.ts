@@ -74,7 +74,7 @@ export function useDocumentAiReview(documentId: string | null) {
     ? sessionStorage.getItem("cri_selected_tenant_id") : admin?.tenant_id;
   return useQuery({
     queryKey: ["documents", "ai-review", admin?.id, tenant, documentId] as const,
-    queryFn: () => api.get<{ state: "missing" | "recorded" | "revoked"; enforcement_active: boolean }>(`/kb/documents/${documentId}/ai-review`),
+    queryFn: () => api.get<{ state: "missing" | "recorded" | "revoked"; enforcement_active: boolean; provider: string | null; allow_embedding: boolean; allow_generation: boolean }>(`/kb/documents/${documentId}/ai-review`),
     enabled: !!documentId,
     staleTime: 0,
   });

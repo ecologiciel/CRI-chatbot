@@ -72,21 +72,25 @@ async def main():
             return checks, sum(isinstance(x, AuthenticationError) for x in outcomes), sum(
                 isinstance(x, AccountLockedError) for x in outcomes)
 
-        before = await exercise()
-        assert before == (9, 9, 0), before
         current = Path(auth_module.__file__).read_text(encoding="utf-8")
-        anchor = "            if not self.verify_password(password, admin.password_hash):\n"
-        insertion = ("            # Requests can pass the first check together and queue on this\n"
-                     "            # account's row lock. Another request may have locked the account\n"
-                     "            # while they waited, so check again before verifying a password.\n"
-                     "            await self._check_rate_limit(email)\n\n")
-        assert current.count(anchor) == 1
-        candidate = current.replace(anchor, insertion + anchor)
+        if os.environ.get("FIXTURE_EXACT_IMAGE") == "1":
+            candidate = current
+        else:
+            before = await exercise()
+            assert before == (9, 9, 0), before
+            anchor = "            if not self.verify_password(password, admin.password_hash):\n"
+            insertion = ("            # Requests can pass the first check together and queue on this\n"
+                         "            # account's row lock. Another request may have locked the account\n"
+                         "            # while they waited, so check again before verifying a password.\n"
+                         "            await self._check_rate_limit(email)\n\n")
+            assert current.count(anchor) == 1
+            candidate = current.replace(anchor, insertion + anchor)
         assert hashlib.sha256(candidate.encode()).hexdigest() == os.environ["FIXTURE_CANDIDATE_SHA256"]
-        exec(compile(candidate, "candidate_auth_service", "exec"), auth_module.__dict__)
+        if os.environ.get("FIXTURE_EXACT_IMAGE") != "1":
+            exec(compile(candidate, "candidate_auth_service", "exec"), auth_module.__dict__)
         after = await exercise()
         assert after == (5, 5, 4), after
-        print("PASS: real PostgreSQL row lock and Redis lockout: before 9 checks; candidate 5 checks and 4 locked")
+        print("PASS: real PostgreSQL row lock and Redis lockout: candidate 5 checks and 4 locked")
     finally:
         await close_redis()
         await engine.dispose()

@@ -14,7 +14,7 @@ const server = http.createServer((req,res) => {
     const page=await browser.newPage({acceptDownloads:true});
     const serverErrors=[];
     let authA;
-    page.on('request', r => { if (r.url().endsWith('/api/v1/kb/documents') && r.headers().authorization) authA = r.headers(); });
+    page.on('request', r => { if (new URL(r.url()).pathname === '/api/v1/kb/documents' && r.headers().authorization) authA = r.headers(); });
     page.on('requestfailed', r => console.log('REQUEST_FAILED', new URL(r.url()).pathname, r.failure()?.errorText));
     page.on('response', r => { if (new URL(r.url()).pathname.startsWith('/api/')) { console.log('API_STATUS', new URL(r.url()).pathname, r.status()); if (r.status()>=500) serverErrors.push(new URL(r.url()).pathname); } });
     await page.goto('http://127.0.0.1:8080/admin/login');
@@ -60,7 +60,7 @@ const server = http.createServer((req,res) => {
     await dialog.getByText('La décision a été retirée.').waitFor();
     const pageB=await browser.newPage();
     let authB;
-    pageB.on('request', r => { if (r.url().endsWith('/api/v1/kb/documents') && r.headers().authorization) authB = r.headers(); });
+    pageB.on('request', r => { if (new URL(r.url()).pathname === '/api/v1/kb/documents' && r.headers().authorization) authB = r.headers(); });
     await pageB.goto('http://127.0.0.1:8080/admin/login');
     await pageB.getByLabel('Email').fill('reviewerb@example.com');
     await pageB.getByLabel('Mot de passe').fill('FixturePassword123!');

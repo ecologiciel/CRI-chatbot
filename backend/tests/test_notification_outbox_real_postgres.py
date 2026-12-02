@@ -368,7 +368,7 @@ async def test_http_real_s3_and_database_import_path(environment, monkeypatch, u
     payload = (
         "Référence externe,État personnalisé\nfixture,valide\n"
         if use_config
-        else "numero,statut\nfixture,valide\n"
+        else 'numero,statut,raison_sociale\nfixture,valide,"=HYPERLINK(""https://example.com"")"\n'
     ).encode()
     worker = None
     try:
@@ -472,6 +472,14 @@ async def test_http_real_s3_and_database_import_path(environment, monkeypatch, u
             assert status.status_code == 200 and status.json()["state"] == "completed"
             assert "object_key" not in status.json()
         async with engine.connect() as conn:
+            if not use_config:
+                # Import keeps untrusted spreadsheet-looking text as data. Any
+                # future spreadsheet export must neutralize it at that boundary.
+                company = await conn.scalar(
+                    text(f"SELECT raison_sociale FROM {tenant.db_schema}.dossiers WHERE id=:id"),
+                    {"id": dossier},
+                )
+                assert company == '=HYPERLINK("https://example.com")'
             assert (
                 await conn.scalar(
                     text(f"SELECT statut FROM {tenant.db_schema}.dossiers WHERE id=:id"),

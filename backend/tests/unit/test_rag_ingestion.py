@@ -178,6 +178,7 @@ class TestQdrantFailure:
             patch(_GEMINI_PATCH),
             patch(_QDRANT_PATCH),
             _make_db_session_patch(session),
+            patch("app.services.rag.ai_authorization.require_ingestion_authorization", return_value="a" * 64),
         ):
             service = IngestionService()
             service._verify_candidate_vectors = AsyncMock()
@@ -196,12 +197,16 @@ class TestQdrantFailure:
         second.all.return_value = [(0, "candidate")]
         session = _make_session()
         session.execute.side_effect = [first, second, first, second]
+        grant = MagicMock(revoked_at=None, provider="gemini", allow_embedding=True,
+                          allow_generation=True, file_sha256="a" * 64, index_version=1)
+        session.scalar = AsyncMock(return_value=grant)
         with (
             patch(_CHUNKER_PATCH),
             patch(_EMBED_PATCH),
             patch(_GEMINI_PATCH),
             patch(_QDRANT_PATCH),
             _make_db_session_patch(session),
+            patch("app.services.rag.ai_authorization.require_ingestion_authorization", return_value="a" * 64),
         ):
             service = IngestionService()
             service._verify_candidate_vectors = AsyncMock(side_effect=ValueError("incomplete"))
@@ -212,6 +217,29 @@ class TestQdrantFailure:
             await service._publish_candidate(tenant_context, DOC_ID, 1, 2, 1, "hash")
         assert document.active_index_version == 2
         assert document.status.value == "indexed"
+        assert grant.index_version == 2
+
+    @pytest.mark.asyncio
+    async def test_changed_grant_cannot_publish_or_advance_version(self, tenant_context):
+        from app.core.exceptions import ValidationError
+
+        document = MagicMock(active_index_version=1, expires_at=None, status=KBDocumentStatus.indexing)
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = document
+        session = _make_session()
+        session.execute = AsyncMock(return_value=result)
+        grant = MagicMock(revoked_at=None, provider="gemini", allow_embedding=True,
+                          allow_generation=True, file_sha256="b" * 64, index_version=1)
+        session.scalar = AsyncMock(return_value=grant)
+        with patch(_CHUNKER_PATCH), patch(_EMBED_PATCH), patch(_GEMINI_PATCH), patch(_QDRANT_PATCH), \
+             _make_db_session_patch(session), \
+             patch("app.services.rag.ai_authorization.require_ingestion_authorization", return_value="a" * 64):
+            service = IngestionService()
+            service._verify_candidate_vectors = AsyncMock()
+            with pytest.raises(ValidationError):
+                await service._publish_candidate(tenant_context, DOC_ID, 1, 2, 1, "hash")
+        assert document.active_index_version == 1 and grant.index_version == 1
+        service._verify_candidate_vectors.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_candidate_verification_rejects_missing_and_wrong_generation(

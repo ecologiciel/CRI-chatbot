@@ -29,14 +29,16 @@ from app.services.rag.publication_policy import ensure_validated
 
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _PURPOSES = frozenset({"embedding", "generation"})
-_ingestion_authorization: ContextVar[tuple[uuid.UUID, uuid.UUID] | None] = ContextVar(
+_ingestion_authorization: ContextVar[tuple[uuid.UUID, uuid.UUID, str] | None] = ContextVar(
     "document_ai_ingestion_authorization", default=None
 )
 
 
-def require_ingestion_authorization(tenant: TenantContext, document_id: uuid.UUID) -> None:
-    if _ingestion_authorization.get() != (tenant.id, document_id):
+def require_ingestion_authorization(tenant: TenantContext, document_id: uuid.UUID) -> str:
+    current = _ingestion_authorization.get()
+    if current is None or current[:2] != (tenant.id, document_id):
         raise ValidationError("Autorisation IA de l'indexation absente.")
+    return current[2]
 
 
 async def _lock_document_ai(session, tenant: TenantContext, document_id: uuid.UUID) -> None:
@@ -221,7 +223,7 @@ async def authorized_document_for_ingestion(
             purpose=purpose, file_bytes=file_bytes,
         ) for purpose in ("embedding", "generation")):
             raise ValidationError("Autorisation IA absente, révoquée ou périmée.")
-        token = _ingestion_authorization.set((tenant.id, document_id))
+        token = _ingestion_authorization.set((tenant.id, document_id, grant.file_sha256))
         try:
             yield document, file_bytes
         finally:

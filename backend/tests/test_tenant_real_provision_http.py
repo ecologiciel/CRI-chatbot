@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.main import app
 from app.models.admin import Admin
 from app.models.enums import AdminRole
-from app.models.kb import KBDocument
+from app.models.kb import KBDocument, KBDocumentAIGrant
 from app.models.tenant_key import TenantKey
 from app.services.auth.jwt import JWTManager
 from app.services.auth.session_manager import SessionManager
@@ -177,6 +177,9 @@ async def test_http_creates_isolated_institution_resources():
                                 async with tenant.db_session() as session:
                                     document = await session.get(KBDocument, uuid.UUID(document_id))
                                     states.append(document.status.value)
+                                    if document.status.value == "indexed":
+                                        grant = await session.get(KBDocumentAIGrant, uuid.UUID(document_id))
+                                        assert grant and grant.index_version == document.active_index_version
                             if states == ["indexed", "indexed"]:
                                 return
                             if "error" in states:

@@ -149,7 +149,7 @@ async def main() -> int:
                     "is_demo": False,
                     "conversation_retention_days": 90,
                     "public_config": {
-                        "web_enabled": True,
+                        "web_enabled": False,
                         "disclaimer": DEFAULT_DISCLAIMER,
                     },
                 },
@@ -161,7 +161,6 @@ async def main() -> int:
 
         public_config = {
             **onssa.get("public_config", {}),
-            "web_enabled": True,
             "disclaimer": DEFAULT_DISCLAIMER,
         }
         tenant_update = await _request(

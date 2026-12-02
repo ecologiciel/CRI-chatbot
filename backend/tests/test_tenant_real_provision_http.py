@@ -259,6 +259,8 @@ async def _check_real_bootstrap(tmp_path, admin_id, queue, retrieval):
         queued_twice = await queue.queued_jobs()
         assert len(queued_twice) == 1
         assert queued_twice[0].job_id == queued_once[0].job_id
+    async with original_client(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test") as public:
+        assert (await public.post("/api/v1/public/onssa/session")).status_code == 404
     from app.core.tenant import TenantResolver
     tenant = await TenantResolver.from_slug("onssa")
     async with tenant.db_session() as session:

@@ -7,12 +7,14 @@ import uuid
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.exceptions import ValidationError
+from app.core.minio import ObjectSizeLimitError
 from app.core.tenant import TenantContext
 from app.models.audit import AuditLog
 from app.models.kb import KBDocument, KBDocumentAIGrant
@@ -43,10 +45,19 @@ async def test_grant_and_revocation_are_audited_and_serialized():
                 await conn.run_sync(lambda c: KBDocument.__table__.create(c, checkfirst=True))
                 await conn.run_sync(lambda c: KBDocumentAIGrant.__table__.create(c, checkfirst=True))
         with patch("app.core.tenant.get_session_factory", return_value=factory), \
-             patch("app.services.rag.ai_authorization.get_object_bytes", AsyncMock(return_value=b"reviewed file")) as storage:
+             patch("app.services.rag.ai_authorization.get_object_bytes_limited", AsyncMock(return_value=b"reviewed file")) as storage:
             for tenant in (alpha, beta):
                 async with tenant.db_session() as session:
                     session.add(KBDocument(id=document_id, title="fixture", language="fr", file_path="kb/fixture"))
+            storage.side_effect = ObjectSizeLimitError()
+            with pytest.raises(ValidationError):
+                await review_document_ai_grant(alpha, document_id, actor, digest, "gemini", frozenset({"embedding"}))
+            storage.side_effect = RuntimeError("synthetic-private-error")
+            with pytest.raises(HTTPException) as unavailable:
+                await review_document_ai_grant(alpha, document_id, actor, digest, "gemini", frozenset({"embedding"}))
+            assert unavailable.value.status_code == 503
+            assert "synthetic-private-error" not in str(unavailable.value.detail)
+            storage.side_effect = None
             with pytest.raises(ValidationError):
                 await review_document_ai_grant(alpha, document_id, actor, "a" * 64, "gemini", frozenset({"embedding"}))
             async with engine.connect() as conn:
@@ -60,8 +71,9 @@ async def test_grant_and_revocation_are_audited_and_serialized():
                 await conn.execute(text("ALTER TABLE public.audit_logs DROP CONSTRAINT deny_grants"))
 
             entered, release = asyncio.Event(), asyncio.Event()
-            async def hold_read(bucket, path):
+            async def hold_read(bucket, path, *, max_bytes):
                 assert bucket == alpha.minio_bucket and path == "kb/fixture"
+                assert max_bytes > len(b"reviewed file")
                 entered.set()
                 await release.wait()
                 return b"reviewed file"

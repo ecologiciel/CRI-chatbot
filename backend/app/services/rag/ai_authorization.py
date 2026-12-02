@@ -13,10 +13,12 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.core.exceptions import ResourceNotFoundError, ValidationError
-from app.core.minio import get_object_bytes
+from app.core.minio import ObjectSizeLimitError, get_object_bytes_limited
 from app.core.tenant import TenantContext
 from app.models.audit import AuditLog
 from app.models.kb import KBDocument, KBDocumentAIGrant
@@ -94,7 +96,14 @@ async def review_document_ai_grant(
             raise ResourceNotFoundError("Document introuvable.")
         if not document.file_path:
             raise ValidationError("Le fichier du document est indisponible.")
-        file_bytes = await get_object_bytes(tenant.minio_bucket, document.file_path)
+        try:
+            file_bytes = await get_object_bytes_limited(
+                tenant.minio_bucket, document.file_path, max_bytes=get_settings().kb_max_file_size_bytes,
+            )
+        except ObjectSizeLimitError:
+            raise ValidationError("Le fichier dépasse la taille autorisée.") from None
+        except Exception:
+            raise HTTPException(status_code=503, detail="Stockage temporairement indisponible.") from None
         if not candidate.permits(
             tenant_id=tenant.id, document_id=document_id, provider=provider,
             purpose=next(iter(purposes)), file_bytes=file_bytes,

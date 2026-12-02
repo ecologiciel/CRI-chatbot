@@ -5,10 +5,11 @@ import uuid
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 
 from app.core.tenant import TenantContext
 from app.models.enums import OptInStatus
@@ -99,11 +100,26 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
                                                reason="fixture-reconsent")
             assert sum(await asyncio.gather(deliver_consent_audits(1), deliver_consent_audits(1))) == 2
             assert await deliver_consent_audits() == 0
+            await service.change_opt_in_status(tenant, contact_id, new_status=OptInStatus.opted_out,
+                                               reason="fixture-ambiguous-commit")
+
+            def disconnect_after_commit(_session):
+                raise ConnectionError("synthetic loss after commit")
+
+            event.listen(Session, "after_commit", disconnect_after_commit, once=True)
+            try:
+                with pytest.raises(ConnectionError):
+                    await deliver_consent_audits(1)
+            finally:
+                event.remove(Session, "after_commit", disconnect_after_commit)
+            # The caller could not observe success, but the DB already
+            # committed both the audit and queue deletion; retry is harmless.
+            assert await deliver_consent_audits() == 0
         async with engine.connect() as conn:
-            assert await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_consent.contacts WHERE id=:id"), {"id": contact_id}) == "opted_in"
+            assert await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_consent.contacts WHERE id=:id"), {"id": contact_id}) == "opted_out"
             assert await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_other.contacts WHERE id=:id"), {"id": other_contact_id}) == "opted_out"
-            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_consent' AND resource_id=:id"), {"id": str(contact_id)}) == 3
+            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_consent' AND resource_id=:id"), {"id": str(contact_id)}) == 4
             assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_other' AND resource_id=:id"), {"id": str(other_contact_id)}) == 1
-            assert await conn.scalar(text("SELECT count(DISTINCT id) FROM public.audit_logs")) == 4
+            assert await conn.scalar(text("SELECT count(DISTINCT id) FROM public.audit_logs")) == 5
     finally:
         await engine.dispose()

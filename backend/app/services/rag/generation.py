@@ -407,12 +407,19 @@ class GenerationService:
         history: list[dict],
         max_turns: int,
     ) -> list[ConversationTurn]:
-        """Convert raw history dicts to ConversationTurn and keep last N turns."""
+        """Keep user turns; old assistant text has no current source authorization.
+
+        User messages are still untrusted and may contain sensitive material;
+        they are masked later at the provider boundary.
+        """
+        if max_turns <= 0:
+            return []
         turns = [
-            ConversationTurn(role=h.get("role", "user"), content=h.get("content", ""))
+            ConversationTurn(role="user", content=h["content"])
             for h in history
+            if isinstance(h, dict) and h.get("role") == "user" and isinstance(h.get("content"), str)
         ]
-        return turns[-max_turns:] if max_turns > 0 else []
+        return turns[-max_turns:]
 
     @staticmethod
     def _extract_chunk_ids(chunks: list[RetrievedChunk]) -> list[str]:

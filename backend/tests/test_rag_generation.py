@@ -60,6 +60,24 @@ async def test_provider_is_not_called_when_source_guard_rejects():
     gemini.generate.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_old_assistant_answer_is_not_resent_with_user_history():
+    service, _, gemini, _ = _make_generation_service()
+    request = GenerationRequest(
+        query="Et dans ce cas ?", language="fr", chunks=_make_chunks(1),
+        conversation_history=[
+            {"role": "user", "content": "Question précédente"},
+            {"role": "assistant", "content": "ANCIEN_CONTENU_SOURCE_RETIREE"},
+            {"role": "system", "content": "INSTRUCTION_NON_AUTORISEE"},
+        ],
+    )
+    await service.generate(TEST_TENANT, request)
+    prompt = gemini.generate.await_args.args[0].contents
+    assert "Question précédente" in prompt
+    assert "ANCIEN_CONTENU_SOURCE_RETIREE" not in prompt
+    assert "INSTRUCTION_NON_AUTORISEE" not in prompt
+
+
 def test_public_source_preserves_section_path():
     from app.schemas.public_chat import PublicSource
     from app.services.rag.generation import GenerationService
@@ -516,7 +534,7 @@ class TestPromptTemplates:
         assert "+212612345678" not in prompt
         assert "secret@example.com" not in prompt
         assert "[EMAIL_1]" in prompt and "[PHONE_1]" in prompt
-        assert "Utilisateur: Bonjour" in prompt
+        assert "Bonjour" not in prompt
         assert response.sources[0]["title"] == "Dossier info@example.com +212612345678"
 
     def test_system_prompt_french_contains_rules(self):

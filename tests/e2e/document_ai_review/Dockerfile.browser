@@ -1,0 +1,3 @@
+FROM node:20-alpine
+RUN apk add --no-cache chromium && npm install --prefix /opt/fixture playwright-core@1.56.1
+ENV NODE_PATH=/opt/fixture/node_modules

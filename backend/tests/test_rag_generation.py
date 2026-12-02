@@ -218,7 +218,32 @@ def _make_generation_service(
 
 
 class TestClaimScopeAbstention:
-    @pytest.mark.xfail(strict=True, reason="The initial answer is not checked for unsupported scoped claims")
+    @pytest.mark.parametrize("answer", [
+        "La procédure A ne coûte rien.",
+        "الإجراء A مجاني.",
+    ])
+    @pytest.mark.asyncio
+    async def test_selected_gratuity_formulations_are_rejected_without_evidence(self, answer):
+        chunk = replace(_make_chunks(1)[0], content="La procédure A concerne les végétaux.")
+        retrieval = MagicMock()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=[chunk]))
+        service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
+        gemini.generate = AsyncMock(return_value=_make_gemini_response(answer))
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="La procédure A est-elle payante ?", language="fr"))
+        assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+
+    @pytest.mark.xfail(strict=True, reason="Lexical detector misses other expressions of gratuity")
+    @pytest.mark.parametrize("answer", ["La prestation est offerte.", "الخدمة بدون مقابل."])
+    @pytest.mark.asyncio
+    async def test_other_gratuity_formulations_are_not_proven_safe(self, answer):
+        chunk = replace(_make_chunks(1)[0], content="La procédure A concerne les végétaux.")
+        retrieval = MagicMock()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=[chunk]))
+        service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
+        gemini.generate = AsyncMock(return_value=_make_gemini_response(answer))
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="La procédure A est-elle payante ?", language="fr"))
+        assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+
     @pytest.mark.asyncio
     async def test_initial_scoped_answer_must_not_invent_gratuity(self):
         chunk = replace(_make_chunks(1)[0], content="La procédure A concerne les végétaux.")
@@ -230,6 +255,31 @@ class TestClaimScopeAbstention:
         ))
         result = await service.generate(TEST_TENANT, GenerationRequest(query="La procédure A est-elle payante ?", language="fr"))
         assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+        assert not result.sources
+        assert gemini.generate.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_initial_verbatim_gratuity_can_be_returned(self):
+        text = "Selon les documents consultés, la procédure A est gratuite."
+        chunk = replace(_make_chunks(1)[0], content=text)
+        retrieval = MagicMock()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=[chunk]))
+        service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
+        gemini.generate = AsyncMock(return_value=_make_gemini_response(text))
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="La procédure A est-elle payante ?", language="fr"))
+        assert result.answer == text
+        assert result.sources
+
+    @pytest.mark.asyncio
+    async def test_gratuity_for_a_different_procedure_cannot_support_answer(self):
+        chunk = replace(_make_chunks(1)[0], content="La procédure B est gratuite.")
+        retrieval = MagicMock()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=[chunk]))
+        service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
+        gemini.generate = AsyncMock(return_value=_make_gemini_response("La procédure A est gratuite."))
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="La procédure A est-elle payante ?", language="fr"))
+        assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+        assert not result.sources
 
     @pytest.mark.asyncio
     async def test_rewrite_must_not_add_an_unsupported_fee_fact(self):

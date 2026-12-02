@@ -31,7 +31,7 @@ from app.schemas.rag import (
 from app.services.ai.gemini import get_gemini_service
 from app.services.ai.language import get_language_service
 from app.services.guardrails.pii_masker import get_pii_masker
-from app.services.rag.claim_scope import unscoped_global_absence
+from app.services.rag.claim_scope import mentions_gratuity, unscoped_global_absence
 from app.services.rag.prompts import PromptTemplates
 from app.services.rag.retrieval import get_retrieval_service
 
@@ -280,7 +280,13 @@ class GenerationService:
                     # times out; returned token counts only cover known usage.
                     log.warning("generation_claim_scope_repair_failed", error_type=type(exc).__name__)
 
-            if unscoped_global_absence(gemini_response.text):
+            if unscoped_global_absence(gemini_response.text) or (
+                mentions_gratuity(gemini_response.text)
+                and not any(
+                    gemini_response.text.strip() == chunk.content.strip()
+                    for chunk in anonymized_chunks
+                )
+            ):
                 # A narrow safety heuristic, not a finding that the claim is
                 # false. Do not present this generalization as a verified fact.
                 latency_ms = (time.monotonic() - start_time) * 1000

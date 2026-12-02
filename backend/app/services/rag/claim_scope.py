@@ -14,6 +14,20 @@ def _fold(value: str) -> str:
 
 
 _SENTENCE = re.compile(r"[.!?؟؛\n]+")
+_FR_GRATUITY = re.compile(r"\bgratuit(?:e|s|es|ement)?\b")
+_FR_COSTS_NOTHING = re.compile(r"\bne\s+coute(?:nt)?\s+rien\b")
+_AR_GRATUITY = re.compile(r"\bمجان(?:ي(?:ة|ا)?|ا)\b")
+
+
+def mentions_gratuity(answer: str) -> bool:
+    """Experimental lexical trigger, including negations and hypothetical text.
+
+    This is intentionally not a semantic classification or a factuality check.
+    Many equivalent expressions and languages are not covered.
+    """
+    folded = _fold(answer)
+    return bool(_FR_GRATUITY.search(folded) or _FR_COSTS_NOTHING.search(folded)
+                or _AR_GRATUITY.search(folded))
 _FR_TERMS = re.compile(r"\b(?:tarifs?|delais?|frais|prix|couts?|redevances?|paiements?)\b")
 _FR_LOCAL = re.compile(r"\b(?:extraits?|passages?|documents?|fiches?|informations?|contexte)\s+(?:(?:qui\s+ont\s+ete\s+)?(?:fournis?|consultes?|transmis?|disponibles?|presentes?|fournies?|consultees?)|a\s+notre\s+disposition)\b")
 _FR_ACTOR = re.compile(r"\b(?:onssa|ompic|l['’]institution|l['’]office|l['’]organisme|le\s+ministere)\b")

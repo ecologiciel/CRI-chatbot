@@ -131,9 +131,9 @@ class TestLowConfidenceDisclaimer:
 
     @pytest.mark.asyncio
     async def test_low_confidence_disclaimer(self, tenant_context):
-        """confidence=0.45 prepends a disclaimer."""
+        """Moderate confidence (above the abstention cutoff) adds a disclaimer."""
         service, _, _ = _make_service(
-            retrieval_result=_make_retrieval_result(confidence=0.45),
+            retrieval_result=_make_retrieval_result(confidence=0.65),
         )
         request = GenerationRequest(query="Question vague", language="fr")
 

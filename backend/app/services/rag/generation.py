@@ -325,6 +325,11 @@ class GenerationService:
                     "table_header": self._anonymize_text(c.metadata["table_header"])
                     if isinstance(c.metadata.get("table_header"), str)
                     else None,
+                    "source_version": " ".join(
+                        "".join(ch if ch.isprintable() else " " for ch in self._anonymize_text(
+                            c.metadata["source_version"]
+                        )).split()
+                    )[:120] if isinstance(c.metadata.get("source_version"), str) else None,
                 },
             )
             for c in chunks

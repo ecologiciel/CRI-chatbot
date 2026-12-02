@@ -22,6 +22,7 @@ _CAPITAL_PROCEDURE_TRANSLATION = re.compile(
     r'(?<![A-Za-zÀ-ÖØ-öø-ÿ])(Importation|Exportation|Certification|Contrôle|Controle|Tarif|Entry)'
     r'["«»\s]*\(\s*[\u0600-\u06ff]'
 )
+_FRENCH_ELISION = re.compile(r"(?<![A-Za-zÀ-ÖØ-öø-ÿ])(?:d|l)['’][a-zà-öø-ÿ]{3,}")
 _CAPITAL_LATIN = re.compile(r"(?<![A-Za-z])([A-Z][a-z]{3,})(?![A-Za-z])")
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
 
@@ -43,6 +44,9 @@ def unexpected_arabic_script(answer: str, query: str, chunks: list[RetrievedChun
         return True
     if any(token.casefold() not in query.casefold()
            for token in _MIXED_PREFIX.findall(_URL.sub("", answer))):
+        return True
+    if any(token.casefold() not in query.casefold()
+           for token in _FRENCH_ELISION.findall(_URL.sub("", answer))):
         return True
     if any(word.casefold() not in evidence.casefold()
            for word in _CAPITAL_LATIN.findall(_URL.sub("", answer))):

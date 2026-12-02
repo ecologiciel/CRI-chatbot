@@ -218,7 +218,19 @@ def _make_generation_service(
 
 
 class TestClaimScopeAbstention:
-    @pytest.mark.xfail(strict=True, reason="A rewritten claim can still invent a fact absent from its source")
+    @pytest.mark.xfail(strict=True, reason="The initial answer is not checked for unsupported scoped claims")
+    @pytest.mark.asyncio
+    async def test_initial_scoped_answer_must_not_invent_gratuity(self):
+        chunk = replace(_make_chunks(1)[0], content="La procédure A concerne les végétaux.")
+        retrieval = MagicMock()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=[chunk]))
+        service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
+        gemini.generate = AsyncMock(return_value=_make_gemini_response(
+            "Selon les documents consultés, la procédure A est gratuite."
+        ))
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="La procédure A est-elle payante ?", language="fr"))
+        assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+
     @pytest.mark.asyncio
     async def test_rewrite_must_not_add_an_unsupported_fee_fact(self):
         chunk = replace(_make_chunks(1)[0], content="La procédure A concerne les végétaux.")
@@ -247,14 +259,14 @@ class TestClaimScopeAbstention:
         assert result.sources == [] and gemini.generate.await_count == 2
 
     @pytest.mark.asyncio
-    async def test_supported_specific_negative_claim_can_be_rephrased_with_source(self):
+    async def test_repair_can_return_a_verbatim_anonymized_passage(self):
         # Synthetic institution and procedure: this is not a statement about ONSSA.
         claim = "L'institution ne facture aucun frais pour la procédure A."
-        chunk = replace(_make_chunks(1)[0], content=claim)
+        scoped = "Selon les documents consultés, la procédure A est gratuite."
+        chunk = replace(_make_chunks(1)[0], content=scoped)
         retrieval = MagicMock()
         retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=[chunk]))
         service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
-        scoped = "Selon les documents consultés, la procédure A est gratuite."
         gemini.generate = AsyncMock(side_effect=[_make_gemini_response(claim), _make_gemini_response(scoped)])
         result = await service.generate(TEST_TENANT, GenerationRequest(query="La procédure A coûte-t-elle quelque chose ?", language="fr"))
         assert result.answer == scoped
@@ -264,6 +276,26 @@ class TestClaimScopeAbstention:
         first_request, second_request = [call.args[0] for call in gemini.generate.await_args_list]
         assert first_request.contents == second_request.contents
         assert claim not in second_request.system_instruction
+
+    @pytest.mark.parametrize("source, repair", [
+        ("La procédure A est payante.", "La procédure A est gratuite."),
+        ("La procédure A est gratuite pour les particuliers.", "La procédure A est gratuite."),
+        ("La procédure A concerne les végétaux.", "Selon les documents consultés, la procédure A est gratuite."),
+        ("La procédure A est gratuite.", "La procédure A est gratuite. Elle est rapide."),
+    ])
+    @pytest.mark.asyncio
+    async def test_repair_must_match_the_entire_passage(self, source, repair):
+        chunk = replace(_make_chunks(1)[0], content=source)
+        retrieval = MagicMock()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=[chunk]))
+        service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
+        gemini.generate = AsyncMock(side_effect=[
+            _make_gemini_response("L'institution ne facture aucun frais pour la procédure A."),
+            _make_gemini_response(repair),
+        ])
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="Combien coûte A ?", language="fr"))
+        assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+        assert result.sources == []
 
     @pytest.mark.asyncio
     async def test_unscoped_absence_does_not_leak_as_answer_or_source(self):

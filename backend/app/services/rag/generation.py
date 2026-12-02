@@ -41,8 +41,8 @@ logger = structlog.get_logger()
 # trigger; it is a similarity heuristic, not a probability of correctness.
 LOW_EVIDENCE_THRESHOLD = 0.5
 
-# EXPERIMENT ONLY: the repair can invent unsupported facts (see strict xfail
-# test_rewrite_must_not_add_an_unsupported_fee_fact). Do not deploy this branch.
+# EXPERIMENT ONLY: verbatim matching does not establish relevance, completeness,
+# or resolve contradictory sources. Do not deploy without a real evaluation.
 SCOPE_REPAIR_TIMEOUT_SECONDS = 8.0
 _SCOPE_REPAIR_INSTRUCTIONS = {
     "fr": "Réponds à nouveau en t'appuyant uniquement sur les extraits. Distingue ce qu'ils indiquent de ce qu'ils ne permettent pas de déterminer. Ne transforme pas l'absence d'information dans les extraits en règle générale. Conserve les informations utiles étayées.",
@@ -268,9 +268,12 @@ class GenerationService:
                         "output_tokens": first.output_tokens + repaired.output_tokens,
                         "total_tokens": first.total_tokens + repaired.total_tokens,
                     }
-                    if not repaired.text.strip():
+                    if not repaired.text.strip() or not any(
+                        repaired.text.strip() == chunk.content.strip()
+                        for chunk in anonymized_chunks
+                    ):
                         gemini_response = first.model_copy(update=usage)
-                        raise ValueError("Empty scope repair")
+                        raise ValueError("Scope repair is not a verbatim passage")
                     gemini_response = repaired.model_copy(update=usage)
                 except Exception as exc:
                     # Provider usage may be billable even if the retry fails or

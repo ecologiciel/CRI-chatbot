@@ -663,7 +663,9 @@ async def test_demo_publication_changes_only_switch_and_audits(enabled):
     app.dependency_overrides[get_current_admin] = lambda: _make_super_admin_payload()
     factory, session = _mock_session_factory(result_value=tenant)
     try:
-        with patch("app.api.v1.tenant.get_session_factory", return_value=factory):
+        with patch("app.api.v1.tenant.get_session_factory", return_value=factory), \
+             patch("app.api.v1.tenant.set_tenant_search_path", new_callable=AsyncMock):
+            session.scalar.return_value = uuid.uuid4()
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 response = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", json={"enabled": enabled})
     finally:
@@ -743,3 +745,22 @@ async def test_generic_update_cannot_change_publication(body, expected_status, e
     assert tenant.public_config == expected_config
     if expected_status == 409:
         session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_publication_rejects_tenant_without_eligible_document():
+    tenant_id = uuid.uuid4()
+    tenant = _make_tenant_orm(id=tenant_id, public_config={"web_enabled": False})
+    app.dependency_overrides[get_current_admin] = lambda: _make_super_admin_payload()
+    factory, session = _mock_session_factory(result_value=tenant)
+    session.scalar.return_value = None
+    try:
+        with patch("app.api.v1.tenant.get_session_factory", return_value=factory), \
+             patch("app.api.v1.tenant.set_tenant_search_path", new_callable=AsyncMock):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", json={"enabled": True})
+    finally:
+        app.dependency_overrides.pop(get_current_admin, None)
+    assert response.status_code == 409
+    assert tenant.public_config == {"web_enabled": False}
+    session.commit.assert_not_awaited()

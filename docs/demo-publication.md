@@ -6,4 +6,4 @@ Pour les intégrations, `PATCH /api/v1/tenants/{id}/demo-publication` accepte un
 
 **Changement de compatibilité :** `PATCH /api/v1/tenants/{id}` ne peut plus modifier `public_config.web_enabled`. Une valeur différente renvoie 409 ; une configuration sans ce champ conserve l’état existant. Les clients qui publient actuellement par le PATCH générique doivent être adaptés avant la mise en service de cette version.
 
-La publication n’est pas une validation métier et ne vérifie pas automatiquement qu’un document utilisable ou autorisé pour l’IA est présent. Ces contrôles restent à réaliser ; ne présentez pas une réponse comme validée par l’institution sans sa relecture.
+La publication exige qu’au moins un document de cette institution soit validé et dispose d’un passage de sa version active ainsi que des métadonnées de provenance requises. Ce contrôle ponctuel ne vérifie pas l’existence effective du vecteur, la qualité de la réponse, ni l’autorisation d’envoyer les données au fournisseur d’IA ; un document peut aussi devenir inutilisable après la publication. Ne présentez pas une réponse comme validée par l’institution sans sa relecture.

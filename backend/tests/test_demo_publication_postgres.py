@@ -2,6 +2,7 @@
 import asyncio
 import os
 import uuid
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 import pytest
@@ -11,10 +12,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.v1.tenant import update_demo_publication, update_tenant
+from app.core.database import set_tenant_search_path
 from app.core.exceptions import TenantLifecycleBusyError
 from app.models.audit import AuditLog
-from app.models.enums import TenantStatus
+from app.models.enums import KBDocumentStatus, TenantStatus
 from app.models.tenant import Tenant
+from app.models.kb import KBDocument, KBChunk
 from app.schemas.auth import AdminTokenPayload
 from app.schemas.tenant import DemoPublicationUpdate, TenantUpdate
 
@@ -34,12 +37,39 @@ async def test_publication_waits_for_row_and_keeps_concurrent_configuration():
         async with engine.begin() as conn:
             await conn.run_sync(lambda sync: Tenant.__table__.create(sync))
             await conn.run_sync(lambda sync: AuditLog.__table__.create(sync))
+            for schema in ("tenant_fixture", "tenant_other"):
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text("SELECT pg_catalog.set_config('search_path', :path, true)"),
+                                   {"path": f"pg_catalog, {schema}, pg_temp"})
+                await conn.run_sync(lambda sync: KBDocument.__table__.create(sync, checkfirst=True))
+                await conn.run_sync(lambda sync: KBChunk.__table__.create(sync, checkfirst=True))
         async with factory.begin() as session:
             session.add(Tenant(id=tenant_id, name="Fixture", slug="fixture", region="Fixture",
                                status=TenantStatus.active, public_config={"web_enabled": False, "disclaimer": "before"}))
         admin = AdminTokenPayload(sub=str(actor_id), role="super_admin", tenant_id=None,
                                   exp=9999999999, iat=1700000000, jti=str(uuid.uuid4()), type="access")
         with patch("app.api.v1.tenant.get_session_factory", return_value=factory):
+            # A source in another institution must not make this demo eligible.
+            async with factory.begin() as session:
+                await set_tenant_search_path(session, "tenant_other")
+                other_doc = uuid.uuid4()
+                session.add(KBDocument(id=other_doc, title="Other fixture", status=KBDocumentStatus.indexed,
+                    validated_at=datetime.now(UTC), validated_by=actor_id, source_authority="Fixture",
+                    source_reference="Ref", source_version="v1", active_index_version=1))
+                await session.flush()
+                session.add(KBChunk(document_id=other_doc, content="Other", chunk_index=0,
+                                    index_version=1, qdrant_point_id="other-point"))
+            with pytest.raises(TenantLifecycleBusyError):
+                await update_demo_publication(tenant_id, DemoPublicationUpdate(enabled=True), admin)
+            async with factory.begin() as session:
+                await set_tenant_search_path(session, "tenant_fixture")
+                doc_id = uuid.uuid4()
+                session.add(KBDocument(id=doc_id, title="Fixture", status=KBDocumentStatus.indexed,
+                    validated_at=datetime.now(UTC), validated_by=actor_id, source_authority="Fixture",
+                    source_reference="Ref", source_version="v1", active_index_version=1))
+                await session.flush()
+                session.add(KBChunk(document_id=doc_id, content="Fixture", chunk_index=0,
+                                    index_version=1, qdrant_point_id="fixture-point"))
             async with factory() as held:
                 row = (await held.execute(select(Tenant).where(Tenant.id == tenant_id).with_for_update())).scalar_one()
                 row.public_config = {"web_enabled": False, "disclaimer": "after"}

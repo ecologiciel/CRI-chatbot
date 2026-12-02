@@ -100,6 +100,11 @@ async def test_http_creates_isolated_institution_resources():
                     "name": "Duplicate", "slug": slugs[0], "region": "Fixture",
                 })
                 assert duplicate.status_code == 409
+                # An empty institution is not ready for public chat.
+                for tenant_id in tenant_ids:
+                    premature = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", headers=headers,
+                                                   json={"enabled": True})
+                    assert premature.status_code == 409
                 # Create tenant-bound accounts through the real admin endpoint.
                 emails = [f"fixture{suffix}{i}@example.com" for i in (0, 1)]
                 password = "Fixture-Password-42!"

@@ -17,7 +17,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
-from app.core.database import get_session_factory
+from app.core.database import get_session_factory, set_tenant_search_path
 from app.core.exceptions import (
     AuthorizationError,
     CRIEncryptionError,
@@ -308,6 +308,18 @@ async def update_demo_publication(
             or PROVISIONING_FAILURE_MARKER in (tenant.public_config or {})
         ):
             raise TenantLifecycleBusyError("L'institution doit être active et sa création terminée.")
+        if data.enabled:
+            # Use the same tenant-local eligibility rules as evaluation and
+            # retrieval, with no fallback to similarly named public tables.
+            # This is a point-in-time readiness check, not AI authorization.
+            from app.services.rag.evaluation_documents import eligible_documents_query
+
+            await set_tenant_search_path(session, tenant.db_schema)
+            document_id = await session.scalar(eligible_documents_query().limit(1))
+            if document_id is None:
+                raise TenantLifecycleBusyError(
+                    "Validez et indexez au moins un document avec ses sources avant publication."
+                )
         tenant.public_config = {**(tenant.public_config or {}), "web_enabled": data.enabled}
         session.add(AuditLog(
             tenant_slug=tenant.slug, user_id=uuid.UUID(admin.sub), user_type="admin",

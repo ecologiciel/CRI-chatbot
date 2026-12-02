@@ -350,7 +350,23 @@ async def update_tenant(
         update_data = data.model_dump(exclude_unset=True)
         if tenant.status == TenantStatus.provisioning or update_data.get("status") == TenantStatus.provisioning:
             raise TenantLifecycleBusyError("Institution en cours de création ; modification indisponible.")
-        failed_provisioning = PROVISIONING_FAILURE_MARKER in (tenant.public_config or {})
+        current_public_config = tenant.public_config or {}
+        if "public_config" in update_data:
+            replacement = update_data["public_config"]
+            if "web_enabled" in replacement and (
+                type(replacement["web_enabled"]) is not bool
+                or replacement["web_enabled"] != (current_public_config.get("web_enabled") is True)
+            ):
+                raise TenantLifecycleBusyError(
+                    "Utilisez la commande de publication dédiée pour modifier le chat web."
+                )
+            # Replacing unrelated settings must not implicitly remove the web
+            # publication flag. This decision is made under the tenant row lock.
+            replacement = {key: value for key, value in replacement.items() if key != "web_enabled"}
+            if "web_enabled" in current_public_config:
+                replacement["web_enabled"] = current_public_config["web_enabled"]
+            update_data["public_config"] = replacement
+        failed_provisioning = PROVISIONING_FAILURE_MARKER in current_public_config
         if failed_provisioning and update_data.get("status") == TenantStatus.active:
             raise TenantLifecycleBusyError("Création incomplète : une vérification technique est nécessaire avant activation.")
         if failed_provisioning and "public_config" in update_data:

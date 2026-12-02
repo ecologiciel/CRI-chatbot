@@ -103,13 +103,13 @@ async def test_tenant_update_and_audit_commit_or_rollback_together():
                 await conn.execute(text("ALTER TABLE public.tenants DROP CONSTRAINT reject_failed_marker"))
             await provisioner._deactivate_failed_provisioning(created.id, data.slug)
             with patch("app.api.v1.tenant.get_session_factory", return_value=factory):
-                await update_tenant(created.id, TenantUpdate(public_config={"web_enabled": True}), admin)
+                await update_tenant(created.id, TenantUpdate(public_config={"disclaimer": "fixture"}), admin)
                 with pytest.raises(TenantLifecycleBusyError):
                     await update_tenant(created.id, TenantUpdate(status="active"), admin)
             async with engine.connect() as conn:
                 saved = (await conn.execute(text("SELECT status::text,public_config FROM public.tenants WHERE id=:id"), {"id": created.id})).one()
                 assert saved.status == "inactive"
-                assert saved.public_config == {"web_enabled": True, "_provisioning_failed": True}
+                assert saved.public_config == {"disclaimer": "fixture", "_provisioning_failed": True}
             with pytest.raises(ValidationError):
                 TenantUpdate(public_config={"_provisioning_failed": False})
             with pytest.raises(ValidationError):

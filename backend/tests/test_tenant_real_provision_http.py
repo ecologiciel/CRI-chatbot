@@ -227,12 +227,12 @@ async def _check_evaluation_eligibility(tenant, document_id):
 async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs, retrieval):
     # Publish explicitly; a fresh institution is not public by default.
     assert (await client.post(f"/api/v1/public/{slugs[0]}/session")).status_code == 404
-    denied = await client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=tenant_headers,
-                                json={"public_config": {"web_enabled": True}})
+    denied = await client.patch(f"/api/v1/tenants/{tenant_ids[0]}/demo-publication", headers=tenant_headers,
+                                json={"enabled": True})
     assert denied.status_code == 403
     for tenant_id in tenant_ids:
-        enabled = await client.patch(f"/api/v1/tenants/{tenant_id}", headers=headers,
-            json={"public_config": {"web_enabled": True}})
+        enabled = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", headers=headers,
+            json={"enabled": True})
         assert enabled.status_code == 200
     from app.schemas.ai import GeminiResponse
     from app.services.ai.language import LanguageDetectionService
@@ -403,13 +403,13 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             # final guarded publication section; release both before testing
             # the inverse order (disable while generation is in progress).
             async with _public_delivery_guard(context):
-                update = asyncio.create_task(client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=headers,
-                    json={"public_config": {"web_enabled": False}}))
+                update = asyncio.create_task(client.patch(f"/api/v1/tenants/{tenant_ids[0]}/demo-publication", headers=headers,
+                    json={"enabled": False}))
                 await asyncio.sleep(0.2)
                 assert not update.done()
             assert (await asyncio.wait_for(update, timeout=10)).status_code == 200
-            assert (await client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=headers,
-                json={"public_config": {"web_enabled": True}})).status_code == 200
+            assert (await client.patch(f"/api/v1/tenants/{tenant_ids[0]}/demo-publication", headers=headers,
+                json={"enabled": True})).status_code == 200
             # A source that becomes ineligible while the provider is running
             # must not support a delivered answer or appear as a citation.
             from app.models.enums import KBDocumentStatus
@@ -478,8 +478,8 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 json={"message": "Quelle est la source ? PAUSE_TEST", "language": "fr"}))
             try:
                 await asyncio.wait_for(generation_started.wait(), timeout=10)
-                disabled = await client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=headers,
-                    json={"public_config": {"web_enabled": False}})
+                disabled = await client.patch(f"/api/v1/tenants/{tenant_ids[0]}/demo-publication", headers=headers,
+                    json={"enabled": False})
                 assert disabled.status_code == 200
             finally:
                 finish_generation.set()

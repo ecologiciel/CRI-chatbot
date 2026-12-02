@@ -719,3 +719,27 @@ async def test_demo_publication_rejects_invalid_input(body):
     finally:
         app.dependency_overrides.pop(get_current_admin, None)
     assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body,expected_status,expected_config", [
+    ({"disclaimer": "new"}, 200, {"web_enabled": True, "disclaimer": "new"}),
+    ({"web_enabled": True, "disclaimer": "new"}, 200, {"web_enabled": True, "disclaimer": "new"}),
+    ({"web_enabled": False, "disclaimer": "stale"}, 409, {"web_enabled": True, "disclaimer": "current"}),
+    ({"web_enabled": "true"}, 409, {"web_enabled": True, "disclaimer": "current"}),
+])
+async def test_generic_update_cannot_change_publication(body, expected_status, expected_config):
+    tenant_id = uuid.uuid4()
+    tenant = _make_tenant_orm(id=tenant_id, public_config={"web_enabled": True, "disclaimer": "current"})
+    app.dependency_overrides[get_current_admin] = lambda: _make_super_admin_payload()
+    factory, session = _mock_session_factory(result_value=tenant)
+    try:
+        with patch("app.api.v1.tenant.get_session_factory", return_value=factory):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.patch(f"/api/v1/tenants/{tenant_id}", json={"public_config": body})
+    finally:
+        app.dependency_overrides.pop(get_current_admin, None)
+    assert response.status_code == expected_status
+    assert tenant.public_config == expected_config
+    if expected_status == 409:
+        session.commit.assert_not_awaited()

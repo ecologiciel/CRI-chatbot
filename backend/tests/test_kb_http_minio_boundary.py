@@ -151,6 +151,7 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                 review = {"confirmed": True, "file_sha256": hashlib.sha256(b"Synthetic document for institution A").hexdigest(),
                           "provider": "gemini", "allow_embedding": True, "allow_generation": True}
                 review_url = f"/api/v1/kb/documents/{new_id}/ai-review"
+                assert (await client.get(review_url, headers=headers_b)).status_code == 404
                 assert (await client.post(review_url, headers=headers_a, json={**review, "confirmed": False})).status_code == 422
                 assert (await client.post(review_url, headers=headers_b, json=review)).status_code == 404
                 assert (await client.post(review_url, headers=headers_a, json={**review, "file_sha256": "a" * 64})).status_code == 422

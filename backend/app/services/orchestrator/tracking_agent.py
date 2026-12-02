@@ -382,8 +382,7 @@ class TrackingAgent:
             self._logger.error(
                 "tracking_agent_error",
                 tenant=tenant.slug,
-                phone_last4=phone[-4:],
-                error=str(exc),
+                error_type=type(exc).__name__,
             )
             return {"response": _msg("error_fallback", language)}  # type: ignore[return-value]
 

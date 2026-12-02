@@ -67,6 +67,40 @@ export function useDocumentAiEvidence(documentId: string | null) {
   });
 }
 
+export function useDocumentAiReview(documentId: string | null) {
+  const api = useApiClient();
+  const { admin } = useAuth();
+  const tenant = admin?.role === "super_admin" && typeof window !== "undefined"
+    ? sessionStorage.getItem("cri_selected_tenant_id") : admin?.tenant_id;
+  return useQuery({
+    queryKey: ["documents", "ai-review", admin?.id, tenant, documentId] as const,
+    queryFn: () => api.get<{ state: "missing" | "recorded" | "revoked"; enforcement_active: boolean }>(`/kb/documents/${documentId}/ai-review`),
+    enabled: !!documentId,
+    staleTime: 0,
+  });
+}
+
+export function useReviewDocumentAi() {
+  const api = useApiClient();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, sha256 }: { id: string; sha256: string }) => api.post<{ recorded: boolean; enforcement_active: boolean }>(
+      `/kb/documents/${id}/ai-review`,
+      { confirmed: true, file_sha256: sha256, provider: "gemini", allow_embedding: true, allow_generation: true },
+    ),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["documents"] }),
+  });
+}
+
+export function useRevokeDocumentAi() {
+  const api = useApiClient();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.post<{ revoked: boolean; enforcement_active: boolean }>(`/kb/documents/${id}/ai-review/revoke`, {}),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["documents"] }),
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Mutations
 // ---------------------------------------------------------------------------

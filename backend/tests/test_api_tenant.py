@@ -764,3 +764,17 @@ async def test_publication_rejects_tenant_without_eligible_document():
     assert response.status_code == 409
     assert tenant.public_config == {"web_enabled": False}
     session.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("value", [True, "true", 1, None])
+def test_tenant_creation_cannot_enable_publication(value):
+    from pydantic import ValidationError as PydanticValidationError
+    from app.schemas.tenant import TenantCreate
+    with pytest.raises(PydanticValidationError):
+        TenantCreate(name="Institution", slug="institution", region="National", public_config={"web_enabled": value})
+
+
+def test_tenant_creation_allows_private_configuration():
+    from app.schemas.tenant import TenantCreate
+    for config in ({}, {"web_enabled": False}):
+        assert TenantCreate(name="Institution", slug="institution", region="National", public_config=config).public_config == config

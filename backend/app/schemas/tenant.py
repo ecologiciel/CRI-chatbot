@@ -92,7 +92,10 @@ class TenantCreate(BaseModel):
     @field_validator("public_config")
     @classmethod
     def validate_public_config(cls, value: dict) -> dict:
-        return _validate_public_config(value)
+        value = _validate_public_config(value)
+        if value.get("web_enabled", False) is not False:
+            raise ValueError("Le chat web doit être désactivé à la création.")
+        return value
 
     @field_validator("slug")
     @classmethod

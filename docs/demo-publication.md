@@ -1,6 +1,6 @@
 # Publication du chat web
 
-Une nouvelle démonstration créée dans l’interface est privée par défaut. Après vérification des documents et des réponses, un super-administrateur peut publier ou retirer le chat depuis la liste des institutions.
+Toute nouvelle institution créée par l’API est privée à la création ; une demande de création avec publication active est refusée. Après vérification des documents et des réponses, un super-administrateur peut publier ou retirer le chat depuis la liste des institutions.
 
 Pour les intégrations, `PATCH /api/v1/tenants/{id}/demo-publication` accepte uniquement `{"enabled": true}` ou `{"enabled": false}`. La modification est tracée et ne remplace pas les autres réglages publics. Pour la publication, l’institution doit être active et ne pas présenter de création incomplète.
 

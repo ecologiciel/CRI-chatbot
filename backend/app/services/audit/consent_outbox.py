@@ -1,5 +1,7 @@
 """Prototype durable consent audit delivery. Not scheduled in production."""
-from sqlalchemy import select
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, select, update
 
 from app.core.database import get_session_factory
 from app.models.audit import AuditLog
@@ -31,3 +33,46 @@ async def deliver_consent_audits(batch_size: int = 50) -> int:
                 await session.delete(event)
             await session.flush()
         return len(events)
+
+
+async def deliver_next_consent_audit() -> str:
+    """Deliver one due audit or defer a failed one without blocking the queue.
+
+    Savepoint failure defers only that event; a lost DB connection aborts the
+    transaction and the durable row remains. No exception text is persisted.
+    """
+    async with get_session_factory()() as session:
+        async with session.begin():
+            event = (await session.execute(
+                select(ConsentAuditOutbox)
+                .where(ConsentAuditOutbox.next_attempt_at <= func.now())
+                .order_by(ConsentAuditOutbox.sequence).limit(1)
+                .with_for_update(skip_locked=True)
+            )).scalar_one_or_none()
+            if event is None:
+                return "idle"
+            event_id, failures = event.id, event.failure_count
+            try:
+                async with session.begin_nested():
+                    session.add(AuditLog(
+                        id=event.id, tenant_slug=event.tenant_slug, user_id=event.actor_id,
+                        user_type=event.user_type, action="opt_in_change", resource_type="contact",
+                        resource_id=str(event.contact_id),
+                        details={**event.details, "occurred_at": event.occurred_at.isoformat(),
+                                 "outbox_sequence": event.sequence},
+                    ))
+                    await session.delete(event)
+                    await session.flush()
+            except Exception as exc:
+                # Back off one minute initially, capped at one hour. Avoid
+                # computing huge exponentials for persistently failing rows.
+                delay = min(3600, 60 * (2 ** min(failures, 6)))
+                await session.execute(
+                    update(ConsentAuditOutbox).where(ConsentAuditOutbox.id == event_id).values(
+                        failure_count=failures + 1,
+                        next_attempt_at=datetime.now(UTC) + timedelta(seconds=delay),
+                        last_error_type=type(exc).__name__[:100],
+                    )
+                )
+                return "deferred"
+            return "delivered"

@@ -21,6 +21,10 @@ def upgrade() -> None:
         sa.Column("contact_id", sa.UUID(), nullable=False),
         sa.Column("details", JSONB(), nullable=False),
         sa.Column("occurred_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column("failure_count", sa.Integer(), server_default="0", nullable=False),
+        sa.Column("next_attempt_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column("last_error_type", sa.String(100)),
+        sa.CheckConstraint("failure_count >= 0", name="ck_consent_audit_failures"),
         schema="public",
     )
     op.create_index("ix_consent_audit_pending_sequence", "consent_audit_outbox", ["sequence"], schema="public")

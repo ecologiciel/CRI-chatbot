@@ -36,7 +36,7 @@ async def test_real_consent_outbox_migration_and_tenant_delete_guard():
                 with Operations.context(context):
                     migration.upgrade()
                 columns = {col["name"] for col in inspect(sync_conn).get_columns("consent_audit_outbox", schema="public")}
-                assert columns == {"id", "sequence", "tenant_id", "tenant_slug", "actor_id", "user_type", "contact_id", "details", "occurred_at"}
+                assert columns == {"id", "sequence", "tenant_id", "tenant_slug", "actor_id", "user_type", "contact_id", "details", "occurred_at", "failure_count", "next_attempt_at", "last_error_type"}
 
             await conn.run_sync(upgrade)
             await conn.execute(text("""INSERT INTO public.consent_audit_outbox

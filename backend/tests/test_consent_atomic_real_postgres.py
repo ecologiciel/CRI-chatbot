@@ -15,6 +15,7 @@ from app.core.tenant import TenantContext
 from app.models.enums import OptInStatus
 from app.services.audit.consent_outbox import deliver_consent_audits
 from app.services.contact.service import ContactService
+from app.workers.consent_audit import recover_consent_audits
 
 URL = os.getenv("TEST_CONSENT_PG_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="requires dedicated disposable PostgreSQL")
@@ -59,6 +60,8 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
                 tenant_id uuid NOT NULL REFERENCES public.tenants(id) ON DELETE RESTRICT,
                 tenant_slug varchar(50) NOT NULL, actor_id uuid, user_type varchar(20) NOT NULL,
                 contact_id uuid NOT NULL, details jsonb NOT NULL, occurred_at timestamptz NOT NULL DEFAULT now(),
+                failure_count integer NOT NULL DEFAULT 0, next_attempt_at timestamptz NOT NULL DEFAULT now(),
+                last_error_type varchar(100),
                 CHECK (details->>'reason' <> 'fixture-force-queue-failure'))"""))
             await conn.execute(text("INSERT INTO tenant_fixture_consent.contacts (id,phone) VALUES (:id,'+212600000001')"),
                                {"id": contact_id})
@@ -115,11 +118,26 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
             # The caller could not observe success, but the DB already
             # committed both the audit and queue deletion; retry is harmless.
             assert await deliver_consent_audits() == 0
+            async with engine.begin() as conn:
+                await conn.execute(text("ALTER TABLE public.audit_logs ADD CONSTRAINT fixture_poison CHECK (details->>'reason' <> 'fixture-poison')"))
+            await service.change_opt_in_status(tenant, contact_id, new_status=OptInStatus.opted_in,
+                                               reason="fixture-poison")
+            await service.change_opt_in_status(other, other_contact_id, new_status=OptInStatus.opted_in,
+                                               reason="fixture-good")
+            result = await recover_consent_audits({})
+            assert result == {"delivered": 1, "deferred": 1}
+            async with engine.connect() as conn:
+                row = (await conn.execute(text("SELECT failure_count,last_error_type,next_attempt_at > now() AS deferred FROM public.consent_audit_outbox"))).one()
+                assert row == (1, "IntegrityError", True)
+            async with engine.begin() as conn:
+                await conn.execute(text("ALTER TABLE public.audit_logs DROP CONSTRAINT fixture_poison"))
+                await conn.execute(text("UPDATE public.consent_audit_outbox SET next_attempt_at=now()"))
+            assert await recover_consent_audits({}) == {"delivered": 1, "deferred": 0}
         async with engine.connect() as conn:
-            assert await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_consent.contacts WHERE id=:id"), {"id": contact_id}) == "opted_out"
-            assert await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_other.contacts WHERE id=:id"), {"id": other_contact_id}) == "opted_out"
-            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_consent' AND resource_id=:id"), {"id": str(contact_id)}) == 4
-            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_other' AND resource_id=:id"), {"id": str(other_contact_id)}) == 1
-            assert await conn.scalar(text("SELECT count(DISTINCT id) FROM public.audit_logs")) == 5
+            assert await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_consent.contacts WHERE id=:id"), {"id": contact_id}) == "opted_in"
+            assert await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_other.contacts WHERE id=:id"), {"id": other_contact_id}) == "opted_in"
+            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_consent' AND resource_id=:id"), {"id": str(contact_id)}) == 5
+            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_other' AND resource_id=:id"), {"id": str(other_contact_id)}) == 2
+            assert await conn.scalar(text("SELECT count(DISTINCT id) FROM public.audit_logs")) == 7
     finally:
         await engine.dispose()

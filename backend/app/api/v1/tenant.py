@@ -311,7 +311,8 @@ async def update_demo_publication(
         if data.enabled:
             # Use the same tenant-local eligibility rules as evaluation and
             # retrieval, with no fallback to similarly named public tables.
-            # This is a point-in-time readiness check, not AI authorization.
+            # The query also requires a current generation grant, but this
+            # point-in-time check does not authorize questions or all AI flows.
             from app.services.rag.publication_readiness import has_retrievable_vector
 
             await set_tenant_search_path(session, tenant.db_schema)

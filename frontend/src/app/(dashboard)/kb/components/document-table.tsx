@@ -541,8 +541,8 @@ export function DocumentTable() {
                   <p className="font-medium">Décision d’utilisation par l’IA</p>
                   {aiReview.isLoading ? <p>Vérification de la décision…</p> : aiReview.isError ?
                     <p>Impossible de vérifier la décision. Réessayez.</p> : aiReview.data && <>
-                      <p>{aiReview.data.state === "missing" ? "Aucune décision liée au fichier n’est enregistrée." :
-                        aiReview.data.state === "revoked" ? "La décision a été retirée." : "Une décision liée au fichier est enregistrée. Une indexation est nécessaire après chaque réexamen."}</p>
+                      <p>{aiReview.data.state === "missing" ? "Aucune décision liée au fichier n’est enregistrée. Téléchargez et examinez le fichier avant de l’autoriser." :
+                        aiReview.data.state === "revoked" ? "La décision a été retirée. Un nouvel examen est nécessaire pour autoriser à nouveau le fichier." : "Une décision liée à un fichier est enregistrée. Cet état ne confirme pas que le fichier ou son index correspondent toujours à la version examinée. Après chaque réexamen, réindexez le document."}</p>
                       {!aiReview.data.enforcement_active && <p>La protection complète n’est pas encore active : enregistrer ou retirer cette décision ne garantit pas encore l’arrêt des utilisations par l’IA.</p>}
                       <label className="flex items-start gap-2">
                         <input type="checkbox" checked={authorizedDocumentId === selectedDocument.id}

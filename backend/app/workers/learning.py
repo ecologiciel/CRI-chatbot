@@ -24,6 +24,7 @@ from app.models.enums import KBDocumentStatus, UnansweredStatus
 from app.models.feedback import UnansweredQuestion
 from app.models.kb import KBChunk, KBDocument
 from app.schemas.audit import AuditLogCreate
+from app.scripts.worker_heartbeat import heartbeat_key
 
 logger = structlog.get_logger()
 
@@ -442,7 +443,7 @@ def _get_redis_settings() -> RedisSettings:
 class WorkerSettings:
     """ARQ worker configuration for supervised learning reinjection."""
     health_check_interval = 30
-    health_check_key = "platform:worker:learning:heartbeat-v1"
+    health_check_key = heartbeat_key("learning")
 
     functions = [reinject_learning_task]
     queue_name = LEARNING_QUEUE

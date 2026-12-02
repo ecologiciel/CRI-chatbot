@@ -13,7 +13,15 @@ def test_only_recent_expiring_heartbeat_is_accepted(ttl, expected):
     redis = MagicMock()
     redis.ttl.return_value = ttl
     assert check(redis, "ingestion") is expected
-    redis.ttl.assert_called_once_with("platform:worker:ingestion:heartbeat-v1")
+    redis.ttl.assert_called_once_with(heartbeat_key("ingestion"))
+
+
+def test_worker_instances_have_distinct_heartbeat_keys():
+    with patch("app.scripts.worker_heartbeat.socket.gethostname", return_value="worker-a"):
+        first = heartbeat_key("ingestion")
+    with patch("app.scripts.worker_heartbeat.socket.gethostname", return_value="worker-b"):
+        second = heartbeat_key("ingestion")
+    assert first != second
 
 
 def test_unknown_worker_is_rejected_without_connecting():
@@ -50,11 +58,14 @@ def test_worker_settings_match_health_probe(module, worker):
     source = Path(__file__).parents[1] / "app" / "workers" / f"{module}.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))
     cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "WorkerSettings")
-    attrs = {node.targets[0].id: ast.literal_eval(node.value) for node in cls.body
+    attrs = {node.targets[0].id: node.value for node in cls.body
              if isinstance(node, ast.Assign) and len(node.targets) == 1
              and isinstance(node.targets[0], ast.Name)
              and node.targets[0].id in {"health_check_interval", "health_check_key"}}
-    assert attrs == {"health_check_interval": 30, "health_check_key": heartbeat_key(worker)}
+    assert ast.literal_eval(attrs["health_check_interval"]) == 30
+    call = attrs["health_check_key"]
+    assert isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "heartbeat_key"
+    assert len(call.args) == 1 and ast.literal_eval(call.args[0]) == worker
 
 
 def test_compose_probes_match_all_worker_keys():

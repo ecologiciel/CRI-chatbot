@@ -28,9 +28,9 @@ trap cleanup EXIT
 mkdir -p "$fixture/deploy/scripts/backup" "$fixture/backups" "$fixture/image"
 printf '%s\n' 'FROM redis:7-alpine' 'LABEL fixture=old' 'ENTRYPOINT ["sh", "-c", "echo worker_started; exec sleep 600"]' > "$fixture/image/Dockerfile"
 docker build -q -t "$old" "$fixture/image" >/dev/null
-printf '%s\n' 'FROM redis:7-alpine' 'LABEL fixture=new' 'ENTRYPOINT ["sh", "-c", "echo worker_started; exec sleep 600"]' > "$fixture/image/Dockerfile"
+printf '%s\n' 'FROM redis:7-alpine' 'LABEL fixture=new' 'ENTRYPOINT ["sh", "-c", "touch /tmp/worker-ready; echo worker_started; exec sleep 600"]' > "$fixture/image/Dockerfile"
 docker build -q -t "$candidate" "$fixture/image" >/dev/null
-printf '%s\n' 'FROM redis:7-alpine' 'LABEL fixture=bad' 'ENTRYPOINT ["sh", "-c", "exit 1"]' > "$fixture/image/Dockerfile"
+printf '%s\n' 'FROM redis:7-alpine' 'LABEL fixture=bad' 'ENTRYPOINT ["sh", "-c", "echo worker_started; exec sleep 600"]' > "$fixture/image/Dockerfile"
 docker build -q -t "$bad" "$fixture/image" >/dev/null
 docker tag "$old" "$tag"
 cat > "$fixture/deploy/docker-compose.hostinger.yml" <<EOF
@@ -58,14 +58,40 @@ git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixtur
 export DEPLOY_DIR="$fixture/deploy" BACKUP_DIR="$fixture/backups" COMPOSE_PROJECT_NAME="$project" EXPECTED_HEAD="$(git rev-parse HEAD)"
 c=(docker compose -p "$project" --env-file .env.demo -f docker-compose.hostinger.yml -f docker-compose.hostinger.local.yml)
 "${c[@]}" up -d --wait --wait-timeout 30 >/dev/null
+install_candidate_healthcheck() {
+  cat > "$fixture/deploy/docker-compose.hostinger.local.yml" <<'EOF'
+services:
+  ingestion-worker:
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/worker-ready"]
+      interval: 1s
+      timeout: 1s
+      retries: 3
+EOF
+  git add docker-compose.hostinger.local.yml
+  git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'fixture heartbeat'
+  export EXPECTED_HEAD="$(git rev-parse HEAD)"
+}
+install_candidate_healthcheck
 for service in backend agent-reply-worker purge-worker learning-worker whatsapp-inbox-worker whatsapp-relay dossier-import-worker dossier-outbox-worker; do "${c[@]}" ps -q "$service"; done > "$fixture/before"
 CANDIDATE_WORKER="$candidate" bash "$root/deploy-hostinger-ingestion-worker-only.sh" > "$fixture/success.log" 2>&1
 [[ $(docker inspect -f '{{.Image}}' "$("${c[@]}" ps -q ingestion-worker)") == "$(docker image inspect -f '{{.Id}}' "$candidate")" ]]
 for service in backend agent-reply-worker purge-worker learning-worker whatsapp-inbox-worker whatsapp-relay dossier-import-worker dossier-outbox-worker; do "${c[@]}" ps -q "$service"; done > "$fixture/after"
 cmp "$fixture/before" "$fixture/after"
+# Recreate the pre-upgrade state for a failure and rollback to an image with
+# no probe; the committed candidate config still defines a healthcheck.
+printf 'services: {}\n' > "$fixture/deploy/docker-compose.hostinger.local.yml"
+docker tag "$old" "$tag"
+"${c[@]}" up -d --no-deps --no-build --force-recreate ingestion-worker >/dev/null
+[[ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$("${c[@]}" ps -q ingestion-worker)")" == none ]]
+git add docker-compose.hostinger.local.yml
+git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'fixture reset'
+install_candidate_healthcheck
 if CANDIDATE_WORKER="$bad" bash "$root/deploy-hostinger-ingestion-worker-only.sh" > "$fixture/failure.log" 2>&1; then
   echo 'Expected the invalid candidate to fail' >&2; exit 1
 fi
 grep -q 'Previous ingestion worker restored' "$fixture/failure.log"
-[[ $(docker inspect -f '{{.Image}}' "$("${c[@]}" ps -q ingestion-worker)") == "$(docker image inspect -f '{{.Id}}' "$candidate")" ]]
+grep -q 'Ingestion worker heartbeat unavailable' "$fixture/failure.log"
+[[ $(docker inspect -f '{{.Image}}' "$("${c[@]}" ps -q ingestion-worker)") == "$(docker image inspect -f '{{.Id}}' "$old")" ]]
+[[ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$("${c[@]}" ps -q ingestion-worker)")" == none ]]
 echo INGESTION_WORKER_RELEASE_AND_ROLLBACK_OK

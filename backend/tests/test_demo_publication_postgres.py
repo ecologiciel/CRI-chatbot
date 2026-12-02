@@ -40,7 +40,7 @@ async def test_publication_waits_for_row_and_keeps_concurrent_configuration():
             for schema in ("tenant_fixture", "tenant_other"):
                 await conn.execute(text(f"CREATE SCHEMA {schema}"))
                 await conn.execute(text("SELECT pg_catalog.set_config('search_path', :path, true)"),
-                                   {"path": f"pg_catalog, {schema}, pg_temp"})
+                                   {"path": f"{schema}, pg_catalog, pg_temp"})
                 await conn.run_sync(lambda sync: KBDocument.__table__.create(sync, checkfirst=True))
                 await conn.run_sync(lambda sync: KBChunk.__table__.create(sync, checkfirst=True))
         async with factory.begin() as session:

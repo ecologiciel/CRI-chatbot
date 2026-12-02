@@ -535,6 +535,28 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             async with context.db_session() as session:
                 source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
                 source.source_url = old_url
+            # The provider is paused after reading the original passage. A
+            # concurrent same-version text update must invalidate delivery.
+            from app.models.kb import KBChunk
+            generation_started.clear()
+            finish_generation.clear()
+            content_turn = asyncio.create_task(public.post(f"/api/v1/public/{slugs[0]}/messages",
+                json={"message": "Quelle est la source ? PAUSE_TEST", "language": "fr"}))
+            try:
+                await asyncio.wait_for(generation_started.wait(), timeout=10)
+                async with context.db_session() as session:
+                    chunk = await session.scalar(select(KBChunk).join(KBDocument).where(KBDocument.title == "Source fixture 0"))
+                    original_content = chunk.content
+                    chunk.content = "Contenu fictif modifié pendant la génération."
+            finally:
+                finish_generation.set()
+            changed_content = await asyncio.wait_for(content_turn, timeout=10)
+            assert changed_content.status_code == 200
+            assert changed_content.json()["answer"] != "Réponse fixture 0"
+            assert changed_content.json()["sources"] == []
+            async with context.db_session() as session:
+                chunk = await session.scalar(select(KBChunk).join(KBDocument).where(KBDocument.title == "Source fixture 0"))
+                chunk.content = original_content
             # A concurrent metadata update cannot commit after the final
             # source check but before the delivery decision is complete.
             from app.api.v1.public_chat import _public_source_guard
@@ -561,7 +583,6 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             # the second. An omitted citation or misleading combined page or
             # section must fail even though all passages individually exist.
             from datetime import datetime, timezone
-            from app.models.kb import KBChunk
             from app.schemas.rag import RetrievedChunk
             second_id, point_a, point_b = uuid.uuid4(), str(uuid.uuid4()), str(uuid.uuid4())
             now = datetime.now(timezone.utc)

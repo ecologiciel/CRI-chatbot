@@ -9,6 +9,7 @@ Usage:
 
 from __future__ import annotations
 
+import hashlib
 import math
 import time
 import uuid
@@ -274,6 +275,7 @@ class GenerationService:
                 language=language,
                 chunk_ids=chunk_ids,
                 sources=sources,
+                source_content_hashes={chunk.chunk_id: hashlib.sha256(chunk.content.encode("utf-8")).hexdigest() for chunk in chunks},
                 confidence=confidence,
                 is_confident=is_confident,
                 disclaimer=disclaimer,

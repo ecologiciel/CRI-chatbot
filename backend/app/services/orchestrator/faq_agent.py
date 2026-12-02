@@ -145,6 +145,7 @@ class FAQAgent:
             updates["response"] = gen_response.answer
             updates["chunk_ids"] = gen_response.chunk_ids
             updates["sources"] = gen_response.sources
+            updates["source_content_hashes"] = gen_response.source_content_hashes
             updates["confidence"] = gen_response.confidence
             low_confidence = gen_response.confidence < LOW_EVIDENCE_THRESHOLD
             updates["retrieved_chunks"] = [

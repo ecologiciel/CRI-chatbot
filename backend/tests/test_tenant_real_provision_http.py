@@ -388,6 +388,7 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 reply = await public.post(f"/api/v1/public/{slug}/messages", json={"message": "Quelle est la source ?", "language": "fr"})
                 assert reply.status_code == 200, reply.text
                 assert reply.json()["answer"] == f"Réponse fixture {i}"
+                assert "source_content_hashes" not in reply.json()
                 assert [source["title"] for source in reply.json()["sources"]] == [f"Source fixture {i}"]
                 assert [source["url"] for source in reply.json()["sources"]] == [f"https://example.com/fixture/{i}"]
             from app.core.tenant import TenantContext
@@ -539,7 +540,8 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             from app.api.v1.public_chat import _public_source_guard
             found = await retrieval.retrieve(context, "question", language="fr")
             guarded_result = {"chunk_ids": [chunk.chunk_id for chunk in found.chunks],
-                              "sources": GenerationService._build_sources(found.chunks)}
+                              "sources": GenerationService._build_sources(found.chunks),
+                              "source_content_hashes": {chunk.chunk_id: hashlib.sha256(chunk.content.encode()).hexdigest() for chunk in found.chunks}}
             from app.services.rag.delivery_guard import source_delivery_guard
             async with source_delivery_guard(context, guarded_result) as valid:
                 assert valid
@@ -581,7 +583,8 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                      for index, point, page in ((0, point_a, 2), (1, point_b, 3))]
             combined_chunks = found.chunks + extra
             combined = {"chunk_ids": [chunk.chunk_id for chunk in combined_chunks],
-                        "sources": GenerationService._build_sources(combined_chunks)}
+                        "sources": GenerationService._build_sources(combined_chunks),
+                        "source_content_hashes": {chunk.chunk_id: hashlib.sha256(chunk.content.encode()).hexdigest() for chunk in combined_chunks}}
             assert combined["sources"][1]["page_numbers"] == [2, 3]
             assert combined["sources"][1]["section_path"] == ["Titre"]
             async with source_delivery_guard(context, combined) as valid:
@@ -590,6 +593,11 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 assert not valid
             forged = [combined["sources"][0], {**combined["sources"][1], "page_numbers": [2]}]
             async with source_delivery_guard(context, {**combined, "sources": forged}) as valid:
+                assert not valid
+            async with context.db_session() as session:
+                changed_chunk = await session.scalar(select(KBChunk).where(KBChunk.qdrant_point_id == point_a))
+                changed_chunk.content = "contenu modifié sans changer la version"
+            async with source_delivery_guard(context, combined) as valid:
                 assert not valid
             async def change_metadata():
                 async with context.db_session() as session:

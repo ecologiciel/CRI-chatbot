@@ -1,5 +1,6 @@
 """Validate and lock published source evidence until a delivery decision."""
 
+import hashlib
 from contextlib import asynccontextmanager
 from datetime import date
 
@@ -19,6 +20,7 @@ async def source_delivery_guard(tenant: TenantContext, result: dict, session=Non
     """Keep the cited passages eligible until the delivery decision commits."""
     point_ids = result.get("chunk_ids") or []
     sources = result.get("sources") or []
+    content_hashes = result.get("source_content_hashes") or {}
     if not point_ids and not sources:
         yield True
         return
@@ -26,6 +28,8 @@ async def source_delivery_guard(tenant: TenantContext, result: dict, session=Non
         any(not isinstance(item, str) or not item for item in point_ids) or
         len(set(point_ids)) != len(point_ids) or
         not isinstance(sources, list) or not sources or
+        not isinstance(content_hashes, dict) or set(content_hashes) != set(point_ids) or
+        any(not isinstance(value, str) or len(value) != 64 for value in content_hashes.values()) or
         any(not isinstance(item, dict) or not isinstance(item.get("document_id"), str)
             for item in sources)):
         yield False
@@ -43,7 +47,7 @@ async def source_delivery_guard(tenant: TenantContext, result: dict, session=Non
             KBChunk.qdrant_point_id, KBDocument.id, KBDocument.title,
             KBDocument.source_authority, KBDocument.source_reference,
             KBDocument.source_version, KBDocument.source_url,
-            KBDocument.published_at, KBDocument.language, KBChunk.metadata_,
+            KBDocument.published_at, KBDocument.language, KBChunk.metadata_, KBChunk.content,
         )
         .join(KBDocument, KBDocument.id == KBChunk.document_id)
         .where(
@@ -104,7 +108,8 @@ async def source_delivery_guard(tenant: TenantContext, result: dict, session=Non
         return all(source.get(key) == value for key, value in expected.items())
 
     source_ids = [source["document_id"] for source in sources]
-    yield (current_ids == set(point_ids) and len(source_ids) == len(set(source_ids))
+    content_matches = all(hashlib.sha256(row.content.encode("utf-8")).hexdigest() == content_hashes.get(str(row.qdrant_point_id)) for row in rows)
+    yield (current_ids == set(point_ids) and content_matches and len(source_ids) == len(set(source_ids))
            and set(source_ids) == set(current_documents)
            and all(citation_matches(source) for source in sources))
 

@@ -378,7 +378,9 @@ class ConversationService:
                 sources = metadata.get("sources")
                 if isinstance(sources, list):
                     ids = message.chunk_ids if isinstance(message.chunk_ids, list) else []
-                    return {"sources": sources[:3], "chunk_ids": ids}
+                    hashes = metadata.get("source_content_hashes")
+                    return {"sources": sources[:3], "chunk_ids": ids,
+                            "source_content_hashes": hashes if isinstance(hashes, dict) else {}}
         return {"sources": [], "chunk_ids": []}
 
     # ── Metadata update ──

@@ -457,6 +457,7 @@ class MessageHandler:
                         "language": result.get("language"),
                         "confidence": result.get("confidence"),
                         "sources": result.get("sources", []),
+                        "source_content_hashes": result.get("source_content_hashes", {}),
                         # A timeout or malformed provider response can occur
                         # after acceptance, so do not claim definitive failure.
                         "delivery_state": "unconfirmed" if not out_wamid else "accepted",

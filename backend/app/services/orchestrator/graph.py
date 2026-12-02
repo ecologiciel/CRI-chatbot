@@ -463,6 +463,7 @@ async def run_conversation(
             "language": final_state.get("language", "fr"),
             "chunk_ids": final_state.get("chunk_ids", []),
             "sources": final_state.get("sources", []),
+            "source_content_hashes": final_state.get("source_content_hashes", {}),
             "confidence": final_state.get("confidence", 0.0),
             "escalation_id": final_state.get("escalation_id"),
             "suppress_auto_response": final_state.get("suppress_auto_response", False),

@@ -457,6 +457,8 @@ async def get_document_ai_review(
         require_role(AdminRole.super_admin, AdminRole.admin_tenant, AdminRole.document_validator)
     ),
 ) -> dict[str, object]:
+    from app.services.rag.evaluation_documents import eligible_documents_query
+
     async with tenant.db_session() as session:
         if await session.scalar(select(KBDocument.id).where(KBDocument.id == document_id)) is None:
             raise ResourceNotFoundError("Document introuvable.")
@@ -465,11 +467,15 @@ async def get_document_ai_review(
         provider = grant.provider if grant is not None else None
         allow_embedding = bool(grant and grant.allow_embedding and grant.revoked_at is None)
         allow_generation = bool(grant and grant.allow_generation and grant.revoked_at is None)
+        search_metadata_eligible = await session.scalar(
+            select(eligible_documents_query([document_id]).exists())
+        )
     return {
         "state": state,
         "provider": provider,
         "allow_embedding": allow_embedding,
         "allow_generation": allow_generation,
+        "search_metadata_eligible": bool(search_metadata_eligible),
         "enforcement_active": False,
     }
 

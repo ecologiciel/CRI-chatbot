@@ -193,6 +193,8 @@ async def test_http_creates_isolated_institution_resources(tmp_path):
                                 raise AssertionError("Worker rejected fixture document")
                             await asyncio.sleep(0.2)
                     await asyncio.wait_for(wait_for_indexing(), timeout=50)
+                    review_url = f"/api/v1/kb/documents/{document_ids[0]}/ai-review"
+                    assert (await client.get(review_url, headers=tenant_headers)).json()["search_metadata_eligible"] is True
                     embedding = AsyncMock()
                     embedding.embed_single.return_value = [0.1] * 768
                     with patch("app.services.rag.retrieval.get_qdrant", return_value=qdrant), \
@@ -207,18 +209,21 @@ async def test_http_creates_isolated_institution_resources(tmp_path):
                             original_version = grant.index_version
                             grant.index_version = original_version + 1
                         assert not (await retrieval.retrieve(tenants[0], "question", language="fr")).chunks
+                        assert (await client.get(review_url, headers=tenant_headers)).json()["search_metadata_eligible"] is False
                         assert (await retrieval.retrieve(tenants[1], "question", language="fr")).chunks
                         async with tenants[0].db_session() as session:
                             grant = await session.get(KBDocumentAIGrant, uuid.UUID(document_ids[0]))
                             grant.index_version = original_version
                             grant.allow_generation = False
                         assert not (await retrieval.retrieve(tenants[0], "question", language="fr")).chunks
+                        assert (await client.get(review_url, headers=tenant_headers)).json()["search_metadata_eligible"] is False
                         async with tenants[0].db_session() as session:
                             grant = await session.get(KBDocumentAIGrant, uuid.UUID(document_ids[0]))
                             grant.allow_generation = True
                             from datetime import UTC, datetime
                             grant.revoked_at = datetime.now(UTC)
                         assert not (await retrieval.retrieve(tenants[0], "question", language="fr")).chunks
+                        assert (await client.get(review_url, headers=tenant_headers)).json()["search_metadata_eligible"] is False
                         async with tenants[0].db_session() as session:
                             grant = await session.get(KBDocumentAIGrant, uuid.UUID(document_ids[0]))
                             grant.revoked_at = None

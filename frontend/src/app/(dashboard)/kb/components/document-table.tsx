@@ -543,6 +543,9 @@ export function DocumentTable() {
                     <p>Impossible de vérifier la décision. Réessayez.</p> : aiReview.data && <>
                       <p>{aiReview.data.state === "missing" ? "Aucune décision liée au fichier n’est enregistrée. Téléchargez et examinez le fichier avant de l’autoriser." :
                         aiReview.data.state === "revoked" ? "La décision a été retirée. Un nouvel examen est nécessaire pour autoriser à nouveau le fichier." : "Une décision liée à un fichier est enregistrée. Cet état ne confirme pas que le fichier ou son index correspondent toujours à la version examinée. Après chaque réexamen, réindexez le document."}</p>
+                      <p>{aiReview.data.search_metadata_eligible
+                        ? "Les conditions documentaires de recherche sont remplies à cet instant. La disponibilité des vecteurs et la qualité des réponses ne sont pas vérifiées ici."
+                        : "Les conditions documentaires de recherche ne sont pas toutes remplies. Vérifiez la validation, l’autorisation, la provenance, l’expiration et l’indexation."}</p>
                       {!aiReview.data.enforcement_active && <p>La protection complète n’est pas encore active : enregistrer ou retirer cette décision ne garantit pas encore l’arrêt des utilisations par l’IA.</p>}
                       <label className="flex items-start gap-2">
                         <input type="checkbox" checked={authorizedDocumentId === selectedDocument.id}

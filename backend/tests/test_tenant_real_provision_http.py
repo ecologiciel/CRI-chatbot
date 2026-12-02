@@ -375,6 +375,23 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 assert response.json()["sources"][0]["title"] == f"Source fixture {index}"
             print("CAPACITY_FIXTURE five_completed=5 sixth_status=503 "
                   f"rejected_seconds={reject_seconds:.3f} max_seconds={max(t for _, t in results):.3f}")
+            # Repeat five concurrent turns in bounded waves using the same
+            # isolated sessions. This can reveal connection leaks across turns.
+            import statistics
+            wave_seconds = []
+            for _ in range(6):
+                wave = await asyncio.wait_for(
+                    asyncio.gather(*(load_turn(*item) for item in load_tokens[:5])), timeout=20
+                )
+                for (response, duration), (index, _) in zip(wave, load_tokens[:5], strict=True):
+                    assert response.status_code == 200, response.text
+                    assert response.json()["answer"] == f"Réponse fixture {index}"
+                    assert response.json()["sources"][0]["title"] == f"Source fixture {index}"
+                    wave_seconds.append(duration)
+            ordered = sorted(wave_seconds)
+            print("CAPACITY_REPEAT completed=30 errors=0 "
+                  f"median_seconds={statistics.median(ordered):.3f} "
+                  f"p95_seconds={ordered[28]:.3f}")
             # Disable A while a response is being generated. The provider has
             # already received the synthetic request, but its result must not
             # be published after the disabling update commits.

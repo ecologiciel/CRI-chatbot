@@ -47,8 +47,12 @@ $outcome = 'unknown'
 $unhealthy = @()
 try {
     $raw = Read-Containers
+    if (-not $raw.TrimStart().StartsWith('[')) { throw 'Unexpected container response' }
     $items = @(ConvertFrom-Json -InputObject $raw | ForEach-Object { $_ })
     if ($items.Count -eq 0) { throw 'Empty container listing' }
+    foreach ($item in $items) {
+        if (-not ($item.name -is [string]) -or -not ($item.state -is [string])) { throw 'Invalid container entry' }
+    }
     foreach ($worker in $workers) {
         $containerName = "$Project-$worker-1"
         $matched = @($items | Where-Object { $_.name -eq $containerName })

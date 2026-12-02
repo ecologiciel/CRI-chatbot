@@ -24,7 +24,7 @@ $s = Run-Check
 if ($s.outcome -ne 'worker_problem' -or $s.alert) { throw 'First failure should not alert' }
 $s = Run-Check
 if ($s.alert -ne 'worker_problem' -or @($s.workers_with_problem).Count -ne 1) { throw 'Worker alert missing' }
-Set-Content -LiteralPath $fixture -Value '{broken private-example' -Encoding UTF8
+Set-Content -LiteralPath $fixture -Value '{"error":"private-example"}' -Encoding UTF8
 $s = Run-Check
 if ($s.outcome -ne 'unknown' -or $s.alert -ne 'worker_problem') { throw 'Unknown state lost previous alert' }
 $s = Run-Check

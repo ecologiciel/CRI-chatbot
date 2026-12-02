@@ -32,8 +32,12 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
     url = make_url(URL)
     if url.host != "fixture-db" or url.database != "ragtest_consent_atomic":
         raise RuntimeError("Refusing non-fixture database")
-    if os.getenv("TEST_CONSENT_REAL_ARQ") == "1" and get_settings().redis_host != "fixture-redis":
+    if (os.getenv("TEST_CONSENT_REAL_ARQ") == "1" or os.getenv("TEST_CONSENT_REAL_AUTH") == "1") and get_settings().redis_host != "fixture-redis":
         raise RuntimeError("Refusing non-fixture Redis")
+    if os.getenv("TEST_CONSENT_REAL_AUTH") == "1" and (get_settings().postgres_host != "fixture-db" or get_settings().postgres_db != "ragtest_consent_atomic"):
+        raise RuntimeError("Refusing non-fixture auth database")
+    if os.getenv("TEST_CONSENT_REAL_AUTH") == "1" and get_settings().jwt_secret_key != "fixture-jwt-" * 6:
+        raise RuntimeError("Refusing non-fixture JWT signing key")
     if get_settings().kms_master_key != "11" * 32:
         raise RuntimeError("Refusing non-fixture key")
     engine = create_async_engine(url)
@@ -50,6 +54,22 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
             await conn.execute(text("CREATE TABLE public.tenants (id uuid PRIMARY KEY)"))
             await conn.execute(text("INSERT INTO public.tenants (id) VALUES (:id)"), {"id": tenant_id})
             await conn.execute(text("INSERT INTO public.tenants (id) VALUES (:id)"), {"id": other_tenant_id})
+            if os.getenv("TEST_CONSENT_REAL_AUTH") == "1":
+                from app.services.auth.service import AuthService
+
+                await conn.execute(text("CREATE TYPE public.adminrole AS ENUM ('admin_tenant','viewer')"))
+                await conn.execute(text("""CREATE TABLE public.admins (
+                    id uuid PRIMARY KEY, email varchar(255) NOT NULL, password_hash varchar(255) NOT NULL,
+                    full_name varchar(255) NOT NULL, role public.adminrole NOT NULL, tenant_id uuid,
+                    is_active boolean NOT NULL, last_login timestamptz,
+                    created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())"""))
+                password_hash = AuthService.hash_password("Fixture-password-42!")
+                for email, role, identity in (("a@fixture.example", "admin_tenant", tenant_id),
+                                              ("b@fixture.example", "admin_tenant", other_tenant_id),
+                                              ("viewer@fixture.example", "viewer", tenant_id)):
+                    await conn.execute(text("""INSERT INTO public.admins (id,email,password_hash,full_name,role,tenant_id,is_active)
+                        VALUES (:id,:email,:password,'Fixture',CAST(:role AS public.adminrole),:tenant,true)"""),
+                        {"id": uuid.uuid4(), "email": email, "password": password_hash, "role": role, "tenant": identity})
             await conn.execute(text("CREATE TABLE public.tenant_keys (tenant_id uuid NOT NULL, key_version integer NOT NULL, encrypted_key bytea NOT NULL, is_active boolean NOT NULL)"))
             for identity in (tenant_id, other_tenant_id):
                 nonce = os.urandom(12)
@@ -106,6 +126,58 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
                 await read_consent_reason(other, other_contact_id, stored.id, admin_id)
             with pytest.raises(ResourceNotFoundError):
                 await read_consent_reason(tenant, uuid.uuid4(), stored.id, admin_id)
+            if os.getenv("TEST_CONSENT_REAL_AUTH") == "1":
+                from fastapi import FastAPI, Request
+                from fastapi.responses import JSONResponse
+                from httpx import ASGITransport, AsyncClient
+                from app.api.v1.contacts import router
+                from app.core.exceptions import AuthenticationError, AuthorizationError
+                from app.core.redis import init_redis, close_redis
+                from app.services.auth.service import AuthService
+                from app.services.auth.session_manager import get_session_manager
+
+                await init_redis()
+                try:
+                    auth = AuthService()
+                    token_a = (await auth.login("a@fixture.example", "Fixture-password-42!", "127.0.0.1")).access_token
+                    token_b = (await auth.login("b@fixture.example", "Fixture-password-42!", "127.0.0.1")).access_token
+                    viewer = (await auth.login("viewer@fixture.example", "Fixture-password-42!", "127.0.0.1")).access_token
+                    app = FastAPI()
+                    app.include_router(router)
+
+                    @app.middleware("http")
+                    async def bind_fixture_tenant(request: Request, call_next):
+                        request.state.tenant = tenant if request.headers.get("x-fixture-tenant") == "a" else other
+                        return await call_next(request)
+
+                    @app.exception_handler(AuthenticationError)
+                    async def unauthenticated(_request, _error):
+                        return JSONResponse({"detail": "unauthenticated"}, status_code=401)
+
+                    @app.exception_handler(AuthorizationError)
+                    async def unauthorized(_request, _error):
+                        return JSONResponse({"detail": "forbidden"}, status_code=403)
+
+                    async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://fixture") as client:
+                        path = f"/contacts/{contact_id}/consent-audits/{stored.id}/reason"
+                        async def get_reason(token, target):
+                            return await client.get(path, headers={"Authorization": f"Bearer {token}", "x-fixture-tenant": target})
+                        assert (await get_reason(viewer, "a")).status_code == 403
+                        assert (await get_reason(token_b, "a")).status_code == 403
+                        assert (await get_reason(token_a, "b")).status_code == 403
+                        response = await get_reason(token_a, "a")
+                        assert response.status_code == 200 and response.json() == {"reason": "fixture-approved"}
+                        assert response.headers["cache-control"] == "no-store"
+                        async with engine.begin() as conn:
+                            await conn.execute(text("UPDATE public.admins SET role='viewer' WHERE email='a@fixture.example'"))
+                        assert (await get_reason(token_a, "a")).status_code == 401
+                        async with engine.begin() as conn:
+                            await conn.execute(text("UPDATE public.admins SET role='admin_tenant' WHERE email='a@fixture.example'"))
+                        from app.services.auth.jwt import JWTManager
+                        await get_session_manager().invalidate_session(JWTManager.verify_token(token_a)["sub"])
+                        assert (await get_reason(token_a, "a")).status_code == 401
+                finally:
+                    await close_redis()
             async with engine.begin() as conn:
                 await conn.execute(text("ALTER TABLE public.audit_logs ADD CONSTRAINT fixture_reject_read CHECK (action <> 'consent_reason_read') NOT VALID"))
             with pytest.raises(IntegrityError):
@@ -218,6 +290,6 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
             assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE action='opt_in_change' AND tenant_slug='fixture_consent' AND resource_id=:id"), {"id": str(contact_id)}) == (6 if os.getenv("TEST_CONSENT_REAL_ARQ") == "1" else 5)
             assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE action='opt_in_change' AND tenant_slug='fixture_other' AND resource_id=:id"), {"id": str(other_contact_id)}) == 3
             assert await conn.scalar(text("SELECT count(DISTINCT id) FROM public.audit_logs WHERE action='opt_in_change'")) == (9 if os.getenv("TEST_CONSENT_REAL_ARQ") == "1" else 8)
-            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE action='consent_reason_read'")) == 1
+            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE action='consent_reason_read'")) == (2 if os.getenv("TEST_CONSENT_REAL_AUTH") == "1" else 1)
     finally:
         await engine.dispose()

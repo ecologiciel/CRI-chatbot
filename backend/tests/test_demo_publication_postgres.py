@@ -19,7 +19,7 @@ from app.core.exceptions import TenantLifecycleBusyError
 from app.models.audit import AuditLog
 from app.models.enums import KBDocumentStatus, TenantStatus
 from app.models.tenant import Tenant
-from app.models.kb import KBDocument, KBChunk
+from app.models.kb import KBDocument, KBDocumentAIGrant, KBChunk
 from app.schemas.auth import AdminTokenPayload
 from app.schemas.tenant import DemoPublicationUpdate, TenantUpdate
 
@@ -47,6 +47,7 @@ async def test_publication_waits_for_row_and_keeps_concurrent_configuration():
                 await conn.execute(text("SELECT pg_catalog.set_config('search_path', :path, true)"),
                                    {"path": f"{schema}, pg_catalog, pg_temp"})
                 await conn.run_sync(lambda sync: KBDocument.__table__.create(sync, checkfirst=True))
+                await conn.run_sync(lambda sync: KBDocumentAIGrant.__table__.create(sync, checkfirst=True))
                 await conn.run_sync(lambda sync: KBChunk.__table__.create(sync, checkfirst=True))
         async with factory.begin() as session:
             session.add(Tenant(id=tenant_id, name="Fixture", slug="fixture", region="Fixture",
@@ -78,6 +79,36 @@ async def test_publication_waits_for_row_and_keeps_concurrent_configuration():
                 await session.flush()
                 session.add(KBChunk(document_id=doc_id, content="Fixture", chunk_index=0,
                                     index_version=1, qdrant_point_id=point_id))
+            # A matching vector alone is insufficient without a current grant.
+            await qdrant.upsert("kb_fixture", points=[models.PointStruct(id=point_id, vector=[0.1, 0.2, 0.3])], wait=True)
+            with pytest.raises(TenantLifecycleBusyError):
+                await update_demo_publication(tenant_id, DemoPublicationUpdate(enabled=True), admin)
+            async with factory.begin() as session:
+                await set_tenant_search_path(session, "tenant_fixture")
+                session.add(KBDocumentAIGrant(document_id=doc_id, file_sha256="a" * 64, provider="gemini",
+                    allow_embedding=True, allow_generation=False, reviewed_by=actor_id,
+                    reviewed_at=datetime.now(UTC), index_version=1))
+            with pytest.raises(TenantLifecycleBusyError):
+                await update_demo_publication(tenant_id, DemoPublicationUpdate(enabled=True), admin)
+            async with factory.begin() as session:
+                await set_tenant_search_path(session, "tenant_fixture")
+                grant = await session.get(KBDocumentAIGrant, doc_id)
+                grant.allow_generation = True
+                grant.index_version = 2
+            with pytest.raises(TenantLifecycleBusyError):
+                await update_demo_publication(tenant_id, DemoPublicationUpdate(enabled=True), admin)
+            async with factory.begin() as session:
+                await set_tenant_search_path(session, "tenant_fixture")
+                grant = await session.get(KBDocumentAIGrant, doc_id)
+                grant.index_version = 1
+                grant.revoked_at = datetime.now(UTC)
+            with pytest.raises(TenantLifecycleBusyError):
+                await update_demo_publication(tenant_id, DemoPublicationUpdate(enabled=True), admin)
+            async with factory.begin() as session:
+                await set_tenant_search_path(session, "tenant_fixture")
+                grant = await session.get(KBDocumentAIGrant, doc_id)
+                grant.revoked_at = None
+            await qdrant.delete("kb_fixture", points_selector=[point_id], wait=True)
             # SQL metadata alone is insufficient, even if the vector exists in another tenant collection.
             await qdrant.upsert("kb_other", points=[models.PointStruct(id=point_id, vector=[0.1, 0.2, 0.3])], wait=True)
             with pytest.raises(TenantLifecycleBusyError):

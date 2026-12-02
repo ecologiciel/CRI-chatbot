@@ -9,6 +9,7 @@ variables and are never written to disk or printed.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -31,10 +32,66 @@ def _required(name: str) -> str:
     return value
 
 
+def _existing_document_action(document: dict, review: dict) -> str:
+    """Never infer approval or bypass source validation during bootstrap."""
+    if not (
+        review.get("state") == "recorded"
+        and review.get("provider") == "gemini"
+        and review.get("allow_embedding") is True
+        and review.get("allow_generation") is True
+    ):
+        return "review"
+    if document.get("status") == "pending_validation":
+        return "validate"
+    if document.get("status") in {"indexed", "pending", "indexing"}:
+        return "skip"
+    if document.get("status") == "error":
+        return "reindex"
+    return "review"
+
+
 async def _request(client: httpx.AsyncClient, method: str, path: str, **kwargs) -> httpx.Response:
     response = await client.request(method, path, **kwargs)
     response.raise_for_status()
     return response
+
+
+async def _list_all(client: httpx.AsyncClient, path: str, headers: dict, params: dict | None = None) -> list:
+    """Collect a complete listing or stop when concurrent changes make it unclear."""
+    collected = []
+    seen_ids = set()
+    expected_total = None
+    page = 1
+    while True:
+        response = await _request(client, "GET", path, headers=headers,
+                                  params={**(params or {}), "page": page, "page_size": 100})
+        data = response.json()
+        items, total = data["items"], data["total"]
+        if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+            raise ValueError("Invalid listing count")
+        if expected_total is None:
+            expected_total = total
+        elif total != expected_total:
+            raise ValueError("Listing changed during bootstrap; retry after changes finish")
+        for item in items:
+            if item["id"] in seen_ids:
+                raise ValueError("Duplicate listing ID; resolve before bootstrap")
+            seen_ids.add(item["id"])
+            collected.append(item)
+        if len(seen_ids) == expected_total:
+            return collected
+        if not items or len(seen_ids) > expected_total:
+            raise ValueError("Incomplete listing; retry bootstrap")
+        page += 1
+
+
+async def _existing_documents(client: httpx.AsyncClient, headers: dict) -> dict:
+    documents = {}
+    for item in await _list_all(client, "/api/v1/kb/documents", headers):
+        if item["title"] in documents:
+            raise ValueError("Duplicate document title; resolve before bootstrap")
+        documents[item["title"]] = item
+    return documents
 
 
 def _collection_date(document_path: Path) -> str:
@@ -76,8 +133,8 @@ async def main() -> int:
         )
         headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
-        tenants = await _request(client, "GET", "/api/v1/tenants/", headers=headers)
-        onssa = next((item for item in tenants.json()["items"] if item["slug"] == "onssa"), None)
+        tenants = await _list_all(client, "/api/v1/tenants/", headers)
+        onssa = next((item for item in tenants if item["slug"] == "onssa"), None)
         if onssa is None:
             tenant_response = await _request(
                 client,
@@ -125,14 +182,8 @@ async def main() -> int:
             "DEMO_TENANT_ADMIN_EMAIL", "onssa.admin@ecologiciel.com"
         )
         tenant_admin_password = os.environ.get("DEMO_TENANT_ADMIN_PASSWORD", password)
-        tenant_admins = await _request(
-            client,
-            "GET",
-            "/api/v1/auth/admins",
-            headers=headers,
-            params={"tenant_id": onssa["id"], "page_size": 100},
-        )
-        if not any(item["email"] == tenant_admin_email for item in tenant_admins.json()["items"]):
+        tenant_admins = await _list_all(client, "/api/v1/auth/admins", headers, {"tenant_id": onssa["id"]})
+        if not any(item["email"].casefold() == tenant_admin_email.casefold() for item in tenant_admins):
             await _request(
                 client,
                 "POST",
@@ -157,20 +208,26 @@ async def main() -> int:
         if os.environ.get("DEMO_AUTHORIZE_EXTERNAL_AI", "").strip().lower() not in {"1", "true", "yes"}:
             raise ValueError("Corpus import requires explicit DEMO_AUTHORIZE_EXTERNAL_AI=true authorization")
 
+        titles = [source["title"] for source in manifest["sources"]]
+        if len(titles) != len(set(titles)):
+            raise ValueError("Duplicate source titles in manifest; resolve before bootstrap")
         tenant_headers = {**headers, "X-Tenant-ID": onssa["id"]}
-        existing_docs = await _request(
-            client,
-            "GET",
-            "/api/v1/kb/documents",
-            headers=tenant_headers,
-            params={"page_size": 100},
-        )
-        existing_documents = {item["title"]: item for item in existing_docs.json()["items"]}
+        existing_documents = await _existing_documents(client, tenant_headers)
 
         for source in manifest["sources"]:
             existing = existing_documents.get(source["title"])
             if existing is not None:
-                if existing["status"] != "indexed":
+                review = await _request(
+                    client, "GET", f"/api/v1/kb/documents/{existing['id']}/ai-review",
+                    headers=tenant_headers,
+                )
+                action = _existing_document_action(existing, review.json())
+                if action == "review":
+                    print(f"Document requires human review before reindexing: {source['title']}")
+                    continue
+                if action == "validate":
+                    print(f"Document requires source validation: {source['title']}")
+                elif action == "reindex":
                     await _request(
                         client,
                         "POST",
@@ -178,8 +235,8 @@ async def main() -> int:
                         headers=tenant_headers,
                     )
                     print(f"Requeued existing document: {source['title']}")
-                else:
-                    print(f"Skipped indexed document: {source['title']}")
+                elif action == "skip":
+                    print(f"Skipped already indexed or queued document: {source['title']}")
                 continue
             document_path = corpus_dir / "corpus" / f"{source['slug']}.md"
             if not document_path.is_file():
@@ -187,6 +244,7 @@ async def main() -> int:
                 return 1
             collected_at = _collection_date(document_path)
             version = f"collecte-{collected_at}"
+            document_bytes = document_path.read_bytes()
             upload = await _request(
                 client,
                 "POST",
@@ -201,7 +259,7 @@ async def main() -> int:
                     "source_reference": source["title"],
                     "source_version": version,
                 },
-                files={"file": (document_path.name, document_path.read_bytes(), "text/markdown")},
+                files={"file": (document_path.name, document_bytes, "text/markdown")},
             )
             document = upload.json()
             await _request(
@@ -211,6 +269,7 @@ async def main() -> int:
                 headers=tenant_headers,
                 json={
                     "external_ai_authorized": True,
+                    "reviewed_file_sha256": hashlib.sha256(document_bytes).hexdigest(),
                     "source_authority": manifest["source_authority"],
                     "source_reference": source["title"],
                     "source_version": version,

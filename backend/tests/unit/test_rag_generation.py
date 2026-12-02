@@ -1,5 +1,6 @@
 """Unit tests for GenerationService — full RAG generation pipeline."""
 
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -14,6 +15,16 @@ from app.services.rag.generation import GenerationService
 _RETRIEVAL_PATCH = "app.services.rag.generation.get_retrieval_service"
 _GEMINI_PATCH = "app.services.rag.generation.get_gemini_service"
 _LANGUAGE_PATCH = "app.services.rag.generation.get_language_service"
+
+
+@pytest.fixture(autouse=True)
+def synthetic_source_guard():
+    """Prompt-unit fixtures bypass the separately tested real DB source guard."""
+    @asynccontextmanager
+    async def allow_fixture_sources(tenant, chunks):
+        yield
+    with patch("app.services.rag.generation.authorized_chunks_for_generation", allow_fixture_sources):
+        yield
 
 
 def _make_chunks(count=3, score=0.85):
@@ -131,9 +142,9 @@ class TestLowConfidenceDisclaimer:
 
     @pytest.mark.asyncio
     async def test_low_confidence_disclaimer(self, tenant_context):
-        """confidence=0.45 prepends a disclaimer."""
+        """Moderate evidence prepends a disclaimer."""
         service, _, _ = _make_service(
-            retrieval_result=_make_retrieval_result(confidence=0.45),
+            retrieval_result=_make_retrieval_result(confidence=0.60),
         )
         request = GenerationRequest(query="Question vague", language="fr")
 

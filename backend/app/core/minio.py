@@ -3,6 +3,8 @@
 All operations MUST target tenant's bucket: cri-{tenant.slug}
 """
 
+import asyncio
+
 import aiohttp
 from miniopy_async import Minio
 
@@ -37,5 +39,28 @@ async def get_object_bytes(bucket_name: str, object_name: str) -> bytes:
         response = await get_minio().get_object(bucket_name, object_name, session)
         try:
             return await response.read()
+        finally:
+            response.release()
+
+
+class ObjectSizeLimitError(Exception):
+    """Object exceeds a caller-supplied byte limit."""
+
+
+async def get_object_bytes_limited(
+    bucket_name: str, object_name: str, *, max_bytes: int, timeout_seconds: float = 30.0,
+) -> bytes:
+    """Read a bounded stream and release the response on success or failure."""
+    if max_bytes <= 0 or timeout_seconds <= 0:
+        raise ValueError("Read limit and timeout must be positive")
+    async with asyncio.timeout(timeout_seconds), aiohttp.ClientSession() as session:
+        response = await get_minio().get_object(bucket_name, object_name, session)
+        try:
+            result = bytearray()
+            async for chunk in response.content.iter_chunked(min(max_bytes + 1, 65536)):
+                if len(chunk) > max_bytes - len(result):
+                    raise ObjectSizeLimitError("Object exceeds read limit")
+                result.extend(chunk)
+            return bytes(result)
         finally:
             response.release()

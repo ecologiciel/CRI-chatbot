@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Search,
   MoreHorizontal,
@@ -42,7 +42,10 @@ import {
   useDocuments,
   useDocumentCategories,
   useDocumentAiEvidence,
+  useDocumentAiReview,
   useDeleteDocument,
+  useReviewDocumentAi,
+  useRevokeDocumentAi,
   useReindexDocument,
   useValidateDocument,
 } from "@/hooks/use-documents";
@@ -150,7 +153,10 @@ export function DocumentTable() {
   const [page, setPage] = useState(1);
   const [selectedDocument, setSelectedDocument] = useState<KBDocument | null>(null);
   const aiEvidence = useDocumentAiEvidence(canValidate && selectedDocument?.validated_at ? selectedDocument.id : null);
+  const aiReview = useDocumentAiReview(canValidate && selectedDocument?.validated_at ? selectedDocument.id : null);
   const [authorizedDocumentId, setAuthorizedDocumentId] = useState<string | null>(null);
+  const [reviewedFile, setReviewedFile] = useState<{ id: string; sha256: string } | null>(null);
+  const reviewEpoch = useRef(0);
   const [downloading, setDownloading] = useState(false);
   const api = useApiClient();
   const { data: categories = [] } = useDocumentCategories();
@@ -171,6 +177,8 @@ export function DocumentTable() {
   const deleteDoc = useDeleteDocument();
   const reindexDoc = useReindexDocument();
   const validateDoc = useValidateDocument();
+  const reviewAi = useReviewDocumentAi();
+  const revokeAi = useRevokeDocumentAi();
 
   const documents = data?.items ?? [];
   const total = data?.total ?? 0;
@@ -196,6 +204,10 @@ export function DocumentTable() {
       toast.error("Confirmez l'autorisation de transmission au fournisseur d'IA.");
       return;
     }
+    if (reviewedFile?.id !== doc.id) {
+      toast.error("Téléchargez et examinez le fichier avant de le valider.");
+      return;
+    }
     if (!doc.source_authority?.trim() || !doc.source_reference?.trim() || !doc.source_version?.trim()) {
       toast.error("Renseignez l'autorité, la référence et la version. La date de publication est facultative si elle est inconnue.");
       return;
@@ -204,16 +216,22 @@ export function DocumentTable() {
       toast.error("Indiquez une URL de source HTTP ou HTTPS valide.");
       return;
     }
-    validateDoc.mutate({document: doc, externalAiAuthorized: true}, {
-      onSuccess: () => { toast.success(`Document "${doc.title}" validé et envoyé à l'indexation`); setAuthorizedDocumentId(null); setSelectedDocument(null); },
+    validateDoc.mutate({document: doc, externalAiAuthorized: true, reviewedFileSha256: reviewedFile.sha256}, {
+      onSuccess: () => { toast.success(`Document "${doc.title}" validé et envoyé à l'indexation`); reviewEpoch.current++; setReviewedFile(null); setAuthorizedDocumentId(null); setSelectedDocument(null); },
       onError: () => toast.error("Validation impossible", { description: "Vérifiez les métadonnées et l'autorisation de transmission, puis réessayez." }),
     });
   }
 
   async function downloadDocument(doc: KBDocument) {
     setDownloading(true);
+    const epoch = reviewEpoch.current;
     try {
       const file = await api.download(`/kb/documents/${doc.id}/file`);
+      let sha256: string | null = null;
+      if (canValidate && (doc.status === "pending_validation" || doc.validated_at)) {
+        const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+        sha256 = Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join("");
+      }
       const objectUrl = URL.createObjectURL(file);
       const extension = doc.file_path?.match(/\.(pdf|docx|txt|md|csv)$/i)?.[0] || "";
       const link = document.createElement("a");
@@ -222,12 +240,32 @@ export function DocumentTable() {
       document.body.appendChild(link);
       link.click();
       link.remove();
+      if (sha256 && epoch === reviewEpoch.current) setReviewedFile({ id: doc.id, sha256 });
       setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
     } catch {
       toast.error("Téléchargement impossible", { description: "Vérifiez la disponibilité du fichier et du contrôle antivirus." });
     } finally {
       setDownloading(false);
     }
+  }
+
+  function handleAiReview(doc: KBDocument) {
+    if (reviewedFile?.id !== doc.id || authorizedDocumentId !== doc.id) return;
+    reviewAi.mutate({ id: doc.id, sha256: reviewedFile.sha256 }, {
+      onSuccess: () => {
+        setAuthorizedDocumentId(null);
+        setReviewedFile(null);
+        toast.success("Décision enregistrée", { description: "Réindexez le document pour lier son index au fichier examiné." });
+      },
+      onError: () => toast.error("Réexamen impossible", { description: "Le fichier a pu changer. Téléchargez-le de nouveau et réessayez." }),
+    });
+  }
+
+  function handleAiRevocation(doc: KBDocument) {
+    revokeAi.mutate(doc.id, {
+      onSuccess: () => toast.success("Retrait enregistré", { description: "Un envoi déjà commencé peut se terminer." }),
+      onError: () => toast.error("Retrait impossible. Réessayez."),
+    });
   }
 
   function updateEvidence(
@@ -481,7 +519,7 @@ export function DocumentTable() {
         )}
       </div>
 
-      <Dialog open={selectedDocument !== null} onOpenChange={(open) => { if (!open) { setAuthorizedDocumentId(null); setSelectedDocument(null); } }}>
+      <Dialog open={selectedDocument !== null} onOpenChange={(open) => { if (!open) { reviewEpoch.current++; setReviewedFile(null); setAuthorizedDocumentId(null); setSelectedDocument(null); } }}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>{selectedDocument?.title || "Document"}</DialogTitle>
@@ -498,12 +536,37 @@ export function DocumentTable() {
                       "Aucune validation avec autorisation d’envoi à l’IA trouvée dans le journal. Vérifiez l’autorisation avant toute utilisation."}
                 </div>
               )}
+              {canValidate && selectedDocument.validated_at && (
+                <div className="space-y-2 rounded border p-3">
+                  <p className="font-medium">Décision d’utilisation par l’IA</p>
+                  {aiReview.isLoading ? <p>Vérification de la décision…</p> : aiReview.isError ?
+                    <p>Impossible de vérifier la décision. Réessayez.</p> : aiReview.data && <>
+                      <p>{aiReview.data.state === "missing" ? "Aucune décision liée au fichier n’est enregistrée." :
+                        aiReview.data.state === "revoked" ? "La décision a été retirée." : "Une décision liée au fichier est enregistrée. Une indexation est nécessaire après chaque réexamen."}</p>
+                      {!aiReview.data.enforcement_active && <p>La protection complète n’est pas encore active : enregistrer ou retirer cette décision ne garantit pas encore l’arrêt des utilisations par l’IA.</p>}
+                      <label className="flex items-start gap-2">
+                        <input type="checkbox" checked={authorizedDocumentId === selectedDocument.id}
+                          onChange={(event) => setAuthorizedDocumentId(event.target.checked ? selectedDocument.id : null)} />
+                        <span>Après téléchargement et examen, j’autorise l’utilisation de ce fichier par Gemini pour l’indexation et les réponses.</span>
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        <Button onClick={() => handleAiReview(selectedDocument)} disabled={reviewAi.isPending || authorizedDocumentId !== selectedDocument.id || reviewedFile?.id !== selectedDocument.id}>
+                          {reviewAi.isPending ? "Enregistrement…" : "Enregistrer le réexamen"}
+                        </Button>
+                        {aiReview.data.state === "recorded" && <Button variant="outline" onClick={() => handleAiRevocation(selectedDocument)} disabled={revokeAi.isPending}>
+                          {revokeAi.isPending ? "Retrait…" : "Retirer la décision"}
+                        </Button>}
+                      </div>
+                      <p>Un envoi déjà commencé peut se terminer après une demande de retrait.</p>
+                    </>}
+                </div>
+              )}
               {canValidate && selectedDocument.status === "pending_validation" && <DocumentAiNotice />}
               {canValidate && selectedDocument.status === "pending_validation" && (
                 <label className="flex items-start gap-2">
                   <input type="checkbox" checked={authorizedDocumentId === selectedDocument.id}
                     onChange={(event) => setAuthorizedDocumentId(event.target.checked ? selectedDocument.id : null)} />
-                  <span>J’ai vérifié que ce document peut être transmis au fournisseur d’IA externe pour son indexation et les réponses.</span>
+                  <span>Après téléchargement et examen du fichier, je confirme qu’il peut être transmis au fournisseur d’IA externe pour son indexation et les réponses.</span>
                 </label>
               )}
               <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -558,7 +621,7 @@ export function DocumentTable() {
                   <Download className="me-2 h-4 w-4" />{downloading ? "Vérification…" : "Télécharger le fichier"}
                 </Button>
                 {canValidate && selectedDocument.status === "pending_validation" && (
-                  <Button onClick={() => handleValidate(selectedDocument)} disabled={validateDoc.isPending || authorizedDocumentId !== selectedDocument.id}>
+                  <Button onClick={() => handleValidate(selectedDocument)} disabled={validateDoc.isPending || authorizedDocumentId !== selectedDocument.id || reviewedFile?.id !== selectedDocument.id}>
                     {validateDoc.isPending ? "Validation…" : "Valider et indexer"}
                   </Button>
                 )}

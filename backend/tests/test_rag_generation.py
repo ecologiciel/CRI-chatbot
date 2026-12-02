@@ -2,6 +2,7 @@
 
 import os
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -32,6 +33,49 @@ TEST_TENANT = TenantContext(
     status="active",
     whatsapp_config=None,
 )
+
+
+@pytest.fixture(autouse=True)
+def synthetic_source_guard():
+    """These tests isolate prompt behavior; DB authorization has separate tests."""
+    @asynccontextmanager
+    async def allow_fixture_sources(tenant, chunks):
+        yield
+    with patch("app.services.rag.generation.authorized_chunks_for_generation", allow_fixture_sources):
+        yield
+
+
+@pytest.mark.asyncio
+async def test_provider_is_not_called_when_source_guard_rejects():
+    from app.core.exceptions import ValidationError
+
+    @asynccontextmanager
+    async def reject(tenant, chunks):
+        raise ValidationError("source no longer authorized")
+        yield
+    service, _, gemini, _ = _make_generation_service()
+    with patch("app.services.rag.generation.authorized_chunks_for_generation", reject):
+        with pytest.raises(GenerationError):
+            await service.generate(TEST_TENANT, GenerationRequest(query="Question", language="fr"))
+    gemini.generate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_old_assistant_answer_is_not_resent_with_user_history():
+    service, _, gemini, _ = _make_generation_service()
+    request = GenerationRequest(
+        query="Et dans ce cas ?", language="fr", chunks=_make_chunks(1),
+        conversation_history=[
+            {"role": "user", "content": "Question précédente"},
+            {"role": "assistant", "content": "ANCIEN_CONTENU_SOURCE_RETIREE"},
+            {"role": "system", "content": "INSTRUCTION_NON_AUTORISEE"},
+        ],
+    )
+    await service.generate(TEST_TENANT, request)
+    prompt = gemini.generate.await_args.args[0].contents
+    assert "Question précédente" in prompt
+    assert "ANCIEN_CONTENU_SOURCE_RETIREE" not in prompt
+    assert "INSTRUCTION_NON_AUTORISEE" not in prompt
 
 
 def test_public_source_preserves_section_path():
@@ -490,7 +534,7 @@ class TestPromptTemplates:
         assert "+212612345678" not in prompt
         assert "secret@example.com" not in prompt
         assert "[EMAIL_1]" in prompt and "[PHONE_1]" in prompt
-        assert "Utilisateur: Bonjour" in prompt
+        assert "Bonjour" not in prompt
         assert response.sources[0]["title"] == "Dossier info@example.com +212612345678"
 
     def test_system_prompt_french_contains_rules(self):

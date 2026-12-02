@@ -220,7 +220,7 @@ class TestIngestDocumentSuccess:
             _make_ingestion_service()
         )
 
-        with patcher:
+        with patcher, patch("app.services.rag.ai_authorization.require_ingestion_authorization"):
             result = await service.ingest_document(
                 tenant=TEST_TENANT,
                 document_id=DOCUMENT_ID,
@@ -277,7 +277,7 @@ class TestIngestDocumentDedup:
             mock_session=mock_session,
         )
 
-        with patcher, pytest.raises(IngestionError, match="identique"):
+        with patcher, patch("app.services.rag.ai_authorization.require_ingestion_authorization"), pytest.raises(IngestionError, match="identique"):
             await service.ingest_document(
                 tenant=TEST_TENANT,
                 document_id=DOCUMENT_ID,
@@ -306,7 +306,7 @@ class TestIngestDocumentFailure:
         service, _, embedder, _, _, _, patcher = _make_ingestion_service()
         embedder.embed_batch.side_effect = EmbeddingError("sensitive-provider-value")
         service._update_document_status = AsyncMock()
-        with patcher, pytest.raises(IngestionError):
+        with patcher, patch("app.services.rag.ai_authorization.require_ingestion_authorization"), pytest.raises(IngestionError):
             await service.ingest_document(
                 tenant=TEST_TENANT,
                 document_id=DOCUMENT_ID,
@@ -328,7 +328,7 @@ class TestIngestDocumentFailure:
             mock_qdrant=mock_qdrant,
         )
 
-        with patcher, pytest.raises(IngestionError, match="Ingestion failed"):
+        with patcher, patch("app.services.rag.ai_authorization.require_ingestion_authorization"), pytest.raises(IngestionError, match="Ingestion failed"):
             await service.ingest_document(
                 tenant=TEST_TENANT,
                 document_id=DOCUMENT_ID,

@@ -35,6 +35,7 @@ from app.services.contact.segmentation import SegmentationService, get_segmentat
 from app.services.contact.service import get_contact_service
 from app.services.conversation.service import HUMAN_HANDOFF_STATUSES, get_conversation_service
 from app.services.feedback.service import get_feedback_service
+from app.services.rag.delivery_guard import source_delivery_guard
 from app.services.rag.prompts import PromptTemplates
 from app.services.whatsapp.media import WhatsAppMediaHandler
 from app.services.whatsapp.outbound_fence import OutboundSupersededError
@@ -412,8 +413,12 @@ class MessageHandler:
                     tenant, conversation.id, uuid.UUID(str(escalation_id)) if escalation_id else None,
                 ) as allowed:
                     if allowed:
-                        outbound_attempted = True
-                        out_wamid = await self._sender.send_text(tenant, phone, response_text)
+                        async with source_delivery_guard(tenant, result) as sources_current:
+                            if not sources_current:
+                                response_text = PromptTemplates.get_message("no_answer", result.get("language", "fr"))
+                                result = {**result, "sources": [], "chunk_ids": [], "confidence": 0.0}
+                            outbound_attempted = True
+                            out_wamid = await self._sender.send_text(tenant, phone, response_text)
                     else:
                         suppressed = True
             except OutboundSupersededError:
@@ -452,6 +457,7 @@ class MessageHandler:
                         "language": result.get("language"),
                         "confidence": result.get("confidence"),
                         "sources": result.get("sources", []),
+                        "source_content_hashes": result.get("source_content_hashes", {}),
                         # A timeout or malformed provider response can occur
                         # after acceptance, so do not claim definitive failure.
                         "delivery_state": "unconfirmed" if not out_wamid else "accepted",
@@ -591,8 +597,7 @@ class MessageHandler:
         wamid: str,
     ) -> bool:
         """Answer a persisted `Source` request from local message metadata only."""
-        sources = await self._conversation_service.get_latest_sources(tenant, conversation_id)
-        response = PromptTemplates.format_sources_message(sources)
+        evidence = await self._conversation_service.get_latest_source_evidence(tenant, conversation_id)
         async with self._conversation_service.guard_bot_reply(tenant, conversation_id) as allowed:
             if not allowed:
                 with contextlib.suppress(Exception):
@@ -601,7 +606,10 @@ class MessageHandler:
                         json.dumps({"conversation_id": str(conversation_id)}),
                     )
                 return False
-            out_wamid = await self._sender.send_text(tenant, phone, response)
+            async with source_delivery_guard(tenant, evidence) as sources_current:
+                sources = evidence["sources"] if sources_current else []
+                response = PromptTemplates.format_sources_message(sources)
+                out_wamid = await self._sender.send_text(tenant, phone, response)
         await self._conversation_service.add_message(
             tenant,
             conversation_id,

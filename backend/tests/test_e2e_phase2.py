@@ -435,8 +435,8 @@ class TestApprentissageSupervise:
             cleanup_admin()
 
     @pytest.mark.asyncio
-    async def test_learning_approve_triggers_reinjection(self):
-        """Approuver une question → status approved + arq enqueue appelé."""
+    async def test_learning_approve_reports_publication_paused(self):
+        """Approval cannot enqueue until source lineage and AI consent exist."""
         admin_payload = make_admin_payload(role=AdminRole.admin_tenant.value)
         cleanup_admin = override_admin(admin_payload)
         try:
@@ -458,7 +458,6 @@ class TestApprentissageSupervise:
             with (
                 patch(_TENANT_RESOLVER_PATCH, return_value=tenant),
                 patch("app.api.v1.learning.get_learning_service", return_value=svc_mock),
-                patch("app.api.v1.learning.get_arq_pool", return_value=arq_mock),
             ):
                 async with AsyncClient(
                     transport=ASGITransport(app=app), base_url="http://test"
@@ -468,10 +467,9 @@ class TestApprentissageSupervise:
                         json={"proposed_answer": None, "review_note": None},
                         headers=_make_headers(),
                     )
-            assert resp.status_code == 200
-            data = resp.json()
-            assert data["status"] in ("approved", "modified")
-            arq_mock.enqueue_job.assert_called_once()
+            assert resp.status_code == 409
+            svc_mock.approve_question.assert_not_awaited()
+            arq_mock.enqueue_job.assert_not_awaited()
         finally:
             cleanup_admin()
 

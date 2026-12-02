@@ -1,0 +1,18 @@
+# Inventaire provisoire des flux vers le fournisseur d'IA
+
+État de la branche `codex/document-ai-authorization-binding`, non déployée. Cet inventaire décrit les appels repérés dans le code ; il ne constitue ni un accord de traitement des données, ni une validation juridique, ni une preuve exhaustive d'absence d'autres flux. La configuration de production et ses images doivent être vérifiées séparément.
+
+Le masquage par motifs appliqué aux requêtes Gemini et aux embeddings réduit certains risques, mais ne détecte pas toutes les données personnelles, confidentielles ou institutionnelles. Une institution doit définir les catégories acceptées, les finalités, le fournisseur, la localisation et la durée de conservation, ainsi que ses instructions en cas de retrait. Aucune autorisation institutionnelle n'est supposée ici.
+
+| Flux | Données potentiellement envoyées | Contrôle observé ou préparé | Limite à traiter avant usage institutionnel |
+| --- | --- | --- | --- |
+| Indexation documentaire | Passages et titres pour enrichissement et embeddings | Dans cette branche, décision explicite liée aux octets, au fournisseur Gemini et aux finalités ; garde pendant le traitement. | Revue des documents historiques, déploiement coordonné et politique de rétention fournisseur non établis. |
+| Réponse RAG | Question, historique utilisateur récent et extraits autorisés | Contrôle des passages, de l'autorisation et de la version avant génération ; contrôle des citations et empreintes avant remise. | Les messages de l'utilisateur peuvent contenir des informations sensibles ; le contrôle documentaire ne vaut pas autorisation de transmettre ces messages. |
+| Langue, pertinence et intention | Tout ou partie de la question, parfois le nom de l'institution | Certains chemins utilisent des heuristiques locales ; repli vers Gemini selon le cas, avec masquage par motifs. | Définir et appliquer une politique d'envoi des messages utilisateurs, y compris les replis. |
+| Propositions aux agents | Question non répondue et extraits documentaires | Dans cette branche, pas de proposition sans extrait ; autorisation documentaire vérifiée et maintenue pendant l'appel. | La question elle-même n'a pas d'autorisation de traitement distincte ; une proposition déjà enregistrée peut survivre à la révocation. |
+| Publication d'apprentissage supervisé | Question et réponse validée pour créer un embedding | Dans cette branche, publication et reprise automatique suspendues avant l'appel fournisseur. | Créer une provenance versionnée et une autorisation explicite, vérifier les révocations, puis tester la reprise avant réactivation. |
+| Résumé d'escalade | Jusqu'à dix messages d'une conversation | Masquage par motifs avant résumé. | Consentement, catégorisation des conversations, finalité et confidentialité des données non démontrés. |
+| Rapports internes | Statistiques de l'institution et demande de l'agent | Génération à partir d'agrégats et masquage par motifs. | Définir quels agrégats et demandes peuvent être transmis, notamment si de petits effectifs permettent une identification. |
+| Extraction documentaire distante | Fichiers ou contenu vers un service d'extraction séparé | La branche refuse l'extraction distante tant qu'une autorisation pour ce destinataire n'existe pas. | Concevoir une décision distincte pour chaque destinataire et finalité avant activation. |
+
+Le retrait d'une autorisation ne rappelle pas une requête déjà transmise ni une réponse déjà reçue. La branche attend la fin de certains appels déjà engagés avant de finaliser le retrait ; la gestion des contenus dérivés et conservés reste à compléter.

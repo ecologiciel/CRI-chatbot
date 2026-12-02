@@ -149,11 +149,12 @@ class TestWorkerImport:
 
 
 @pytest.mark.asyncio
-async def test_approved_answer_publishes_active_version_with_masked_pii():
+@pytest.mark.parametrize("status", [UnansweredStatus.approved, UnansweredStatus.modified])
+async def test_approved_answer_is_not_transmitted_without_source_authorization(status):
     from app.models.kb import KBDocument
     from app.workers.learning import reinject_learning_task
 
-    question = _make_question(proposed_answer="Écrivez à secret@example.com")
+    question = _make_question(status=status, proposed_answer="Écrivez à secret@example.com")
     question.question = "Comment contacter secret@example.com ?"
     document = KBDocument(
         id=uuid.uuid4(),
@@ -192,17 +193,15 @@ async def test_approved_answer_publishes_active_version_with_masked_pii():
     ):
         result = await reinject_learning_task({}, tenant.slug, str(question.id))
 
-    assert result["status"] == "ok"
-    chunk = session.add.call_args.args[0]
-    point = qdrant.upsert.await_args.kwargs["points"][0]
-    assert document.active_index_version == chunk.index_version == 1
-    assert question.status == UnansweredStatus.injected
-    assert "secret@example.com" not in chunk.content
-    assert "secret@example.com" not in point.payload["content"]
+    assert result["status"] == "authorization_required"
+    embedder.embed_single.assert_not_awaited()
+    qdrant.upsert.assert_not_awaited()
+    session.add.assert_not_called()
+    assert question.status == status
 
 
 @pytest.mark.asyncio
-async def test_recovery_requeues_reviewed_answers_on_learning_queue():
+async def test_recovery_does_not_requeue_while_publication_is_paused():
     from app.workers.learning import LEARNING_QUEUE, recover_approved_questions
 
     question_id = uuid.uuid4()
@@ -227,9 +226,8 @@ async def test_recovery_requeues_reviewed_answers_on_learning_queue():
         ),
     ):
         queued = await recover_approved_questions({"redis": redis})
-    assert queued == 1
-    assert redis.enqueue_job.await_args.kwargs["_queue_name"] == LEARNING_QUEUE
-    assert str(question_id) in redis.enqueue_job.await_args.kwargs["_job_id"]
+    assert queued == 0
+    redis.enqueue_job.assert_not_awaited()
 
     def test_worker_settings_config(self):
         from app.workers.learning import WorkerSettings

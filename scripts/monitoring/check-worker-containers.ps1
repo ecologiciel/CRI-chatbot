@@ -54,9 +54,10 @@ try {
         if (-not ($item.name -is [string]) -or -not ($item.state -is [string])) { throw 'Invalid container entry' }
     }
     foreach ($worker in $workers) {
-        $containerName = "$Project-$worker-1"
-        $matched = @($items | Where-Object { $_.name -eq $containerName })
-        if ($matched.Count -ne 1 -or $matched[0].state -ne 'running' -or $matched[0].health -eq 'unhealthy') {
+        $containerPattern = '^' + [regex]::Escape("$Project-$worker-") + '[1-9][0-9]*$'
+        $matched = @($items | Where-Object { $_.name -match $containerPattern })
+        $failed = @($matched | Where-Object { $_.state -ne 'running' -or $_.health -eq 'unhealthy' })
+        if ($matched.Count -eq 0 -or $failed.Count -gt 0) {
             $unhealthy += $worker
         }
     }
@@ -74,7 +75,7 @@ $state | ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath $tmp -Enco
 Move-Item -LiteralPath $tmp -Destination $stateFile -Force
 if ($alert -ne $priorAlert) {
     $message = switch ($alert) {
-        'worker_problem' { 'Un ou plusieurs workers ne sont pas démarrés. Vérifiez la plateforme.' }
+        'worker_problem' { 'Un ou plusieurs workers sont absents, arrêtés ou signalés en mauvaise santé. Vérifiez la plateforme.' }
         'unknown' { 'Contrôle Hostinger indisponible depuis ce poste ; vérifiez sa connexion et son accès.' }
         default { 'Le contrôle Hostinger des workers répond de nouveau.' }
     }

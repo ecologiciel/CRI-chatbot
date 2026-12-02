@@ -19,6 +19,15 @@ function Run-Check {
 Write-Fixture ''
 $s = Run-Check
 if ($s.outcome -ne 'running' -or $s.alert) { throw 'Healthy fixture failed' }
+# Une deuxième instance en défaut doit être signalée même si la première fonctionne.
+$items = @(Get-Content -LiteralPath $fixture -Raw | ConvertFrom-Json | ForEach-Object { $_ })
+$items += @{name='chatbot-demo-ingestion-worker-2';state='running';health='unhealthy'}
+ConvertTo-Json -InputObject $items -Depth 3 -Compress | Set-Content -LiteralPath $fixture -Encoding UTF8
+$s = Run-Check
+if ($s.outcome -ne 'worker_problem' -or @($s.workers_with_problem) -notcontains 'ingestion-worker') { throw 'Unhealthy replica not detected' }
+Write-Fixture ''
+$s = Run-Check
+if ($s.outcome -ne 'running') { throw 'Replica recovery failed' }
 Write-Fixture 'ingestion-worker'
 $s = Run-Check
 if ($s.outcome -ne 'worker_problem' -or $s.alert) { throw 'First failure should not alert' }

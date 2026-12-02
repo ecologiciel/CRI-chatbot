@@ -250,7 +250,11 @@ class PromptTemplates:
         chunk_parts: list[str] = []
         for chunk in chunks:
             title = _escape_prompt_data(str(chunk.metadata.get("title") or "Document"))
-            pages = chunk.metadata.get("page_numbers") or []
+            # Treat page metadata as untrusted even when callers provide
+            # chunks directly instead of using the normal retrieval path.
+            # Arbitrary strings here must not be forwarded to the provider.
+            raw_pages = chunk.metadata.get("page_numbers")
+            pages = sorted({p for p in raw_pages if type(p) is int and p > 0}) if isinstance(raw_pages, list) else []
             page_label = (
                 f" | pages: {', '.join(_escape_prompt_data(str(page)) for page in pages)}"
                 if pages

@@ -546,6 +546,21 @@ class TestPromptTemplates:
         assert payload in root.find("history").text
         assert root.find("question").text.strip() == payload
 
+    @pytest.mark.parametrize("pages", [
+        [1, "confidential-test@example.com", True, -2, 3, 1],
+        "confidential-test@example.com",
+        {"confidential-test@example.com": 1},
+    ])
+    def test_context_page_metadata_cannot_forward_arbitrary_text(self, pages):
+        chunk = RetrievedChunk(chunk_id="1", document_id="1", content="Safe content",
+                               score=0.9, metadata={"title": "Source", "page_numbers": pages})
+        prompt = PromptTemplates.build_context([chunk], [], "Question")
+        assert "confidential-test@example.com" not in prompt
+        if isinstance(pages, list):
+            assert "pages: 1, 3" in prompt
+        else:
+            assert "pages:" not in prompt
+
     def test_get_message_multilingual(self):
         """get_message returns the correct language variant."""
         greeting_ar = PromptTemplates.get_message("greeting", "ar")

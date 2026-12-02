@@ -19,7 +19,7 @@ from arq.connections import RedisSettings
 from sqlalchemy import or_, select
 
 from app.core.config import get_settings
-from app.core.exceptions import IngestionError
+from app.core.exceptions import IngestionError, ResourceNotFoundError
 from app.core.ingestion_errors import MALWARE
 from app.models.enums import KBDocumentStatus
 from app.models.kb import KBDocument
@@ -149,6 +149,9 @@ async def ingest_document_task(
         log.info("ingestion_complete", chunk_count=chunk_count, duration_s=duration)
         return {"status": "ok", "chunk_count": chunk_count, "duration_s": duration}
 
+    except ResourceNotFoundError:
+        log.info("document_not_found")
+        return {"status": "not_found"}
     except MalwareDetectedError:
         log.warning("ingestion_rejected_by_antivirus")
         await _mark_document_error(tenant_slug, doc_uuid, threat=True)
@@ -206,6 +209,9 @@ async def reindex_document_task(
         log.info("reindex_complete", chunk_count=chunk_count, duration_s=duration)
         return {"status": "ok", "chunk_count": chunk_count, "duration_s": duration}
 
+    except ResourceNotFoundError:
+        log.info("document_not_found")
+        return {"status": "not_found"}
     except MalwareDetectedError:
         log.warning("reindex_rejected_by_antivirus")
         await _mark_document_error(tenant_slug, doc_uuid, threat=True)

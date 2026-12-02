@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -63,9 +64,16 @@ def _mock_minio_response(content: bytes = b"Document text content") -> tuple:
     return mock_minio
 
 
+def _mock_authorized_document(doc, content=b"Document text content"):
+    @asynccontextmanager
+    async def guard(*args):
+        yield doc, content
+    return guard
+
+
 class TestIngestDocumentTask:
     @pytest.mark.asyncio
-    async def test_worker_uses_isolated_extractor_when_configured(self):
+    async def test_worker_refuses_unapproved_remote_extractor(self):
         from types import SimpleNamespace
 
         from app.workers.ingestion import ingest_document_task
@@ -90,16 +98,13 @@ class TestIngestDocumentTask:
                 "app.workers.ingestion.get_settings",
                 return_value=SimpleNamespace(extraction_service_url="http://extractor:8080"),
             ),
-            patch(
-                "app.workers.ingestion.extract_remotely",
-                new_callable=AsyncMock,
-                return_value=ExtractedDocument("document"),
-            ) as remote,
+            patch("app.services.rag.ai_authorization.authorized_document_for_ingestion", _mock_authorized_document(doc, b"document")),
             patch("app.workers.ingestion.extract_document") as local,
+            patch("app.workers.ingestion._mark_document_error", AsyncMock()),
         ):
-            result = await ingest_document_task({}, "rabat", str(doc_id))
-        assert result["status"] == "ok"
-        remote.assert_awaited_once_with(b"document", "file.txt", "http://extractor:8080")
+            with pytest.raises(IngestionError):
+                await ingest_document_task({}, "rabat", str(doc_id))
+        service.ingest_document.assert_not_awaited()
         local.assert_not_called()
 
     @pytest.mark.asyncio
@@ -152,6 +157,8 @@ class TestIngestDocumentTask:
             ),
             patch.object(TenantContext, "db_session", return_value=mock_session),
             patch("app.core.minio.get_minio", return_value=mock_minio),
+            patch("app.services.rag.ai_authorization.authorized_document_for_ingestion", _mock_authorized_document(doc_orm)),
+            patch("app.services.antivirus.scan_document", AsyncMock()),
             patch(
                 "app.services.rag.ingestion.get_ingestion_service",
                 return_value=mock_service,
@@ -170,11 +177,17 @@ class TestIngestDocumentTask:
 
     @pytest.mark.asyncio
     async def test_ingest_document_not_found(self):
-        """Ingest task returns not_found if document doesn't exist."""
+        """A deleted document does not cause an endless retry."""
+        from app.core.exceptions import ResourceNotFoundError
         from app.workers.ingestion import ingest_document_task
 
         doc_id = uuid.uuid4()
         mock_session = _mock_tenant_session(doc_orm=None)
+
+        @asynccontextmanager
+        async def missing(*args):
+            raise ResourceNotFoundError("not found")
+            yield
 
         with (
             patch(
@@ -183,10 +196,11 @@ class TestIngestDocumentTask:
                 return_value=TEST_TENANT,
             ),
             patch.object(TenantContext, "db_session", return_value=mock_session),
+            patch("app.services.rag.ai_authorization.authorized_document_for_ingestion", missing),
+            patch("app.workers.ingestion._mark_document_error", AsyncMock()),
         ):
             result = await ingest_document_task({}, "rabat", str(doc_id))
-
-        assert result["status"] == "not_found"
+        assert result == {"status": "not_found"}
 
     @pytest.mark.asyncio
     async def test_ingest_extraction_error_raises(self):
@@ -217,6 +231,8 @@ class TestIngestDocumentTask:
                 side_effect=session_factory,
             ),
             patch("app.core.minio.get_minio", return_value=mock_minio),
+            patch("app.services.rag.ai_authorization.authorized_document_for_ingestion", _mock_authorized_document(doc_orm, b"bad content")),
+            patch("app.services.antivirus.scan_document", AsyncMock()),
             patch(
                 "app.workers.ingestion.extract_document",
                 side_effect=IngestionError("Extraction failed"),
@@ -265,6 +281,8 @@ class TestReindexDocumentTask:
             patch(
                 "app.core.minio.get_object_bytes", new_callable=AsyncMock, return_value=b"invalid"
             ),
+            patch("app.services.rag.ai_authorization.authorized_document_for_ingestion", _mock_authorized_document(document, b"invalid")),
+            patch("app.services.antivirus.scan_document", AsyncMock()),
             patch("app.services.rag.ingestion.get_ingestion_service", return_value=service),
             patch(
                 "app.workers.ingestion.extract_document",
@@ -301,6 +319,8 @@ class TestReindexDocumentTask:
             ),
             patch.object(TenantContext, "db_session", return_value=mock_session),
             patch("app.core.minio.get_minio", return_value=mock_minio),
+            patch("app.services.rag.ai_authorization.authorized_document_for_ingestion", _mock_authorized_document(doc_orm)),
+            patch("app.services.antivirus.scan_document", AsyncMock()),
             patch(
                 "app.services.rag.ingestion.get_ingestion_service",
                 return_value=mock_service,
@@ -335,6 +355,7 @@ async def test_antivirus_failure_prevents_extraction(task_name):
         ),
         patch.object(TenantContext, "db_session", return_value=session),
         patch("app.core.minio.get_object_bytes", new_callable=AsyncMock, return_value=b"malicious"),
+        patch("app.services.rag.ai_authorization.authorized_document_for_ingestion", _mock_authorized_document(doc, b"malicious")),
         patch(
             "app.services.antivirus.scan_document",
             new_callable=AsyncMock,

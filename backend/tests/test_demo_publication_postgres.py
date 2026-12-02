@@ -16,6 +16,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.api.v1.tenant import update_demo_publication, update_tenant
 from app.core.database import set_tenant_search_path
 from app.core.exceptions import TenantLifecycleBusyError
+from app.core.tenant import TenantContext
+from app.services.rag.ai_authorization import revoke_document_ai_grant
 from app.models.audit import AuditLog
 from app.models.enums import KBDocumentStatus, TenantStatus
 from app.models.tenant import Tenant
@@ -114,6 +116,31 @@ async def test_publication_waits_for_row_and_keeps_concurrent_configuration():
             with pytest.raises(TenantLifecycleBusyError):
                 await update_demo_publication(tenant_id, DemoPublicationUpdate(enabled=True), admin)
             await qdrant.upsert("kb_fixture", points=[models.PointStruct(id=point_id, vector=[0.1, 0.2, 0.3])], wait=True)
+            # Revocation committed while the vector request is waiting must
+            # prevent a publication based on the earlier grant snapshot.
+            entered, release = asyncio.Event(), asyncio.Event()
+            async def paused_retrieve(**kwargs):
+                entered.set()
+                await asyncio.wait_for(release.wait(), timeout=4)
+                return await qdrant.retrieve(**kwargs)
+            proxy = SimpleNamespace(retrieve=paused_retrieve)
+            context = TenantContext(tenant_id, "fixture", "Fixture", "active", None)
+            with patch("app.core.tenant.get_session_factory", return_value=factory), \
+                 patch("app.api.v1.tenant.get_qdrant", return_value=proxy):
+                publishing = asyncio.create_task(update_demo_publication(
+                    tenant_id, DemoPublicationUpdate(enabled=True), admin))
+                try:
+                    await asyncio.wait_for(entered.wait(), timeout=4)
+                    assert await asyncio.wait_for(revoke_document_ai_grant(context, doc_id, actor_id), timeout=4)
+                finally:
+                    release.set()
+                with pytest.raises(TenantLifecycleBusyError):
+                    await asyncio.wait_for(publishing, timeout=4)
+            async with factory.begin() as session:
+                await set_tenant_search_path(session, "tenant_fixture")
+                grant = await session.get(KBDocumentAIGrant, doc_id)
+                grant.revoked_at = None
+                grant.index_version = 1
             async with factory() as held:
                 row = (await held.execute(select(Tenant).where(Tenant.id == tenant_id).with_for_update())).scalar_one()
                 row.public_config = {"web_enabled": False, "disclaimer": "after"}

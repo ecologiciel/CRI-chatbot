@@ -403,6 +403,7 @@ services:
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD}
       DEMO_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL}
       DEMO_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD}
+      DEMO_TENANT_ADMIN_PASSWORD: ${DEMO_TENANT_ADMIN_PASSWORD:-}
       # The operational ONSSA tenant is provisioned automatically, but its
       # knowledge base is intentionally populated through the back-office.
       DEMO_IMPORT_ONSSA_CORPUS: ${DEMO_IMPORT_ONSSA_CORPUS:-false}

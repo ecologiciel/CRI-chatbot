@@ -7,6 +7,7 @@ BACKUP_DIR=${BACKUP_DIR:-/root/chatbot-backups}
 PROJECT=${COMPOSE_PROJECT_NAME:-chatbot-demo}
 : "${EXPECTED_HEAD:?Expected source commit required}"
 : "${CANDIDATE_WORKER:?Tested worker image required}"
+: "${STAGED_BUNDLE:?Staged rollback image required}"
 [[ "$PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || exit 1
 cd "$DEPLOY_DIR"
 [[ -f .env.demo && ! -L .env.demo && -d "$BACKUP_DIR" && ! -L "$BACKUP_DIR" ]] || exit 1
@@ -35,12 +36,24 @@ mapfile -t worker_ids < <("${c[@]}" ps -q ingestion-worker)
 # This rollout's rollback image preserves the current absence of a probe.
 # Refuse unknown existing probes instead of silently changing their behavior.
 [[ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "${worker_ids[0]}")" == none ]] || { echo 'Existing worker healthcheck requires a different rollback procedure' >&2; exit 1; }
+[[ "$STAGED_BUNDLE" =~ ^/[^[:space:]]*/ingestion-stage\.[a-zA-Z0-9]{8}$ && ! -L "$STAGED_BUNDLE" && -d "$STAGED_BUNDLE" ]] || exit 1
+[[ "$(dirname "$STAGED_BUNDLE")" == "$BACKUP_DIR" ]] || exit 1
+for file in state worker.image worker.original-tag worker.fallback-tag worker.service-tag; do
+  [[ -f "$STAGED_BUNDLE/$file" && ! -L "$STAGED_BUNDLE/$file" ]] || exit 1
+done
+stage_state=$(<"$STAGED_BUNDLE/state")
+[[ "$stage_state" == staged ]] || exit 1
+original_image=$(<"$STAGED_BUNDLE/worker.image")
+staged_original=$(<"$STAGED_BUNDLE/worker.original-tag")
+staged_fallback=$(<"$STAGED_BUNDLE/worker.fallback-tag")
+staged_tag=$(<"$STAGED_BUNDLE/worker.service-tag")
+[[ "$staged_original" =~ ^chatbot-ingestion:stage-original-[a-zA-Z0-9]{8}$ && "$staged_fallback" =~ ^chatbot-ingestion:stage-fallback-[a-zA-Z0-9]{8}$ && "$staged_tag" == "$tag" ]] || exit 1
+fallback_id=$(docker image inspect -f '{{.Id}}' "$staged_fallback")
+[[ "$(docker image inspect -f '{{.Id}}' "$staged_original")" == "$original_image" && "$(docker image inspect -f '{{.Id}}' "$tag")" == "$fallback_id" ]] || exit 1
 old=$(docker inspect -f '{{.Image}}' "${worker_ids[0]}")
+[[ "$old" == "$original_image" || "$old" == "$fallback_id" ]] || exit 1
 candidate=$(docker image inspect -f '{{.Id}}' "$CANDIDATE_WORKER")
 [[ "$old" =~ ^sha256:[a-f0-9]{64}$ && "$candidate" =~ ^sha256:[a-f0-9]{64}$ && "$old" != "$candidate" ]] || exit 1
-if docker image inspect "$tag" >/dev/null 2>&1; then
-  [[ "$(docker image inspect -f '{{.Id}}' "$tag")" == "$old" ]] || { echo 'Worker tag points to a different image' >&2; exit 1; }
-fi
 declare -A preserved
 for service in backend agent-reply-worker purge-worker learning-worker whatsapp-inbox-worker whatsapp-relay dossier-import-worker dossier-outbox-worker; do
   id=$("${c[@]}" ps -q "$service")
@@ -52,13 +65,12 @@ bundle=$(mktemp -d "$BACKUP_DIR/ingestion-worker-release.XXXXXXXX")
 rollback_tag="chatbot-ingestion:rollback-${bundle##*.}"
 original_tag="chatbot-ingestion:original-${bundle##*.}"
 if docker image inspect "$rollback_tag" >/dev/null 2>&1 || docker image inspect "$original_tag" >/dev/null 2>&1; then echo 'Rollback tag already exists' >&2; exit 1; fi
-docker tag "$old" "$original_tag"
-printf 'FROM %s\nHEALTHCHECK NONE\n' "$original_tag" > "$bundle/Dockerfile"
-docker build -q -t "$rollback_tag" "$bundle" >/dev/null
+docker tag "$original_image" "$original_tag"
+docker tag "$fallback_id" "$rollback_tag"
 rollback_image=$(docker image inspect -f '{{.Id}}' "$rollback_tag")
 # Only the healthcheck may differ; compare image filesystem layers and all
 # other runtime configuration without printing any environment values.
-python3 - "$old" "$rollback_image" <<'PY'
+python3 - "$original_image" "$rollback_image" <<'PY'
 import json, subprocess, sys
 old, new = [json.loads(subprocess.check_output(["docker", "image", "inspect", image]))[0] for image in sys.argv[1:]]
 assert old["RootFS"]["Layers"] == new["RootFS"]["Layers"]
@@ -67,7 +79,7 @@ left.pop("Healthcheck", None)
 assert right.pop("Healthcheck", {}).get("Test") == ["NONE"]
 assert left == right
 PY
-printf '%s\n' "$old" > "$bundle/worker.image"
+printf '%s\n' "$original_image" > "$bundle/worker.image"
 printf '%s\n' "$rollback_tag" > "$bundle/worker.rollback-tag"
 printf '%s\n' "$original_tag" > "$bundle/worker.original-tag"
 printf '%s\n' prepared > "$bundle/state"

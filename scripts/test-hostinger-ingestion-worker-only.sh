@@ -26,6 +26,13 @@ cleanup() {
         docker image rm "$original_tag" >/dev/null 2>&1 || true
       fi
     done
+    for file in "$fixture"/backups/ingestion-stage.*/worker.original-tag "$fixture"/backups/ingestion-stage.*/worker.fallback-tag; do
+      if [[ -f "$file" ]]; then
+        read -r stage_tag < "$file"
+        [[ "$stage_tag" =~ ^chatbot-ingestion:stage-(original|fallback)-[a-zA-Z0-9]{8}$ ]] || { rc=1; continue; }
+        docker image rm "$stage_tag" >/dev/null 2>&1 || true
+      fi
+    done
   else rc=1; fi
   docker image rm "$old" "$candidate" "$bad" "$tag" >/dev/null 2>&1 || true
   case "$fixture" in /tmp/codex-purge-release.*) rm -rf -- "$fixture" ;; *) rc=1 ;; esac
@@ -65,6 +72,14 @@ git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixtur
 export DEPLOY_DIR="$fixture/deploy" BACKUP_DIR="$fixture/backups" COMPOSE_PROJECT_NAME="$project" EXPECTED_HEAD="$(git rev-parse HEAD)"
 c=(docker compose -p "$project" --env-file .env.demo -f docker-compose.hostinger.yml -f docker-compose.hostinger.local.yml)
 "${c[@]}" up -d --wait --wait-timeout 30 >/dev/null
+stage_worker() {
+  local output
+  output=$(bash "$root/stage-ingestion-rollback-image.sh")
+  STAGED_BUNDLE=${output##*Ingestion rollback image staged: }
+  [[ "$STAGED_BUNDLE" =~ ^/tmp/codex-purge-release\.[a-zA-Z0-9]{8}/backups/ingestion-stage\.[a-zA-Z0-9]{8}$ ]]
+  export STAGED_BUNDLE
+}
+stage_worker
 install_candidate_healthcheck() {
   printf 'services: {}\n' > "$fixture/deploy/docker-compose.hostinger.local.yml"
   git add docker-compose.hostinger.local.yml
@@ -72,6 +87,10 @@ install_candidate_healthcheck() {
   export EXPECTED_HEAD="$(git rev-parse HEAD)"
 }
 install_candidate_healthcheck
+# A Compose recreation between the configuration switch and deployment must
+# use the staged, healthcheck-free image, not the original API probe.
+"${c[@]}" up -d --no-deps --no-build --force-recreate ingestion-worker >/dev/null
+[[ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$("${c[@]}" ps -q ingestion-worker)")" == none ]]
 for service in backend agent-reply-worker purge-worker learning-worker whatsapp-inbox-worker whatsapp-relay dossier-import-worker dossier-outbox-worker; do "${c[@]}" ps -q "$service"; done > "$fixture/before"
 CANDIDATE_WORKER="$candidate" bash "$root/deploy-hostinger-ingestion-worker-only.sh" > "$fixture/success.log" 2>&1
 [[ $(docker inspect -f '{{.Image}}' "$("${c[@]}" ps -q ingestion-worker)") == "$(docker image inspect -f '{{.Id}}' "$candidate")" ]]
@@ -85,6 +104,8 @@ docker tag "$old" "$tag"
 [[ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$("${c[@]}" ps -q ingestion-worker)")" == none ]]
 git add docker-compose.hostinger.local.yml
 git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'fixture reset'
+export EXPECTED_HEAD="$(git rev-parse HEAD)"
+stage_worker
 install_candidate_healthcheck
 if CANDIDATE_WORKER="$bad" bash "$root/deploy-hostinger-ingestion-worker-only.sh" > "$fixture/failure.log" 2>&1; then
   echo 'Expected the invalid candidate to fail' >&2; exit 1

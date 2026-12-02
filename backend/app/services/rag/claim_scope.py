@@ -15,9 +15,9 @@ def _fold(value: str) -> str:
 
 _SENTENCE = re.compile(r"[.!?؟؛\n]+")
 _FR_TERMS = re.compile(r"\b(?:tarifs?|delais?|frais|prix|couts?|redevances?)\b")
-_FR_LOCAL = re.compile(r"\b(?:extraits?|passages?|documents?|informations?|contexte)\s+(?:(?:qui\s+ont\s+ete\s+)?(?:fournis?|consultes?|transmis?|disponibles?|presentes?)|a\s+notre\s+disposition)\b")
+_FR_LOCAL = re.compile(r"\b(?:extraits?|passages?|documents?|fiches?|informations?|contexte)\s+(?:(?:qui\s+ont\s+ete\s+)?(?:fournis?|consultes?|transmis?|disponibles?|presentes?|fournies?|consultees?)|a\s+notre\s+disposition)\b")
 _FR_ACTOR = re.compile(r"\b(?:onssa|ompic|l['’]institution|l['’]office|l['’]organisme|le\s+ministere)\b")
-_FR_NEGATIVE = re.compile(r"\b(?:ne\s+|n['’])(?:\w+\s+){0,4}(?:fixe|fixent|fixant|prevoit|prevoient|propose|proposent|determine|determinent|publie|publient|applique|appliquent|indique|indiquent|mentionne|mentionnent|facture|facturent)\s+(?:pas|plus|aucun|aucune|ni)\b")
+_FR_NEGATIVE = re.compile(r"\b(?:ne\s+|n['’])(?:\w+\s+){0,4}(?:fixe|fixent|fixant|prevoit|prevoient|propose|proposent|determine|determinent|publie|publient|applique|appliquent|indique|indiquent|mentionne|mentionnent|facture|facturent|impose|imposent|existe|existent)\s+(?:pas|plus|aucun|aucune|ni)\b")
 _FR_NONE_FIXED = re.compile(r"\b(?:aucun|aucune)\s+(?:\w+\s+){0,7}(?:n['’]est|ne\s+sont|n['’]a)\s+(?:pas\s+)?(?:fixe|fixes|defini|definis|prevu|prevus|etabli|etablis)\b")
 _AR_TERMS = re.compile(r"(?:رسوم|رسما|رسم|اسعار|سعر|تعريفات|تعريفة|تعريفه|اجال|اجل|مهلة|مهله|مدد|مدة|مده|تكلفة|تكلفه)")
 _AR_LOCAL = re.compile(r"(?:الوثايق|المستندات|المقتطفات|المعلومات|السياق)\s+(?:المقدمة|المقدمه|المتاحة|المتاحه|المرفقة|المرفقه|المزودة|المزوده|الحالية|الحاليه)")
@@ -26,7 +26,7 @@ _AR_NEGATIVE = re.compile(r"(?:لا\s+(?:\S+\s+){0,3}(?:تحدد|يوجد|توج
 _EN_TERMS = re.compile(r"\b(?:fees?|prices?|tariffs?|charges?|deadlines?|timeframes?|time\s+limits?)\b")
 _EN_LOCAL = re.compile(r"\b(?:provided|supplied|consulted|available|retrieved)\s+(?:documents?|excerpts?|passages?|information|context)\b|\b(?:documents?|excerpts?|passages?)\s+(?:provided|supplied|consulted|retrieved)\b")
 _EN_ACTOR = re.compile(r"\b(?:onssa|ompic|the\s+(?:institution|agency|office|authority))\b")
-_EN_NEGATIVE = re.compile(r"\b(?:does\s+not|doesn't|do\s+not|never)\s+(?:\w+\s+){0,3}(?:set|charge|publish|specify|provide|have|establish)\b|\b(?:there\s+(?:is|are)\s+no|no\s+\w+(?:\s+\w+){0,5}\s+(?:is|are)\s+(?:set|specified|established))\b")
+_EN_NEGATIVE = re.compile(r"\b(?:does\s+not|doesn't|do\s+not|never)\s+(?:\w+\s+){0,3}(?:set|charge|publish|specify|provide|have|establish)\b|\b(?:there\s+(?:is|are)\s+no|no\s+\w+(?:\s+\w+){0,5}\s+(?:is|are)\s+(?:set|specified|established|charged))\b")
 
 
 def unscoped_global_absence(answer: str) -> bool:

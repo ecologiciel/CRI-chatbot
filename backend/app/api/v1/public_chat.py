@@ -118,6 +118,8 @@ def _public_citation(source: dict) -> PublicSource:
             url = None
     return citation.model_copy(update={
         "title": masker.mask(citation.title).masked_text if citation.title else citation.title,
+        "version": masker.mask(citation.version).masked_text if citation.version else citation.version,
+        "authority": masker.mask(citation.authority).masked_text if citation.authority else citation.authority,
         "section_path": [masker.mask(part).masked_text for part in citation.section_path],
         "url": url,
     })

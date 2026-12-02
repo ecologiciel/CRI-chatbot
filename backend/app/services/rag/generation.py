@@ -30,6 +30,7 @@ from app.schemas.rag import (
 from app.services.ai.gemini import get_gemini_service
 from app.services.ai.language import get_language_service
 from app.services.guardrails.pii_masker import get_pii_masker
+from app.services.rag.ai_authorization import authorized_chunks_for_generation
 from app.services.rag.prompts import PromptTemplates
 from app.services.rag.retrieval import get_retrieval_service
 
@@ -239,7 +240,8 @@ class GenerationService:
                 temperature=0.3,
                 trace_id=trace_id,
             )
-            gemini_response: GeminiResponse = await self._gemini.generate(gemini_request, tenant)
+            async with authorized_chunks_for_generation(tenant, chunks):
+                gemini_response: GeminiResponse = await self._gemini.generate(gemini_request, tenant)
 
             # 8. Build response
             latency_ms = (time.monotonic() - start_time) * 1000

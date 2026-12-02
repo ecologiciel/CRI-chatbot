@@ -14,17 +14,18 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from fastapi import HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 
 from app.core.config import get_settings
 from app.core.exceptions import ResourceNotFoundError, ValidationError
 from app.core.minio import ObjectSizeLimitError, get_object_bytes_limited
 from app.core.tenant import TenantContext
 from app.models.audit import AuditLog
-from app.models.kb import KBDocument, KBDocumentAIGrant
+from app.models.kb import KBChunk, KBDocument, KBDocumentAIGrant
+from app.schemas.rag import RetrievedChunk
 from app.services.rag.publication_policy import ensure_validated
 
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
@@ -245,3 +246,59 @@ async def authorized_document_for_ingestion(
             yield document, file_bytes
         finally:
             _ingestion_authorization.reset(token)
+
+
+@asynccontextmanager
+async def authorized_chunks_for_generation(
+    tenant: TenantContext, chunks: list[RetrievedChunk],
+) -> AsyncIterator[None]:
+    """Lock all source grants and verify exact published passages until send ends."""
+    if not chunks or any(not isinstance(chunk, RetrievedChunk) for chunk in chunks):
+        raise ValidationError("Sources IA invalides.")
+    try:
+        document_ids = sorted({uuid.UUID(chunk.document_id) for chunk in chunks}, key=str)
+    except (ValueError, TypeError, AttributeError):
+        raise ValidationError("Sources IA invalides.") from None
+    point_ids = [chunk.chunk_id for chunk in chunks]
+    if any(not isinstance(point, str) or not point for point in point_ids) or len(set(point_ids)) != len(point_ids):
+        raise ValidationError("Sources IA invalides.")
+    async with tenant.db_session() as session:
+        # A stable order prevents deadlocks when concurrent answers share documents.
+        for document_id in document_ids:
+            await _lock_document_ai(session, tenant, document_id)
+        result = await session.execute(
+            select(KBChunk, KBDocument)
+            .join(KBDocument, KBDocument.id == KBChunk.document_id)
+            .where(
+                KBChunk.qdrant_point_id.in_(point_ids),
+                KBChunk.index_version == KBDocument.active_index_version,
+                has_current_generation_grant(),
+                or_(KBDocument.expires_at.is_(None), KBDocument.expires_at >= date.today()),
+            )
+        )
+        rows = {str(chunk.qdrant_point_id): (chunk, document) for chunk, document in result.all()}
+        if len(rows) != len(chunks):
+            raise ValidationError("Les sources autorisées ont changé.")
+        for supplied in chunks:
+            stored, document = rows[supplied.chunk_id]
+            ensure_validated(document)
+            meta = stored.metadata_ or {}
+            pages = meta.get("page_numbers")
+            pages = sorted({p for p in pages if type(p) is int and p > 0}) if isinstance(pages, list) else []
+            expected = {
+                "title": document.title,
+                "source_authority": document.source_authority,
+                "source_reference": document.source_reference,
+                "source_version": document.source_version,
+                "published_at": document.published_at.isoformat() if document.published_at else None,
+                "source_url": document.source_url,
+                "language": document.language,
+                "table_header": meta.get("table_header"),
+                "page_numbers": pages,
+                "section_path": meta.get("section_path", []),
+            }
+            if (str(document.id) != supplied.document_id or stored.content != supplied.content
+                    or not isinstance(supplied.metadata, dict)
+                    or any(supplied.metadata.get(key) != value for key, value in expected.items())):
+                raise ValidationError("Les sources autorisées ont changé.")
+        yield

@@ -10,11 +10,14 @@ import hashlib
 import hmac
 import re
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.core.config import get_settings
 from app.core.exceptions import ResourceNotFoundError, ValidationError
@@ -26,6 +29,22 @@ from app.services.rag.publication_policy import ensure_validated
 
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _PURPOSES = frozenset({"embedding", "generation"})
+_ingestion_authorization: ContextVar[tuple[uuid.UUID, uuid.UUID] | None] = ContextVar(
+    "document_ai_ingestion_authorization", default=None
+)
+
+
+def require_ingestion_authorization(tenant: TenantContext, document_id: uuid.UUID) -> None:
+    if _ingestion_authorization.get() != (tenant.id, document_id):
+        raise ValidationError("Autorisation IA de l'indexation absente.")
+
+
+async def _lock_document_ai(session, tenant: TenantContext, document_id: uuid.UUID) -> None:
+    """Serialize authorization changes and protected sends across processes."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"kb-ai:{tenant.id}:{document_id}"},
+    )
 
 
 @dataclass(frozen=True)
@@ -90,6 +109,7 @@ async def review_document_ai_grant(
         purposes=purposes,
     )
     async with tenant.db_session() as session:
+        await _lock_document_ai(session, tenant, document_id)
         document = await session.scalar(
             select(KBDocument).where(KBDocument.id == document_id).with_for_update()
         )
@@ -137,6 +157,7 @@ async def revoke_document_ai_grant(
 ) -> bool:
     """Revoke the stored decision and audit atomically; repeated requests are harmless."""
     async with tenant.db_session() as session:
+        await _lock_document_ai(session, tenant, document_id)
         document = await session.scalar(
             select(KBDocument).where(KBDocument.id == document_id).with_for_update()
         )
@@ -154,3 +175,48 @@ async def revoke_document_ai_grant(
         ))
         await session.flush()
         return True
+
+
+@asynccontextmanager
+async def authorized_document_for_ingestion(
+    tenant: TenantContext, document_id: uuid.UUID,
+) -> AsyncIterator[tuple[KBDocument, bytes]]:
+    """Hold the authorization lock while a worker uses reviewed source bytes.
+
+    Revocation waits for an already-started protected operation to finish.
+    This guard alone does not protect generation or direct service calls.
+    """
+    async with tenant.db_session() as session:
+        await _lock_document_ai(session, tenant, document_id)
+        document = await session.get(KBDocument, document_id)
+        if document is None:
+            raise ResourceNotFoundError("Document introuvable.")
+        ensure_validated(document)
+        row = await session.get(KBDocumentAIGrant, document_id)
+        if row is None or not document.file_path:
+            raise ValidationError("Autorisation IA du document absente.")
+        grant = DocumentAIGrant(
+            tenant_id=tenant.id, document_id=document_id, reviewed_by=row.reviewed_by,
+            reviewed_at=row.reviewed_at, file_sha256=row.file_sha256, provider=row.provider,
+            purposes=frozenset(purpose for purpose, allowed in (
+                ("embedding", row.allow_embedding), ("generation", row.allow_generation)
+            ) if allowed), revoked_at=row.revoked_at,
+        )
+        try:
+            file_bytes = await get_object_bytes_limited(
+                tenant.minio_bucket, document.file_path, max_bytes=get_settings().kb_max_file_size_bytes,
+            )
+        except ObjectSizeLimitError:
+            raise ValidationError("Le fichier dépasse la taille autorisée.") from None
+        except Exception:
+            raise HTTPException(status_code=503, detail="Stockage temporairement indisponible.") from None
+        if not all(grant.permits(
+            tenant_id=tenant.id, document_id=document_id, provider="gemini",
+            purpose=purpose, file_bytes=file_bytes,
+        ) for purpose in ("embedding", "generation")):
+            raise ValidationError("Autorisation IA absente, révoquée ou périmée.")
+        token = _ingestion_authorization.set((tenant.id, document_id))
+        try:
+            yield document, file_bytes
+        finally:
+            _ingestion_authorization.reset(token)

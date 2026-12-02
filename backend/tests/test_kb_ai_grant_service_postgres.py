@@ -20,7 +20,12 @@ from app.core.tenant import TenantContext
 from app.models.audit import AuditLog
 from app.models.enums import KBDocumentStatus
 from app.models.kb import KBDocument, KBDocumentAIGrant
-from app.services.rag.ai_authorization import review_document_ai_grant, revoke_document_ai_grant
+from app.services.rag.ai_authorization import (
+    authorized_document_for_ingestion,
+    require_ingestion_authorization,
+    review_document_ai_grant,
+    revoke_document_ai_grant,
+)
 
 
 @pytest.mark.asyncio
@@ -98,6 +103,33 @@ async def test_grant_and_revocation_are_audited_and_serialized():
                 assert await conn.scalar(text(f"SELECT count(*) FROM {beta.db_schema}.kb_document_ai_grants")) == 0
                 actions = (await conn.execute(text("SELECT action FROM public.audit_logs ORDER BY created_at, action"))).scalars().all()
                 assert sorted(actions) == ["kb_ai_grant", "kb_ai_revoke"]
+            with pytest.raises(ValidationError):
+                async with authorized_document_for_ingestion(alpha, document_id):
+                    pytest.fail("revoked document cannot be used")
+            storage.side_effect = None
+            await review_document_ai_grant(alpha, document_id, actor, digest, "gemini", frozenset({"embedding", "generation"}))
+            storage.return_value = b"changed file"
+            with pytest.raises(ValidationError):
+                async with authorized_document_for_ingestion(alpha, document_id):
+                    pytest.fail("modified document cannot be used")
+            storage.return_value = b"reviewed file"
+            with pytest.raises(ValidationError):
+                async with authorized_document_for_ingestion(beta, document_id):
+                    pytest.fail("other institution cannot use this grant")
+            async with authorized_document_for_ingestion(alpha, document_id) as (document, data):
+                assert document.id == document_id and data == b"reviewed file"
+                require_ingestion_authorization(alpha, document_id)
+                with pytest.raises(ValidationError):
+                    require_ingestion_authorization(beta, document_id)
+                concurrent_revoke = asyncio.create_task(revoke_document_ai_grant(alpha, document_id, actor))
+                await asyncio.sleep(0.1)
+                assert not concurrent_revoke.done()
+            assert await asyncio.wait_for(concurrent_revoke, 5) is True
+            with pytest.raises(ValidationError):
+                require_ingestion_authorization(alpha, document_id)
+            with pytest.raises(ValidationError):
+                async with authorized_document_for_ingestion(alpha, document_id):
+                    pytest.fail("revoked document cannot be used")
     finally:
         async with engine.begin() as conn:
             for tenant in (alpha, beta):

@@ -118,6 +118,9 @@ class IngestionService:
         pages: tuple[PageSpan, ...] = (),
     ) -> int:
         """Serialize ingestion per tenant/document across worker processes."""
+        from app.services.rag.ai_authorization import require_ingestion_authorization
+
+        require_ingestion_authorization(tenant, document_id)
         async with protect_ingestion(tenant), tenant.db_session() as lock_session:
             await lock_session.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),

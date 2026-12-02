@@ -487,8 +487,8 @@ class ContactService:
                     },
                 ),
             )
-        except Exception:
-            self._logger.error("opt_in_audit_log_failed", exc_info=True)
+        except Exception as exc:
+            self._logger.error("opt_in_audit_log_failed", error_type=type(exc).__name__)
 
         return contact, previous
 

@@ -180,12 +180,12 @@ async def approve_question(
             str(question_id),
             _queue_name=LEARNING_QUEUE,
         )
-    except Exception:
+    except Exception as exc:
         logger.warning(
             "reinject_enqueue_failed",
             question_id=str(question_id),
             tenant=tenant.slug,
-            exc_info=True,
+            error_type=type(exc).__name__,
         )
 
     return UnansweredQuestionResponse.model_validate(question)

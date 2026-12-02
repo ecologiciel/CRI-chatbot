@@ -334,8 +334,8 @@ class SegmentationService:
                     },
                 ),
             )
-        except Exception:
-            self._logger.error("stop_audit_log_failed", exc_info=True)
+        except Exception as exc:
+            self._logger.error("stop_audit_log_failed", error_type=type(exc).__name__)
 
         return True
 

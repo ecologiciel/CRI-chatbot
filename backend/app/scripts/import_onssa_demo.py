@@ -56,6 +56,35 @@ async def _request(client: httpx.AsyncClient, method: str, path: str, **kwargs) 
     return response
 
 
+async def _existing_documents(client: httpx.AsyncClient, headers: dict) -> dict:
+    """Collect every page; stop rather than guess if the listing is ambiguous."""
+    documents = {}
+    seen_ids = set()
+    expected_total = None
+    page = 1
+    while True:
+        response = await _request(client, "GET", "/api/v1/kb/documents", headers=headers,
+                                  params={"page": page, "page_size": 100})
+        data = response.json()
+        items, total = data["items"], data["total"]
+        if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+            raise ValueError("Invalid document listing count")
+        if expected_total is None:
+            expected_total = total
+        elif total != expected_total:
+            raise ValueError("Document listing changed during bootstrap; retry after changes finish")
+        for item in items:
+            if item["id"] in seen_ids or item["title"] in documents:
+                raise ValueError("Duplicate document ID or title; resolve before bootstrap")
+            seen_ids.add(item["id"])
+            documents[item["title"]] = item
+        if len(seen_ids) == expected_total:
+            return documents
+        if not items or len(seen_ids) > expected_total:
+            raise ValueError("Incomplete document listing; retry bootstrap")
+        page += 1
+
+
 def _collection_date(document_path: Path) -> str:
     """Return the provenance date written by the controlled collector."""
     for line in document_path.read_text(encoding="utf-8").splitlines():
@@ -176,15 +205,11 @@ async def main() -> int:
         if os.environ.get("DEMO_AUTHORIZE_EXTERNAL_AI", "").strip().lower() not in {"1", "true", "yes"}:
             raise ValueError("Corpus import requires explicit DEMO_AUTHORIZE_EXTERNAL_AI=true authorization")
 
+        titles = [source["title"] for source in manifest["sources"]]
+        if len(titles) != len(set(titles)):
+            raise ValueError("Duplicate source titles in manifest; resolve before bootstrap")
         tenant_headers = {**headers, "X-Tenant-ID": onssa["id"]}
-        existing_docs = await _request(
-            client,
-            "GET",
-            "/api/v1/kb/documents",
-            headers=tenant_headers,
-            params={"page_size": 100},
-        )
-        existing_documents = {item["title"]: item for item in existing_docs.json()["items"]}
+        existing_documents = await _existing_documents(client, tenant_headers)
 
         for source in manifest["sources"]:
             existing = existing_documents.get(source["title"])

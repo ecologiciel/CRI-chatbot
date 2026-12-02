@@ -135,6 +135,7 @@ class TestIngestDocumentTask:
         assert first.args == ("ingest_document_task", TEST_TENANT.slug, str(doc_id))
         sql = str(session.execute.await_args.args[0])
         assert "validated_at IS NOT NULL" in sql and "expires_at" in sql
+        assert "kb_document_ai_grants" in sql and "revoked_at IS NULL" in sql
 
     @pytest.mark.asyncio
     async def test_ingest_success(self):

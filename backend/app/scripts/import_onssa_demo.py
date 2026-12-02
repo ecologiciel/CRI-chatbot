@@ -9,6 +9,7 @@ variables and are never written to disk or printed.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -18,7 +19,7 @@ from pathlib import Path
 import httpx
 
 DEFAULT_DISCLAIMER = (
-    "Environnement de présentation alimenté par des sources ONSSA validées. "
+    "Démonstration fondée sur des sources publiques ONSSA, sans validation par l'ONSSA. "
     "Vérifiez toujours les informations importantes auprès des canaux officiels."
 )
 
@@ -29,6 +30,19 @@ def _required(name: str) -> str:
         print(f"{name} is required", file=sys.stderr)
         raise SystemExit(1)
     return value
+
+
+def _existing_document_action(document: dict, review: dict) -> str:
+    """Never infer approval or bypass source validation during bootstrap."""
+    if review.get("state") != "recorded":
+        return "review"
+    if document.get("status") == "pending_validation":
+        return "validate"
+    if document.get("status") in {"indexed", "pending", "indexing"}:
+        return "skip"
+    if document.get("status") == "error":
+        return "reindex"
+    return "review"
 
 
 async def _request(client: httpx.AsyncClient, method: str, path: str, **kwargs) -> httpx.Response:
@@ -170,7 +184,17 @@ async def main() -> int:
         for source in manifest["sources"]:
             existing = existing_documents.get(source["title"])
             if existing is not None:
-                if existing["status"] != "indexed":
+                review = await _request(
+                    client, "GET", f"/api/v1/kb/documents/{existing['id']}/ai-review",
+                    headers=tenant_headers,
+                )
+                action = _existing_document_action(existing, review.json())
+                if action == "review":
+                    print(f"Document requires human review before reindexing: {source['title']}")
+                    continue
+                if action == "validate":
+                    print(f"Document requires source validation: {source['title']}")
+                elif action == "reindex":
                     await _request(
                         client,
                         "POST",
@@ -178,8 +202,8 @@ async def main() -> int:
                         headers=tenant_headers,
                     )
                     print(f"Requeued existing document: {source['title']}")
-                else:
-                    print(f"Skipped indexed document: {source['title']}")
+                elif action == "skip":
+                    print(f"Skipped already indexed or queued document: {source['title']}")
                 continue
             document_path = corpus_dir / "corpus" / f"{source['slug']}.md"
             if not document_path.is_file():
@@ -187,6 +211,7 @@ async def main() -> int:
                 return 1
             collected_at = _collection_date(document_path)
             version = f"collecte-{collected_at}"
+            document_bytes = document_path.read_bytes()
             upload = await _request(
                 client,
                 "POST",
@@ -201,7 +226,7 @@ async def main() -> int:
                     "source_reference": source["title"],
                     "source_version": version,
                 },
-                files={"file": (document_path.name, document_path.read_bytes(), "text/markdown")},
+                files={"file": (document_path.name, document_bytes, "text/markdown")},
             )
             document = upload.json()
             await _request(
@@ -211,6 +236,7 @@ async def main() -> int:
                 headers=tenant_headers,
                 json={
                     "external_ai_authorized": True,
+                    "reviewed_file_sha256": hashlib.sha256(document_bytes).hexdigest(),
                     "source_authority": manifest["source_authority"],
                     "source_reference": source["title"],
                     "source_version": version,

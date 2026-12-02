@@ -611,7 +611,8 @@ async def reindex_document(
     log = logger.bind(tenant=tenant.slug, document_id=str(document_id), admin_id=admin.sub)
 
     async with tenant.db_session() as session:
-        result = await session.execute(select(KBDocument).where(KBDocument.id == document_id))
+        await _lock_document_ai(session, tenant, document_id)
+        result = await session.execute(select(KBDocument).where(KBDocument.id == document_id).with_for_update())
         doc = result.scalar_one_or_none()
 
         if doc is None:
@@ -627,6 +628,10 @@ async def reindex_document(
             )
 
         _ensure_reindexable(doc)
+        grant = await session.get(KBDocumentAIGrant, document_id)
+        if (grant is None or grant.revoked_at is not None or grant.provider != "gemini"
+                or not grant.allow_embedding or not grant.allow_generation):
+            raise ValidationError("Réexaminez le document et autorisez son utilisation par l'IA avant réindexation.")
 
         # Reset status to pending
         doc.status = KBDocumentStatus.pending

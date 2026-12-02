@@ -59,6 +59,22 @@ def has_current_generation_grant():
     )
 
 
+def has_ingestion_grant():
+    """SQL predicate for a current grant; file bytes are rechecked by the worker."""
+    return (
+        select(KBDocumentAIGrant.document_id)
+        .where(
+            KBDocumentAIGrant.document_id == KBDocument.id,
+            KBDocumentAIGrant.provider == "gemini",
+            KBDocumentAIGrant.allow_embedding.is_(True),
+            KBDocumentAIGrant.allow_generation.is_(True),
+            KBDocumentAIGrant.revoked_at.is_(None),
+        )
+        .correlate(KBDocument)
+        .exists()
+    )
+
+
 async def _lock_document_ai(
     session, tenant: TenantContext, document_id: uuid.UUID, *, shared: bool = False,
 ) -> None:

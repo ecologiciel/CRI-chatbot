@@ -24,6 +24,7 @@ from app.core.ingestion_errors import MALWARE
 from app.models.enums import KBDocumentStatus
 from app.models.kb import KBDocument
 from app.services.antivirus import MalwareDetectedError
+from app.services.rag.ai_authorization import has_ingestion_grant
 from app.services.rag.extractors import extract_document
 
 logger = structlog.get_logger()
@@ -234,6 +235,7 @@ async def _recover_tenant_documents(ctx: dict, tenant, cutoff: datetime) -> int:
                 KBDocument.validated_at.is_not(None),
                 KBDocument.validated_by.is_not(None),
                 KBDocument.file_path.is_not(None),
+                has_ingestion_grant(),
                 or_(KBDocument.expires_at.is_(None), KBDocument.expires_at >= date.today()),
             )
             .order_by(KBDocument.updated_at)

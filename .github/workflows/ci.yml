@@ -528,12 +528,23 @@ jobs:
       - name: Verify backup monitoring signals
         run: bash scripts/backup/test-check-hostinger-backup.sh
 
+  test-dossier-import:
+    name: Test isolated dossier import worker
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build candidate backend image
+        run: docker build -f backend/Dockerfile -t codex-dossier-candidate:local .
+      - name: Exercise worker on disposable services
+        run: bash scripts/test-durable-import-image.sh
+
   # ---------------------------------------------------------------------------
   # Docker Build + Security Scan (only on push to develop/main, after all tests)
   # ---------------------------------------------------------------------------
   docker-build-scan:
     name: Docker Build & Security Scan
-    needs: [security, test-backend-phase1, test-backend-phase2, test-backend-phase3, backend-coverage, test-frontend]
+    needs: [security, test-backend-phase1, test-backend-phase2, test-backend-phase3, backend-coverage, test-frontend, test-dossier-import]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:

@@ -30,6 +30,7 @@ from app.schemas.rag import (
 from app.services.ai.gemini import get_gemini_service
 from app.services.ai.language import get_language_service
 from app.services.guardrails.pii_masker import get_pii_masker
+from app.services.rag.claim_scope import unscoped_global_absence
 from app.services.rag.prompts import PromptTemplates
 from app.services.rag.retrieval import get_retrieval_service
 
@@ -240,6 +241,23 @@ class GenerationService:
                 trace_id=trace_id,
             )
             gemini_response: GeminiResponse = await self._gemini.generate(gemini_request, tenant)
+
+            if unscoped_global_absence(gemini_response.text):
+                # A narrow safety heuristic, not a finding that the claim is
+                # false. Do not present this generalization as a verified fact.
+                latency_ms = (time.monotonic() - start_time) * 1000
+                GENERATION_REQUESTS.labels(
+                    tenant=tenant.slug, status="claim_scope_abstention", language=language
+                ).inc()
+                GENERATION_LATENCY.labels(tenant=tenant.slug).observe(latency_ms / 1000)
+                log.info("generation_claim_scope_abstention", latency_ms=round(latency_ms, 1))
+                return GenerationResponse(
+                    answer=PromptTemplates.get_message("no_answer", language),
+                    language=language, chunk_ids=[], sources=[], confidence=0.0,
+                    is_confident=False, disclaimer=None, model=gemini_response.model,
+                    input_tokens=gemini_response.input_tokens, output_tokens=gemini_response.output_tokens,
+                    total_tokens=gemini_response.total_tokens, latency_ms=round(latency_ms, 1), trace_id=trace_id,
+                )
 
             # 8. Build response
             latency_ms = (time.monotonic() - start_time) * 1000

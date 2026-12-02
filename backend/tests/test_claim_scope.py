@@ -1,0 +1,37 @@
+"""Narrow scope detector: conservative, not a general factuality check."""
+import pytest
+from app.services.rag.claim_scope import unscoped_global_absence
+
+
+@pytest.mark.parametrize('text', [
+    "L'ONSSA ne fixe pas de délai garanti pour une demande particulière.",
+    "L’ONSSA ne fixant ni tarif précis ni délai garanti pour une demande particulière.",
+    "Les documents officiels ne fixent ni tarif précis ni délai garanti.",
+    "Les documents officiels de l'institution ne fixent aucun délai garanti.",
+    "Aucun délai précis ni garanti n'est fixé pour une demande particulière.",
+    "L'institution n'applique aucun frais à cette démarche.",
+    "Les documents fournis n'indiquent aucun délai. L'ONSSA ne fixe pas de délai garanti.",
+    "المؤسسة لا تحدد رسوما لهذه الشهادات.",
+    "لا توفر المؤسسة تعريفات أو أسعاراً دقيقة ومحددة للطلبات أو الشهادات.",
+    "The institution does not set any fees.",
+    "There is no fixed deadline for this service.",
+])
+def test_unscoped_claim_is_flagged(text):
+    assert unscoped_global_absence(text)
+
+
+@pytest.mark.parametrize('text', [
+    "Les documents fournis n'indiquent aucun délai garanti.",
+    "Les extraits consultés ne mentionnent pas de tarif.",
+    "Les informations fournies ne contiennent pas le tarif exact pour 2027.",
+    "Les frais indiqués dans la fiche sont de 250 DH.",
+    "Selon la source, le traitement prend trois jours ouvrables.",
+    "Le service applique un tarif variable selon la catégorie.",
+    "الوثائق المقدمة لا تتضمن الرسوم.",
+    "المعلومات المتاحة لا تحدد مدة تقديم الشهادة.",
+    "The supplied documents do not specify any fee.",
+    "The published tariff is 250 MAD.",
+    "The quoted excerpts do not indicate an exact deadline.",
+])
+def test_scoped_or_positive_statements_are_preserved(text):
+    assert not unscoped_global_absence(text)

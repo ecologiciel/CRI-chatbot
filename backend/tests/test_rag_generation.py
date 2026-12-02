@@ -216,6 +216,29 @@ def _make_generation_service(
 # ---------------------------------------------------------------------------
 
 
+class TestClaimScopeAbstention:
+    @pytest.mark.asyncio
+    async def test_unscoped_absence_does_not_leak_as_answer_or_source(self):
+        service, _, gemini, _ = _make_generation_service()
+        gemini.generate = AsyncMock(return_value=_make_gemini_response(
+            "L'ONSSA ne fixe pas de délai garanti."))
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="Quel délai ?", language="fr"))
+        from app.services.rag.prompts import PromptTemplates
+        assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+        assert result.sources == [] and result.chunk_ids == []
+        assert result.confidence == 0.0 and not result.is_confident
+        assert result.input_tokens == 500 and result.output_tokens == 100
+
+    @pytest.mark.asyncio
+    async def test_document_scoped_statement_is_not_suppressed(self):
+        service, _, gemini, _ = _make_generation_service()
+        text = "Les documents fournis n'indiquent aucun délai garanti."
+        gemini.generate = AsyncMock(return_value=_make_gemini_response(text))
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="Quel délai ?", language="fr"))
+        assert result.answer == text
+        assert result.sources
+
+
 class TestGenerationSuccess:
     @pytest.mark.asyncio
     async def test_prompt_only_uses_documents_present_in_returned_sources(self):

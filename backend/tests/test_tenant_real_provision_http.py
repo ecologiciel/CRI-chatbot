@@ -297,6 +297,7 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 assert reply.json()["answer"] == f"Réponse fixture {i}"
                 assert [source["title"] for source in reply.json()["sources"]] == [f"Source fixture {i}"]
                 assert [source["url"] for source in reply.json()["sources"]] == [f"https://example.com/fixture/{i}"]
+            from app.core.tenant import TenantContext
             context = TenantContext(tenant_ids[0], slugs[0], "Fixture", "active", None)
             # A source title can accidentally contain contact information. It
             # must not be exposed in public citations or recorded as such.
@@ -327,7 +328,6 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             # already received the synthetic request, but its result must not
             # be published after the disabling update commits.
             from sqlalchemy import func
-            from app.core.tenant import TenantContext
             from app.models.conversation import Message
             from app.models.enums import MessageDirection
             from app.api.v1.public_chat import _public_delivery_guard

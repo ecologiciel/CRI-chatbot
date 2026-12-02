@@ -5,11 +5,16 @@ param(
     [string]$Project = 'chatbot-demo',
     [string]$StateDirectory = (Join-Path $env:LOCALAPPDATA 'ChatbotDemoMonitor\workers'),
     [string]$FixturePath = '',
+    [string]$RequireHealthFor = '',
     [switch]$NoNotification
 )
 $ErrorActionPreference = 'Stop'
 $workers = @('ingestion-worker','purge-worker','learning-worker','dossier-import-worker',
     'dossier-outbox-worker','agent-reply-worker','whatsapp-inbox-worker')
+$requiredHealthWorkers = @($RequireHealthFor -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+foreach ($worker in $requiredHealthWorkers) {
+    if ($worker -notin $workers) { throw 'Unknown worker in RequireHealthFor' }
+}
 
 function Read-Containers {
     if ($FixturePath) { return Get-Content -LiteralPath $FixturePath -Raw -Encoding UTF8 }
@@ -56,7 +61,7 @@ try {
     foreach ($worker in $workers) {
         $containerPattern = '^' + [regex]::Escape("$Project-$worker-") + '[1-9][0-9]*$'
         $matched = @($items | Where-Object { $_.name -match $containerPattern })
-        $failed = @($matched | Where-Object { $_.state -ne 'running' -or $_.health -eq 'unhealthy' })
+        $failed = @($matched | Where-Object { $_.state -ne 'running' -or $_.health -eq 'unhealthy' -or ($worker -in $requiredHealthWorkers -and $_.health -ne 'healthy') })
         if ($matched.Count -eq 0 -or $failed.Count -gt 0) {
             $unhealthy += $worker
         }
@@ -75,7 +80,7 @@ $state | ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath $tmp -Enco
 Move-Item -LiteralPath $tmp -Destination $stateFile -Force
 if ($alert -ne $priorAlert) {
     $message = switch ($alert) {
-        'worker_problem' { 'Un ou plusieurs workers sont absents, arrêtés ou signalés en mauvaise santé. Vérifiez la plateforme.' }
+        'worker_problem' { 'Un ou plusieurs workers sont absents, arrêtés ou ne présentent pas le contrôle de santé attendu. Vérifiez la plateforme.' }
         'unknown' { 'Contrôle Hostinger indisponible depuis ce poste ; vérifiez sa connexion et son accès.' }
         default { 'Le contrôle Hostinger des workers répond de nouveau.' }
     }

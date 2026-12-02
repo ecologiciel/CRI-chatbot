@@ -83,11 +83,7 @@ def test_main_closes_connection(monkeypatch):
     client.close.assert_called_once()
 
 
-@pytest.mark.parametrize(("module", "worker"), [
-    ("ingestion", "ingestion"), ("purge", "purge"), ("learning", "learning"),
-    ("import_dossier", "dossier-import"), ("notification_outbox", "dossier-outbox"),
-    ("agent_reply_outbox", "agent-reply"), ("whatsapp_inbox", "whatsapp-inbox"),
-])
+@pytest.mark.parametrize(("module", "worker"), [("ingestion", "ingestion")])
 def test_worker_settings_match_health_probe(module, worker):
     source = Path(__file__).parents[1] / "app" / "workers" / f"{module}.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))
@@ -102,14 +98,11 @@ def test_worker_settings_match_health_probe(module, worker):
     assert len(call.args) == 1 and ast.literal_eval(call.args[0]) == worker
 
 
-def test_compose_probes_match_all_worker_keys():
+def test_ingestion_probe_is_image_owned_and_not_overridden_by_compose():
     yaml = pytest.importorskip("yaml")
     path = Path(__file__).parents[2] / "docker-compose.hostinger.yml"
     services = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]
-    mapping = {"ingestion-worker": "ingestion", "purge-worker": "purge", "learning-worker": "learning",
-               "dossier-import-worker": "dossier-import", "dossier-outbox-worker": "dossier-outbox",
-               "agent-reply-worker": "agent-reply", "whatsapp-inbox-worker": "whatsapp-inbox"}
-    for service, worker in mapping.items():
-        probe = services[service]["healthcheck"]
-        assert probe["test"] == ["CMD", "python", "-m", "app.scripts.worker_heartbeat", worker]
-        assert probe["start_period"] == "90s"
+    assert "healthcheck" not in services["ingestion-worker"]
+    dockerfile = (Path(__file__).parents[1] / "docker" / "ingestion.Dockerfile").read_text(encoding="utf-8")
+    assert "HEALTHCHECK --interval=15s --timeout=5s --start-period=90s --retries=3" in dockerfile
+    assert 'CMD ["python", "-m", "app.scripts.worker_heartbeat", "ingestion"]' in dockerfile

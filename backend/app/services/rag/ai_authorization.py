@@ -109,7 +109,7 @@ async def review_document_ai_grant(
         row.allow_embedding = "embedding" in purposes
         row.allow_generation = "generation" in purposes
         row.reviewed_by = actor_id
-        row.reviewed_at = reviewed_at
+        row.reviewed_at = datetime.now(UTC)
         row.revoked_at = None
         # An existing index is not proven to come from the reviewed bytes.
         row.index_version = None

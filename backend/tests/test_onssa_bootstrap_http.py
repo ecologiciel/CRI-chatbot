@@ -41,12 +41,17 @@ async def test_bootstrap_checks_existing_grants_and_uploads_reviewed_bytes(tmp_p
         if path == "/api/v1/auth/login":
             return httpx.Response(200, json={"access_token": "fixture"})
         if path == "/api/v1/tenants/":
-            return httpx.Response(200, json={"items": [tenant]})
+            fillers = [{"id": f"other-{i}", "slug": f"other-{i}"} for i in range(100)]
+            items = fillers if request.url.params["page"] == "1" else [tenant]
+            return httpx.Response(200, json={"items": items, "total": 101})
         if path == "/api/v1/tenants/tenant-a":
             assert json.loads(body)["public_config"]["existing_option"] is True
             return httpx.Response(200, json=tenant)
         if path == "/api/v1/auth/admins":
-            return httpx.Response(200, json={"items": [{"email": "tenant@example.invalid"}]})
+            assert request.url.params["tenant_id"] == "tenant-a"
+            fillers = [{"id": f"other-admin-{i}", "email": f"other-{i}@example.com"} for i in range(100)]
+            items = fillers if request.url.params["page"] == "1" else [{"id": "admin", "email": "TENANT@example.invalid"}]
+            return httpx.Response(200, json={"items": items, "total": 101})
         if path == "/api/v1/kb/documents" and request.method == "GET":
             return httpx.Response(200, json={"items": existing, "total": len(existing)})
         if path.endswith("/ai-review"):
@@ -87,11 +92,11 @@ async def test_no_bulk_import_without_explicit_authorization(tmp_path, monkeypat
         if request.url.path == "/api/v1/auth/login":
             return httpx.Response(200, json={"access_token": "fixture"})
         if request.url.path == "/api/v1/tenants/":
-            return httpx.Response(200, json={"items": [tenant]})
+            return httpx.Response(200, json={"items": [tenant], "total": 1})
         if request.url.path == "/api/v1/tenants/tenant-a":
             return httpx.Response(200, json=tenant)
         if request.url.path == "/api/v1/auth/admins":
-            return httpx.Response(200, json={"items": [{"email": "onssa.admin@ecologiciel.com"}]})
+            return httpx.Response(200, json={"items": [{"id": "admin", "email": "onssa.admin@ecologiciel.com"}], "total": 1})
         raise AssertionError(request.url.path)
     actual_client = httpx.AsyncClient
     monkeypatch.setattr(bootstrap.httpx, "AsyncClient", lambda **kwargs: actual_client(transport=httpx.MockTransport(handler), **kwargs))

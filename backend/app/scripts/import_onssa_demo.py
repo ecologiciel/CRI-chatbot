@@ -56,33 +56,42 @@ async def _request(client: httpx.AsyncClient, method: str, path: str, **kwargs) 
     return response
 
 
-async def _existing_documents(client: httpx.AsyncClient, headers: dict) -> dict:
-    """Collect every page; stop rather than guess if the listing is ambiguous."""
-    documents = {}
+async def _list_all(client: httpx.AsyncClient, path: str, headers: dict, params: dict | None = None) -> list:
+    """Collect a complete listing or stop when concurrent changes make it unclear."""
+    collected = []
     seen_ids = set()
     expected_total = None
     page = 1
     while True:
-        response = await _request(client, "GET", "/api/v1/kb/documents", headers=headers,
-                                  params={"page": page, "page_size": 100})
+        response = await _request(client, "GET", path, headers=headers,
+                                  params={**(params or {}), "page": page, "page_size": 100})
         data = response.json()
         items, total = data["items"], data["total"]
         if not isinstance(total, int) or isinstance(total, bool) or total < 0:
-            raise ValueError("Invalid document listing count")
+            raise ValueError("Invalid listing count")
         if expected_total is None:
             expected_total = total
         elif total != expected_total:
-            raise ValueError("Document listing changed during bootstrap; retry after changes finish")
+            raise ValueError("Listing changed during bootstrap; retry after changes finish")
         for item in items:
-            if item["id"] in seen_ids or item["title"] in documents:
-                raise ValueError("Duplicate document ID or title; resolve before bootstrap")
+            if item["id"] in seen_ids:
+                raise ValueError("Duplicate listing ID; resolve before bootstrap")
             seen_ids.add(item["id"])
-            documents[item["title"]] = item
+            collected.append(item)
         if len(seen_ids) == expected_total:
-            return documents
+            return collected
         if not items or len(seen_ids) > expected_total:
-            raise ValueError("Incomplete document listing; retry bootstrap")
+            raise ValueError("Incomplete listing; retry bootstrap")
         page += 1
+
+
+async def _existing_documents(client: httpx.AsyncClient, headers: dict) -> dict:
+    documents = {}
+    for item in await _list_all(client, "/api/v1/kb/documents", headers):
+        if item["title"] in documents:
+            raise ValueError("Duplicate document title; resolve before bootstrap")
+        documents[item["title"]] = item
+    return documents
 
 
 def _collection_date(document_path: Path) -> str:
@@ -124,8 +133,8 @@ async def main() -> int:
         )
         headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
-        tenants = await _request(client, "GET", "/api/v1/tenants/", headers=headers)
-        onssa = next((item for item in tenants.json()["items"] if item["slug"] == "onssa"), None)
+        tenants = await _list_all(client, "/api/v1/tenants/", headers)
+        onssa = next((item for item in tenants if item["slug"] == "onssa"), None)
         if onssa is None:
             tenant_response = await _request(
                 client,
@@ -173,14 +182,8 @@ async def main() -> int:
             "DEMO_TENANT_ADMIN_EMAIL", "onssa.admin@ecologiciel.com"
         )
         tenant_admin_password = os.environ.get("DEMO_TENANT_ADMIN_PASSWORD", password)
-        tenant_admins = await _request(
-            client,
-            "GET",
-            "/api/v1/auth/admins",
-            headers=headers,
-            params={"tenant_id": onssa["id"], "page_size": 100},
-        )
-        if not any(item["email"] == tenant_admin_email for item in tenant_admins.json()["items"]):
+        tenant_admins = await _list_all(client, "/api/v1/auth/admins", headers, {"tenant_id": onssa["id"]})
+        if not any(item["email"].casefold() == tenant_admin_email.casefold() for item in tenant_admins):
             await _request(
                 client,
                 "POST",

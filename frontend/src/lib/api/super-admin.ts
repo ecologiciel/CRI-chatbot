@@ -36,6 +36,9 @@ export const superAdminApi = {
   updateTenant: (api: ApiClient, slug: string, data: Record<string, unknown>) =>
     api.patch<TenantSummary>(`/tenants/${slug}`, data),
 
+  setDemoPublication: (api: ApiClient, id: string, enabled: boolean) =>
+    api.patch<TenantRecord>(`/tenants/${id}/demo-publication`, { enabled }),
+
   toggleTenant: (api: ApiClient, id: string, active: boolean) =>
     api.patch<TenantRecord>(`/tenants/${id}`, {
       status: active ? "active" : "inactive",

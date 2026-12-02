@@ -37,6 +37,7 @@ from app.models.tenant import Tenant
 from app.schemas.auth import AdminTokenPayload
 from app.schemas.tenant import (
     PROVISIONING_FAILURE_MARKER,
+    DemoPublicationUpdate,
     TenantAdminResponse,
     TenantCreate,
     TenantList,
@@ -285,6 +286,37 @@ async def update_whatsapp_channel(
                 raise DuplicateResourceError("Cet identifiant WhatsApp est déjà attribué à une institution.") from exc
             raise
     return WhatsAppConfigView(phone_number_id=data.phone_number_id, business_account_id=data.business_account_id)
+
+
+@router.patch("/{tenant_id}/demo-publication", response_model=TenantAdminResponse)
+async def update_demo_publication(
+    tenant_id: uuid.UUID,
+    data: DemoPublicationUpdate,
+    admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin)),
+) -> TenantAdminResponse:
+    """Switch web publication under the same lock used by tenant updates."""
+    factory = get_session_factory()
+    async with factory() as session:
+        result = await session.execute(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
+        tenant = result.scalar_one_or_none()
+        if not tenant:
+            raise ResourceNotFoundError("Institution introuvable")
+        if tenant.status == TenantStatus.provisioning:
+            raise TenantLifecycleBusyError("Institution en cours de création ; modification indisponible.")
+        if data.enabled and (
+            tenant.status != TenantStatus.active
+            or PROVISIONING_FAILURE_MARKER in (tenant.public_config or {})
+        ):
+            raise TenantLifecycleBusyError("L'institution doit être active et sa création terminée.")
+        tenant.public_config = {**(tenant.public_config or {}), "web_enabled": data.enabled}
+        session.add(AuditLog(
+            tenant_slug=tenant.slug, user_id=uuid.UUID(admin.sub), user_type="admin",
+            action="tenant_update", resource_type="tenant", resource_id=str(tenant_id),
+            details={"fields": ["public_config.web_enabled"]},
+        ))
+        await session.commit()
+        await session.refresh(tenant)
+    return await _admin_view(tenant)
 
 
 @router.patch("/{tenant_id}", response_model=TenantAdminResponse)

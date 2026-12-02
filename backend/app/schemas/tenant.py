@@ -7,7 +7,7 @@ Super-admin responses expose only non-secret WhatsApp channel identifiers.
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from app.models.enums import TenantStatus
 
@@ -36,6 +36,13 @@ def _validate_public_config(value: dict | None) -> dict:
     if value is None or PROVISIONING_FAILURE_MARKER in value:
         raise ValueError("Configuration publique invalide")
     return value
+
+
+class DemoPublicationUpdate(BaseModel):
+    """Change only the public demo switch; never replace other settings."""
+
+    enabled: StrictBool
+    model_config = ConfigDict(extra="forbid")
 
 
 class WhatsAppConfig(BaseModel):

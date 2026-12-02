@@ -34,7 +34,7 @@ export function TenantWizard() {
         name: name.trim(), slug, region: region.trim(),
         is_demo: true, conversation_retention_days: 7,
         public_config: {
-          web_enabled: true,
+          web_enabled: false,
           disclaimer: "Prototype de démonstration non officiel. Vérifiez les informations auprès des canaux officiels de l’institution.",
         },
       });
@@ -66,7 +66,7 @@ export function TenantWizard() {
             <Input id="institution-region" required minLength={2} maxLength={255} value={region}
               onChange={(event) => setRegion(event.target.value)} />
           </div>
-          <p className="text-sm text-muted-foreground">Le chat web sera activé. Les conversations de démonstration seront conservées 7 jours.</p>
+          <p className="text-sm text-muted-foreground">Le chat web sera désactivé à la création. Ajoutez et vérifiez les documents avant de le publier. Les conversations de démonstration seront conservées 7 jours.</p>
           <Button type="submit" disabled={createTenant.isPending}>
             {createTenant.isPending ? "Création…" : "Créer la démonstration"}
           </Button>

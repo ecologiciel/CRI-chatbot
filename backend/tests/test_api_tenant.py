@@ -653,3 +653,69 @@ class TestDeleteTenantEndpoint:
             app.dependency_overrides.pop(get_current_admin, None)
 
         assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_demo_publication_changes_only_switch_and_audits(enabled):
+    tenant_id = uuid.uuid4()
+    tenant = _make_tenant_orm(id=tenant_id, public_config={"web_enabled": not enabled, "disclaimer": "keep", "custom": "keep"})
+    app.dependency_overrides[get_current_admin] = lambda: _make_super_admin_payload()
+    factory, session = _mock_session_factory(result_value=tenant)
+    try:
+        with patch("app.api.v1.tenant.get_session_factory", return_value=factory):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", json={"enabled": enabled})
+    finally:
+        app.dependency_overrides.pop(get_current_admin, None)
+    assert response.status_code == 200
+    assert tenant.public_config == {"web_enabled": enabled, "disclaimer": "keep", "custom": "keep"}
+    session.commit.assert_awaited_once()
+    assert session.add.call_count == 1
+    assert session.add.call_args.args[0].details == {"fields": ["public_config.web_enabled"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,config", [
+    (TenantStatus.inactive, {}),
+    (TenantStatus.provisioning, {}),
+    (TenantStatus.active, {"_provisioning_failed": True}),
+])
+async def test_demo_publication_cannot_enable_incomplete_or_inactive_tenant(status, config):
+    tenant_id = uuid.uuid4()
+    tenant = _make_tenant_orm(id=tenant_id, status=status, public_config=config)
+    app.dependency_overrides[get_current_admin] = lambda: _make_super_admin_payload()
+    factory, session = _mock_session_factory(result_value=tenant)
+    try:
+        with patch("app.api.v1.tenant.get_session_factory", return_value=factory):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", json={"enabled": True})
+    finally:
+        app.dependency_overrides.pop(get_current_admin, None)
+    assert response.status_code == 409
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_demo_publication_requires_super_admin():
+    tenant_id = uuid.uuid4()
+    app.dependency_overrides[get_current_admin] = lambda: _make_tenant_admin_payload(tenant_id)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", json={"enabled": True})
+    finally:
+        app.dependency_overrides.pop(get_current_admin, None)
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{"enabled": "true"}, {"enabled": True, "other": 1}, {}])
+async def test_demo_publication_rejects_invalid_input(body):
+    tenant_id = uuid.uuid4()
+    app.dependency_overrides[get_current_admin] = lambda: _make_super_admin_payload()
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", json=body)
+    finally:
+        app.dependency_overrides.pop(get_current_admin, None)
+    assert response.status_code == 422

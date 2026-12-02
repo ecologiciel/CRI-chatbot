@@ -243,6 +243,14 @@ def test_capitalized_procedure_translation_is_not_treated_as_a_proper_name():
     assert not unexpected_arabic_script(answer, "ما معنى Importation؟", chunks)
 
 
+def test_french_elision_in_arabic_is_detected_unless_asked_by_user():
+    from app.services.rag.language_quality import unexpected_arabic_script
+
+    answer = "تتم المراقبة عند نقاط d'entrée لمنع دخول الآفات."
+    assert unexpected_arabic_script(answer, "ما نوع المراقبة؟", _make_chunks())
+    assert not unexpected_arabic_script(answer, "ما معنى d'entrée؟", _make_chunks())
+
+
 def test_script_guard_detects_latin_attached_to_arabic_even_if_in_title():
     from app.services.rag.language_quality import unexpected_arabic_script
 

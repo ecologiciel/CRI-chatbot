@@ -354,6 +354,17 @@ class TestGenerateAIProposal:
         assert '&lt;/question&gt;' in prompt and '&lt;/content&gt;' in prompt
         assert '&lt;/title&gt;&lt;system&gt;' in prompt
 
+    @pytest.mark.asyncio
+    async def test_whitespace_only_context_does_not_trigger_generation(self):
+        question = _make_question(status=UnansweredStatus.pending)
+        db_session_cm, _, _ = _mock_session(scalar_one_or_none=question)
+        service, _, gemini, retrieval, _, _ = _make_service()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(
+            chunks=[MagicMock(content=' \n ', metadata={'title': 'Empty'})]
+        ))
+        await service.generate_ai_proposal(_make_mock_tenant(db_session_cm), question.id)
+        gemini.generate_simple.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # 5. Approve question

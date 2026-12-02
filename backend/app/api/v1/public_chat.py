@@ -17,7 +17,14 @@ from sqlalchemy import or_, select, text
 from app.core.database import get_session_factory, set_tenant_search_path
 from app.core.redis import get_redis
 from app.core.tenant import TenantContext, TenantResolver
-from app.models.enums import AgentType, KBDocumentStatus, Language, MessageDirection, MessageType, TenantStatus
+from app.models.enums import (
+    AgentType,
+    KBDocumentStatus,
+    Language,
+    MessageDirection,
+    MessageType,
+    TenantStatus,
+)
 from app.models.kb import KBChunk, KBDocument
 from app.models.tenant import Tenant
 from app.schemas.public_chat import (
@@ -30,6 +37,7 @@ from app.services.contact.service import get_contact_service
 from app.services.conversation.service import get_conversation_service
 from app.services.guardrails.pii_masker import get_pii_masker
 from app.services.orchestrator.graph import run_conversation
+from app.services.rag.ai_authorization import has_current_generation_grant
 from app.services.rag.generation import GenerationService
 from app.services.rag.retrieval import _complete_provenance
 
@@ -182,6 +190,7 @@ async def _public_source_guard(tenant: TenantContext, result: dict, session=None
             KBChunk.index_version == KBDocument.active_index_version,
             KBDocument.validated_at.is_not(None),
             KBDocument.validated_by.is_not(None),
+            has_current_generation_grant(),
             *_complete_provenance(),
             KBDocument.status.not_in([
                 KBDocumentStatus.pending_validation, KBDocumentStatus.rejected,

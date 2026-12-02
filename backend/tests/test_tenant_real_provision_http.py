@@ -195,6 +195,26 @@ async def test_http_creates_isolated_institution_resources():
                             found = await retrieval.retrieve(tenant, "question", language="fr")
                             assert [chunk.document_id for chunk in found.chunks] == [document_ids[i]]
                             assert f"institution {i}" in found.chunks[0].content
+                        async with tenants[0].db_session() as session:
+                            grant = await session.get(KBDocumentAIGrant, uuid.UUID(document_ids[0]))
+                            original_version = grant.index_version
+                            grant.index_version = original_version + 1
+                        assert not (await retrieval.retrieve(tenants[0], "question", language="fr")).chunks
+                        assert (await retrieval.retrieve(tenants[1], "question", language="fr")).chunks
+                        async with tenants[0].db_session() as session:
+                            grant = await session.get(KBDocumentAIGrant, uuid.UUID(document_ids[0]))
+                            grant.index_version = original_version
+                            grant.allow_generation = False
+                        assert not (await retrieval.retrieve(tenants[0], "question", language="fr")).chunks
+                        async with tenants[0].db_session() as session:
+                            grant = await session.get(KBDocumentAIGrant, uuid.UUID(document_ids[0]))
+                            grant.allow_generation = True
+                            from datetime import UTC, datetime
+                            grant.revoked_at = datetime.now(UTC)
+                        assert not (await retrieval.retrieve(tenants[0], "question", language="fr")).chunks
+                        async with tenants[0].db_session() as session:
+                            grant = await session.get(KBDocumentAIGrant, uuid.UUID(document_ids[0]))
+                            grant.revoked_at = None
                         await _check_evaluation_eligibility(tenants[0], document_ids[0])
                         await _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs, retrieval)
     finally:

@@ -34,6 +34,7 @@ from app.models.enums import KBDocumentStatus
 from app.models.kb import KBChunk, KBDocument
 from app.schemas.rag import RetrievalResult, RetrievedChunk
 from app.services.ai.embeddings import get_embedding_service
+from app.services.rag.ai_authorization import has_current_generation_grant
 
 logger = structlog.get_logger()
 
@@ -107,6 +108,7 @@ class RetrievalService:
                     KBChunk.index_version == KBDocument.active_index_version,
                     KBDocument.validated_at.is_not(None),
                     KBDocument.validated_by.is_not(None),
+                    has_current_generation_grant(),
                     *_complete_provenance(),
                     KBChunk.qdrant_point_id.is_not(None),
                     KBDocument.status.not_in(
@@ -153,6 +155,7 @@ class RetrievalService:
                     KBChunk.index_version == KBDocument.active_index_version,
                     KBDocument.validated_at.is_not(None),
                     KBDocument.validated_by.is_not(None),
+                    has_current_generation_grant(),
                     *_complete_provenance(),
                     KBDocument.status.not_in(
                         [
@@ -204,6 +207,7 @@ class RetrievalService:
                 KBChunk.index_version == KBDocument.active_index_version,
                 KBDocument.validated_at.is_not(None),
                 KBDocument.validated_by.is_not(None),
+                has_current_generation_grant(),
                 *_complete_provenance(),
                 KBChunk.qdrant_point_id.is_not(None),
                 KBDocument.status.not_in(

@@ -41,6 +41,23 @@ def require_ingestion_authorization(tenant: TenantContext, document_id: uuid.UUI
     return current[2]
 
 
+def has_current_generation_grant():
+    """SQL predicate for an active Gemini grant bound to the published index."""
+    return (
+        select(KBDocumentAIGrant.document_id)
+        .where(
+            KBDocumentAIGrant.document_id == KBDocument.id,
+            KBDocumentAIGrant.provider == "gemini",
+            KBDocumentAIGrant.allow_generation.is_(True),
+            KBDocumentAIGrant.revoked_at.is_(None),
+            KBDocumentAIGrant.index_version == KBDocument.active_index_version,
+            KBDocument.active_index_version.is_not(None),
+        )
+        .correlate(KBDocument)
+        .exists()
+    )
+
+
 async def _lock_document_ai(session, tenant: TenantContext, document_id: uuid.UUID) -> None:
     """Serialize authorization changes and protected sends across processes."""
     await session.execute(

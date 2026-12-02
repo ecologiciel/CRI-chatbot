@@ -382,7 +382,7 @@ class TestListDocuments:
                 patch("app.core.middleware.TenantResolver") as MockResolver,
                 patch.object(TenantContext, "db_session", return_value=mock_session),
                 patch("app.api.v1.kb.get_minio", return_value=storage),
-                patch("app.api.v1.kb.get_object_bytes", AsyncMock(return_value=b"test")) as fetch,
+                patch("app.api.v1.kb.get_object_bytes_limited", AsyncMock(return_value=b"test")) as fetch,
                 patch("app.api.v1.kb.scan_document", scan),
             ):
                 MockResolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
@@ -396,7 +396,9 @@ class TestListDocuments:
             _clear_overrides()
 
         assert response.status_code == expected_status
-        fetch.assert_awaited_once_with(TEST_TENANT.minio_bucket, doc.file_path)
+        fetch.assert_awaited_once()
+        assert fetch.await_args.args == (TEST_TENANT.minio_bucket, doc.file_path)
+        assert fetch.await_args.kwargs["max_bytes"] > len(b"test")
         scan.assert_awaited_once_with(b"test")
         if expected_status == 200:
             assert response.content == b"test"
@@ -416,7 +418,7 @@ class TestListDocuments:
                 patch("app.core.middleware.TenantResolver") as MockResolver,
                 patch.object(TenantContext, "db_session", return_value=mock_session),
                 patch("app.api.v1.kb.get_minio", return_value=storage),
-                patch("app.api.v1.kb.get_object_bytes", AsyncMock()) as fetch,
+                patch("app.api.v1.kb.get_object_bytes_limited", AsyncMock()) as fetch,
             ):
                 MockResolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
                 async with AsyncClient(

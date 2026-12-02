@@ -22,6 +22,7 @@ from app.core.minio import ObjectSizeLimitError, get_object_bytes_limited
 from app.core.tenant import TenantContext
 from app.models.audit import AuditLog
 from app.models.kb import KBDocument, KBDocumentAIGrant
+from app.services.rag.publication_policy import ensure_validated
 
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _PURPOSES = frozenset({"embedding", "generation"})
@@ -94,6 +95,7 @@ async def review_document_ai_grant(
         )
         if document is None:
             raise ResourceNotFoundError("Document introuvable.")
+        ensure_validated(document)
         if not document.file_path:
             raise ValidationError("Le fichier du document est indisponible.")
         try:

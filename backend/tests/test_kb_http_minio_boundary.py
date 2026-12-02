@@ -3,6 +3,7 @@
 Uses real JWT signing, tenant resolution, account checks and Redis sessions.
 Real object storage is used; antivirus and audit writes are simulated.
 """
+import hashlib
 import io
 import os
 import uuid
@@ -24,7 +25,7 @@ from app.main import app
 from app.models.admin import Admin
 from app.models.audit import AuditLog
 from app.models.enums import AdminRole, KBDocumentStatus, TenantStatus
-from app.models.kb import KBChunk, KBDocument
+from app.models.kb import KBChunk, KBDocument, KBDocumentAIGrant
 from app.models.tenant import Tenant
 from app.services.auth.jwt import JWTManager
 from app.services.auth.session_manager import SessionManager
@@ -63,6 +64,7 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                 await conn.execute(text(f"CREATE SCHEMA {tenant.db_schema}"))
                 await conn.execute(text(f"SET LOCAL search_path TO {tenant.db_schema}, public"))
                 await conn.run_sync(lambda c: KBDocument.__table__.create(c, checkfirst=True))
+                await conn.run_sync(lambda c: KBDocumentAIGrant.__table__.create(c, checkfirst=True))
                 await conn.run_sync(lambda c: KBChunk.__table__.create(c, checkfirst=True))
         async with factory() as session:
             session.add_all([
@@ -145,6 +147,18 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                 accepted = await client.post(f"/api/v1/kb/documents/{new_id}/validate", headers=headers_a, json=evidence)
                 assert accepted.status_code == 202, accepted.text
                 assert accepted.json()["status"] == "pending"
+                review = {"confirmed": True, "file_sha256": hashlib.sha256(b"Synthetic document for institution A").hexdigest(),
+                          "provider": "gemini", "allow_embedding": True, "allow_generation": True}
+                review_url = f"/api/v1/kb/documents/{new_id}/ai-review"
+                assert (await client.post(review_url, headers=headers_a, json={**review, "confirmed": False})).status_code == 422
+                assert (await client.post(review_url, headers=headers_b, json=review)).status_code == 404
+                assert (await client.post(review_url, headers=headers_a, json={**review, "file_sha256": "a" * 64})).status_code == 422
+                recorded = await client.post(review_url, headers=headers_a, json=review)
+                assert recorded.status_code == 200 and recorded.json() == {"recorded": True, "enforcement_active": False}
+                assert (await client.get(review_url, headers=headers_a)).json() == {"state": "recorded", "enforcement_active": False}
+                assert (await client.post(review_url + "/revoke", headers=headers_b)).status_code == 404
+                assert (await client.post(review_url + "/revoke", headers=headers_a)).json() == {"revoked": True, "enforcement_active": False}
+                assert (await client.get(review_url, headers=headers_a)).json() == {"state": "revoked", "enforcement_active": False}
                 after = await client.get(f"/api/v1/kb/documents/{new_id}/ai-authorization-evidence", headers=headers_a)
                 assert after.status_code == 200 and after.json() == {"audit_event_found": True}
                 assert (await client.get(f"/api/v1/kb/documents/{new_id}/ai-authorization-evidence", headers=headers_b)).status_code == 404

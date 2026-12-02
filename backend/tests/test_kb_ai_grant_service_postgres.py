@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import os
 import uuid
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -17,6 +18,7 @@ from app.core.exceptions import ValidationError
 from app.core.minio import ObjectSizeLimitError
 from app.core.tenant import TenantContext
 from app.models.audit import AuditLog
+from app.models.enums import KBDocumentStatus
 from app.models.kb import KBDocument, KBDocumentAIGrant
 from app.services.rag.ai_authorization import review_document_ai_grant, revoke_document_ai_grant
 
@@ -48,7 +50,9 @@ async def test_grant_and_revocation_are_audited_and_serialized():
              patch("app.services.rag.ai_authorization.get_object_bytes_limited", AsyncMock(return_value=b"reviewed file")) as storage:
             for tenant in (alpha, beta):
                 async with tenant.db_session() as session:
-                    session.add(KBDocument(id=document_id, title="fixture", language="fr", file_path="kb/fixture"))
+                    session.add(KBDocument(id=document_id, title="fixture", language="fr", file_path="kb/fixture",
+                                           status=KBDocumentStatus.indexed, validated_at=datetime.now(UTC),
+                                           validated_by=actor, source_authority="Fixture", source_reference="Ref", source_version="v1"))
             storage.side_effect = ObjectSizeLimitError()
             with pytest.raises(ValidationError):
                 await review_document_ai_grant(alpha, document_id, actor, digest, "gemini", frozenset({"embedding"}))

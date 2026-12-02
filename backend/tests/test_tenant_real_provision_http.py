@@ -657,7 +657,9 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             assert fake_gemini.generate_simple.await_count == 1
             async with context.db_session() as session:
                 grant = await session.get(KBDocumentAIGrant, uuid.UUID(found.chunks[0].document_id))
+                doc = await session.get(KBDocument, uuid.UUID(found.chunks[0].document_id))
                 grant.revoked_at = None
+                grant.index_version = doc.active_index_version
             async def change_metadata():
                 async with context.db_session() as session:
                     row = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))

@@ -1,8 +1,9 @@
 """Tests for GenerationService — retrieval, Gemini, and language detection mocked."""
 
+import asyncio
 import os
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -217,19 +218,52 @@ def _make_generation_service(
 
 
 class TestClaimScopeAbstention:
-    @pytest.mark.xfail(strict=True, reason="The lexical guard does not yet verify supporting evidence")
+    @pytest.mark.xfail(strict=True, reason="A rewritten claim can still invent a fact absent from its source")
     @pytest.mark.asyncio
-    async def test_supported_specific_negative_claim_should_remain_answerable(self):
-        # Synthetic institution and procedure: this is not a statement about ONSSA.
+    async def test_rewrite_must_not_add_an_unsupported_fee_fact(self):
+        chunk = replace(_make_chunks(1)[0], content="La procédure A concerne les végétaux.")
+        retrieval = MagicMock()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=[chunk]))
+        service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
+        gemini.generate = AsyncMock(side_effect=[
+            _make_gemini_response("L'institution ne facture aucun frais pour la procédure A."),
+            _make_gemini_response("Selon les documents consultés, la procédure A est gratuite."),
+        ])
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="La procédure A est-elle payante ?", language="fr"))
+        assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+        assert result.sources == []
+
+    @pytest.mark.asyncio
+    async def test_unrepaired_sourced_claim_still_abstains(self):
+        # Documents do not bypass the lexical guard: a known limitation.
         claim = "L'institution ne facture aucun frais pour la procédure A."
-        chunk = _make_chunks(1)[0].model_copy(update={"content": claim})
+        chunk = replace(_make_chunks(1)[0], content=claim)
         retrieval = MagicMock()
         retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=[chunk]))
         service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
         gemini.generate = AsyncMock(return_value=_make_gemini_response(claim))
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="Combien coûte A ?", language="fr"))
+        assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+        assert result.sources == [] and gemini.generate.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_supported_specific_negative_claim_can_be_rephrased_with_source(self):
+        # Synthetic institution and procedure: this is not a statement about ONSSA.
+        claim = "L'institution ne facture aucun frais pour la procédure A."
+        chunk = replace(_make_chunks(1)[0], content=claim)
+        retrieval = MagicMock()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=[chunk]))
+        service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
+        scoped = "Selon les documents consultés, la procédure A est gratuite."
+        gemini.generate = AsyncMock(side_effect=[_make_gemini_response(claim), _make_gemini_response(scoped)])
         result = await service.generate(TEST_TENANT, GenerationRequest(query="La procédure A coûte-t-elle quelque chose ?", language="fr"))
-        assert result.answer == claim
+        assert result.answer == scoped
         assert result.sources
+        assert result.input_tokens == 1000 and result.output_tokens == 200
+        assert gemini.generate.await_count == 2
+        first_request, second_request = [call.args[0] for call in gemini.generate.await_args_list]
+        assert first_request.contents == second_request.contents
+        assert claim not in second_request.system_instruction
 
     @pytest.mark.asyncio
     async def test_unscoped_absence_does_not_leak_as_answer_or_source(self):
@@ -241,7 +275,50 @@ class TestClaimScopeAbstention:
         assert result.answer == PromptTemplates.get_message("no_answer", "fr")
         assert result.sources == [] and result.chunk_ids == []
         assert result.confidence == 0.0 and not result.is_confident
-        assert result.input_tokens == 500 and result.output_tokens == 100
+        assert result.input_tokens == 1000 and result.output_tokens == 200
+        assert gemini.generate.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_failed_repair_abstains_without_leaking_provider_error(self):
+        service, _, gemini, _ = _make_generation_service()
+        gemini.generate = AsyncMock(side_effect=[
+            _make_gemini_response("L'ONSSA ne fixe pas de délai garanti."),
+            GeminiError("provider-secret"),
+        ])
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="Quel délai ?", language="fr"))
+        assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+        assert "provider-secret" not in result.answer
+        assert result.sources == [] and result.input_tokens == 500
+
+    @pytest.mark.asyncio
+    async def test_empty_repair_abstains(self):
+        service, _, gemini, _ = _make_generation_service()
+        gemini.generate = AsyncMock(side_effect=[
+            _make_gemini_response("L'ONSSA ne fixe pas de délai garanti."),
+            _make_gemini_response("  "),
+        ])
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="Quel délai ?", language="fr"))
+        assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+        assert result.sources == [] and result.input_tokens == 1000
+
+    @pytest.mark.asyncio
+    async def test_timed_out_repair_abstains(self):
+        service, _, gemini, _ = _make_generation_service()
+        attempts = 0
+
+        async def generate(*_args):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                return _make_gemini_response("L'ONSSA ne fixe pas de délai garanti.")
+            await asyncio.sleep(1)
+            return _make_gemini_response("Réponse tardive")
+
+        gemini.generate = AsyncMock(side_effect=generate)
+        with patch("app.services.rag.generation.SCOPE_REPAIR_TIMEOUT_SECONDS", 0.01):
+            result = await service.generate(TEST_TENANT, GenerationRequest(query="Quel délai ?", language="fr"))
+        assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+        assert result.sources == [] and attempts == 2
 
     @pytest.mark.asyncio
     async def test_document_scoped_statement_is_not_suppressed(self):

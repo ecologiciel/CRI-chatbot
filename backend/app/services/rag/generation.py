@@ -9,6 +9,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 import uuid
@@ -39,6 +40,15 @@ logger = structlog.get_logger()
 # This conservative cutoff matches the existing repeated-failure escalation
 # trigger; it is a similarity heuristic, not a probability of correctness.
 LOW_EVIDENCE_THRESHOLD = 0.5
+
+# EXPERIMENT ONLY: the repair can invent unsupported facts (see strict xfail
+# test_rewrite_must_not_add_an_unsupported_fee_fact). Do not deploy this branch.
+SCOPE_REPAIR_TIMEOUT_SECONDS = 8.0
+_SCOPE_REPAIR_INSTRUCTIONS = {
+    "fr": "Réponds à nouveau en t'appuyant uniquement sur les extraits. Distingue ce qu'ils indiquent de ce qu'ils ne permettent pas de déterminer. Ne transforme pas l'absence d'information dans les extraits en règle générale. Conserve les informations utiles étayées.",
+    "en": "Answer again using only the excerpts. Distinguish what they say from what they do not establish. Do not turn missing information in the excerpts into a general rule. Preserve useful supported information.",
+    "ar": "أعد الإجابة اعتماداً على المقتطفات فقط. ميّز ما تذكره عما لا يمكن تحديده منها، ولا تحوّل غياب المعلومة في المقتطفات إلى قاعدة عامة. احتفظ بالمعلومات المفيدة المدعومة.",
+}
 
 # ---------------------------------------------------------------------------
 # Prometheus metrics
@@ -241,6 +251,31 @@ class GenerationService:
                 trace_id=trace_id,
             )
             gemini_response: GeminiResponse = await self._gemini.generate(gemini_request, tenant)
+
+            if unscoped_global_absence(gemini_response.text):
+                # Retry only once, using the same minimized source context and
+                # without feeding the untrusted first answer back to the model.
+                first = gemini_response
+                repair_request = gemini_request.model_copy(update={
+                    "system_instruction": (system_prompt + "\n\n" +
+                                           _SCOPE_REPAIR_INSTRUCTIONS.get(language, _SCOPE_REPAIR_INSTRUCTIONS["fr"])),
+                })
+                try:
+                    async with asyncio.timeout(SCOPE_REPAIR_TIMEOUT_SECONDS):
+                        repaired = await self._gemini.generate(repair_request, tenant)
+                    usage = {
+                        "input_tokens": first.input_tokens + repaired.input_tokens,
+                        "output_tokens": first.output_tokens + repaired.output_tokens,
+                        "total_tokens": first.total_tokens + repaired.total_tokens,
+                    }
+                    if not repaired.text.strip():
+                        gemini_response = first.model_copy(update=usage)
+                        raise ValueError("Empty scope repair")
+                    gemini_response = repaired.model_copy(update=usage)
+                except Exception as exc:
+                    # Provider usage may be billable even if the retry fails or
+                    # times out; returned token counts only cover known usage.
+                    log.warning("generation_claim_scope_repair_failed", error_type=type(exc).__name__)
 
             if unscoped_global_absence(gemini_response.text):
                 # A narrow safety heuristic, not a finding that the claim is

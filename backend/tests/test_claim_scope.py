@@ -12,6 +12,7 @@ from app.services.rag.claim_scope import unscoped_global_absence
     "L'ONSSA ne facture aucun frais pour cette démarche.",
     "Les documents officiels ne mentionnent pas de tarif pour cette prestation.",
     "Les documents à notre disposition indiquent que l'ONSSA ne facture aucun frais.",
+    "Les documents consultés n'indiquent aucun tarif, mais aucun tarif n'est fixé pour cette prestation.",
     "Le service n'impose aucun frais pour délivrer le certificat.",
     "L'ONSSA ne facture aucun frais supplémentaire pour cette opération.",
     "Il n'existe aucun tarif pour cette prestation.",
@@ -32,6 +33,7 @@ def test_unscoped_claim_is_flagged(text):
 @pytest.mark.parametrize('text', [
     "Les documents fournis n'indiquent aucun délai garanti.",
     "Les documents consultés n'indiquent aucun délai garanti pour l'obtention d'un certificat.",
+    "Les documents consultés n'indiquent aucun tarif. Aucun délai n'est fixé dans les documents consultés.",
     "Les documents fournis ne mentionnent pas de tarif pour cette prestation.",
     "Les documents à notre disposition n'indiquent pas de tarif précis pour la certification des cargaisons.",
     "La fiche fournie ne mentionne pas de tarif pour cette prestation.",

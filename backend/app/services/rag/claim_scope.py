@@ -37,6 +37,10 @@ def unscoped_global_absence(answer: str) -> bool:
     """
     for sentence in _SENTENCE.split(_fold(answer)):
         if _FR_TERMS.search(sentence) and (_FR_NEGATIVE.search(sentence) or _FR_NONE_FIXED.search(sentence)):
+            # A bounded first clause must not shield a second passive claim.
+            # This may abstain on two separately bounded clauses; be conservative.
+            if _FR_LOCAL.search(sentence) and _FR_NEGATIVE.search(sentence) and _FR_NONE_FIXED.search(sentence):
+                return True
             if not _FR_LOCAL.search(sentence) or _FR_ACTOR.search(sentence):
                 return True
         if _AR_TERMS.search(sentence) and _AR_NEGATIVE.search(sentence):

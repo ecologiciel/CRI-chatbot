@@ -2,6 +2,7 @@
 
 import os
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -32,6 +33,31 @@ TEST_TENANT = TenantContext(
     status="active",
     whatsapp_config=None,
 )
+
+
+@pytest.fixture(autouse=True)
+def synthetic_source_guard():
+    """These tests isolate prompt behavior; DB authorization has separate tests."""
+    @asynccontextmanager
+    async def allow_fixture_sources(tenant, chunks):
+        yield
+    with patch("app.services.rag.generation.authorized_chunks_for_generation", allow_fixture_sources):
+        yield
+
+
+@pytest.mark.asyncio
+async def test_provider_is_not_called_when_source_guard_rejects():
+    from app.core.exceptions import ValidationError
+
+    @asynccontextmanager
+    async def reject(tenant, chunks):
+        raise ValidationError("source no longer authorized")
+        yield
+    service, _, gemini, _ = _make_generation_service()
+    with patch("app.services.rag.generation.authorized_chunks_for_generation", reject):
+        with pytest.raises(GenerationError):
+            await service.generate(TEST_TENANT, GenerationRequest(query="Question", language="fr"))
+    gemini.generate.assert_not_awaited()
 
 
 def test_public_source_preserves_section_path():

@@ -6,7 +6,7 @@ Orchestrates the improvement cycle for the knowledge base:
    or by negative feedback (via FeedbackService, Phase 1).
 2. PROPOSE: On admin request, Gemini generates a proposed answer using KB context.
 3. VALIDATE: Admin approves, modifies, or rejects via back-office.
-4. REINJECT: Approved Q&A pairs are reinjected into Qdrant (Wave 16 worker).
+4. PUBLICATION: Paused until Q&A source lineage and AI authorization are verifiable.
 
 Conforms to CPS article 24, §1.2: "L'agent conversationnel IA devra intégrer un
 mécanisme d'apprentissage supervisé comprenant la collecte des questions non reconnues,
@@ -424,11 +424,10 @@ class SupervisedLearningService:
         proposed_answer: str,
         review_note: str | None = None,
     ) -> UnansweredQuestion:
-        """Edit the proposed answer and mark as modified (approved).
+        """Edit the proposed answer and mark it modified.
 
         The edited answer replaces any AI-generated proposal. Status becomes
-        'modified' indicating human editing occurred. The question is ready
-        for Qdrant reinjection.
+        'modified' indicating human editing occurred. Publication remains paused.
 
         Args:
             tenant: Tenant context.

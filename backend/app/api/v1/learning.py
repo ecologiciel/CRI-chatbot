@@ -2,7 +2,7 @@
 
 Provides endpoints for the back-office to list, generate AI proposals,
 approve/reject/edit questions, and view learning statistics.
-Approved questions are automatically enqueued for Qdrant reinjection.
+Publication of reviewed questions is paused pending source lineage and AI authorization.
 
 All endpoints are tenant-scoped (resolved via X-Tenant-ID header by TenantMiddleware).
 """
@@ -12,11 +12,9 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-import structlog
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 
-from app.core.arq import LEARNING_QUEUE, get_arq_pool
 from app.core.rbac import require_role
 from app.core.tenant import TenantContext, get_current_tenant
 from app.models.enums import AdminRole, UnansweredStatus
@@ -33,8 +31,6 @@ from app.schemas.learning import (
     RejectRequest,
 )
 from app.services.learning.service import get_learning_service
-
-logger = structlog.get_logger()
 
 router = APIRouter(prefix="/learning", tags=["learning"])
 
@@ -153,42 +149,11 @@ async def approve_question(
         ),
     ),
 ) -> UnansweredQuestionResponse:
-    """Approve a question and enqueue Qdrant reinjection.
-
-    If proposed_answer is provided in the body, it overrides the existing
-    AI proposal (status becomes 'modified'). Otherwise, the existing
-    proposed_answer is used (status becomes 'approved').
-
-    Automatically enqueues the reinject_learning_task worker.
-    """
-    svc = get_learning_service()
-    admin_id = uuid.UUID(admin.sub)
-
-    question = await svc.approve_question(
-        tenant,
-        question_id,
-        admin_id,
-        proposed_answer=body.proposed_answer,
+    """Publication is paused until source lineage and AI authorization exist."""
+    raise HTTPException(
+        status_code=409,
+        detail="Publication suspendue : les sources et l'autorisation d'envoi à l'IA doivent être vérifiées.",
     )
-
-    # Enqueue Qdrant reinjection (best-effort)
-    try:
-        pool = get_arq_pool()
-        await pool.enqueue_job(
-            "reinject_learning_task",
-            tenant.slug,
-            str(question_id),
-            _queue_name=LEARNING_QUEUE,
-        )
-    except Exception:
-        logger.warning(
-            "reinject_enqueue_failed",
-            question_id=str(question_id),
-            tenant=tenant.slug,
-            exc_info=True,
-        )
-
-    return UnansweredQuestionResponse.model_validate(question)
 
 
 @router.post(
@@ -237,9 +202,8 @@ async def edit_proposal(
 ) -> UnansweredQuestionResponse:
     """Edit the proposed answer and mark as modified (approved).
 
-    The edited answer replaces any AI-generated proposal. Status becomes
-    'modified', indicating human editing occurred. The question is ready
-    for Qdrant reinjection via the approve endpoint.
+    The edited answer replaces any AI-generated proposal. Publication is
+    paused pending source lineage and explicit authorization.
     """
     svc = get_learning_service()
     admin_id = uuid.UUID(admin.sub)

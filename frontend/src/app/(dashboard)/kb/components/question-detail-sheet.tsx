@@ -28,7 +28,6 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   useLearningQuestion,
   useGenerateProposal,
-  useApproveQuestion,
 } from "@/hooks/use-learning";
 import type { UnansweredQuestionStatus } from "@/types/kb";
 
@@ -91,7 +90,6 @@ export function QuestionDetailSheet({
     open ? questionId : null,
   );
   const generateMutation = useGenerateProposal();
-  const approveMutation = useApproveQuestion();
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [answerText, setAnswerText] = useState("");
@@ -110,8 +108,6 @@ export function QuestionDetailSheet({
     }
   }, [open]);
 
-  const isModified = answerText !== (question?.proposed_answer ?? "");
-  const canApprove = answerText.trim().length > 0;
   const isPending = question?.status === "pending";
   const isTerminal =
     question?.status === "rejected" || question?.status === "injected";
@@ -121,29 +117,6 @@ export function QuestionDetailSheet({
     generateMutation.mutate(questionId, {
       onError: () => toast.error("Erreur lors de la génération"),
     });
-  }
-
-  function handleApprove() {
-    if (!questionId) return;
-    const data: { proposed_answer?: string } = {};
-    if (isModified) {
-      data.proposed_answer = answerText;
-    }
-    approveMutation.mutate(
-      { questionId, data },
-      {
-        onSuccess: () => {
-          toast.success("Question approuvée — réinjection en cours");
-          onOpenChange(false);
-        },
-        onError: () => toast.error("Erreur lors de l'approbation"),
-      },
-    );
-  }
-
-  function handleEdit() {
-    textareaRef.current?.focus();
-    textareaRef.current?.scrollIntoView({ behavior: "smooth" });
   }
 
   const status = question ? statusConfig[question.status] : null;
@@ -243,7 +216,7 @@ export function QuestionDetailSheet({
                 onChange={(e) => setAnswerText(e.target.value)}
                 placeholder="Aucune proposition générée..."
                 rows={8}
-                disabled={isTerminal}
+                readOnly
                 className="resize-y"
               />
 
@@ -296,19 +269,14 @@ export function QuestionDetailSheet({
             {/* Action buttons */}
             {!isTerminal && (
               <div className="flex flex-wrap items-center gap-3 pt-2">
+                <p className="w-full text-sm text-muted-foreground" role="status">
+                  Publication suspendue : les sources et l’autorisation d’envoi à l’IA doivent être vérifiées.
+                </p>
                 <Button
                   className="bg-[hsl(var(--success))] text-white hover:bg-[hsl(var(--success))]/90"
-                  onClick={handleApprove}
-                  disabled={
-                    !canApprove ||
-                    approveMutation.isPending
-                  }
+                  disabled
                 >
-                  {approveMutation.isPending ? (
-                    <Loader2 className="h-4 w-4 me-2 animate-spin" />
-                  ) : (
-                    <CheckCircle className="h-4 w-4 me-2" strokeWidth={1.75} />
-                  )}
+                  <CheckCircle className="h-4 w-4 me-2" strokeWidth={1.75} />
                   Valider
                 </Button>
                 <Button
@@ -318,9 +286,6 @@ export function QuestionDetailSheet({
                   }}
                 >
                   Rejeter
-                </Button>
-                <Button variant="outline" onClick={handleEdit}>
-                  Éditer
                 </Button>
               </div>
             )}

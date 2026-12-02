@@ -2,20 +2,17 @@
 
 Runs as a separate process: arq app.workers.learning.WorkerSettings
 
-Tasks:
-    reinject_learning_task — embed approved Q&A, upsert to Qdrant, create KBChunk
+Publication is paused until reviewed answers have durable source lineage and
+explicit authorization for embedding.
 """
 
 from __future__ import annotations
 
 import uuid as uuid_lib
-from datetime import UTC, datetime, timedelta
-
 import structlog
 from arq.connections import RedisSettings
 from arq.cron import cron
-from qdrant_client.models import PointStruct
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 
 from app.core.arq import LEARNING_QUEUE
 from app.core.config import get_settings
@@ -23,7 +20,6 @@ from app.core.tenant_lifecycle import protect_ingestion
 from app.models.enums import KBDocumentStatus, UnansweredStatus
 from app.models.feedback import UnansweredQuestion
 from app.models.kb import KBChunk, KBDocument
-from app.schemas.audit import AuditLogCreate
 
 logger = structlog.get_logger()
 
@@ -152,36 +148,7 @@ async def reinject_learning_task(
 
 
 async def _reinject_learning_locked(ctx: dict, tenant, question_id: str) -> dict:
-    """Reinject an approved question into Qdrant as a searchable KB chunk.
-
-    Pipeline:
-    1. Resolve tenant context from slug.
-    2. Fetch UnansweredQuestion from tenant DB.
-    3. Idempotency guard: skip if already injected.
-    4. Validate status is approved/modified and answer exists.
-    5. Format chunk content: 'Question : ... Réponse : ...'
-    6. Generate 768-dim embedding via EmbeddingService.
-    7. Upsert point to Qdrant (before DB commit for safety).
-    8. In a single DB session: create KBChunk, update question status,
-       increment synthetic document chunk_count.
-    9. Fire-and-forget audit log.
-
-    The task is idempotent: if the question is already in 'injected' status,
-    it returns immediately without error.
-
-    Args:
-        ctx: ARQ context dict.
-        tenant_slug: Slug of the tenant.
-        question_id: UUID string of the UnansweredQuestion.
-
-    Returns:
-        Dict with status and details (qdrant_point_id on success).
-    """
-    from app.core.qdrant import get_qdrant
-    from app.services.ai.embeddings import get_embedding_service
-    from app.services.audit.service import get_audit_service
-    from app.services.guardrails.pii_masker import get_pii_masker
-
+    """Validate a queued task without publishing while authorization is absent."""
     tenant_slug = tenant.slug
     log = logger.bind(
         task="reinject_learning",
@@ -226,202 +193,16 @@ async def _reinject_learning_locked(ctx: dict, tenant, question_id: str) -> dict
             log.warning("missing_reviewer")
             return {"status": "missing_reviewer"}
 
-        # Capture values before session closes
-        q_text = question.question
-        q_answer = question.proposed_answer
-        q_language = question.language
-        q_frequency = question.frequency
-        q_reviewed_by = question.reviewed_by
-
-    # 5. Format chunk content
-    masker = get_pii_masker()
-    safe_question = masker.mask(q_text).masked_text
-    safe_answer = masker.mask(q_answer).masked_text
-    chunk_content = f"Question : {safe_question}\n\nRéponse : {safe_answer}"
-
-    # 6. Generate embedding
-    embedding_service = get_embedding_service()
-    embedding = await embedding_service.embed_single(
-        chunk_content,
-        tenant,
-        task_type="RETRIEVAL_DOCUMENT",
-    )
-
-    # 7. Prepare Qdrant point
-    qdrant_point_id = str(uuid_lib.uuid4())
-    qdrant = get_qdrant()
-
-    payload = {
-        "document_id": "",  # Will be set after get_or_create
-        "chunk_index": 0,  # Will be set after computing next index
-        "content": chunk_content[:2000],
-        "title": LEARNING_DOC_TITLE,
-        "language": q_language,
-        "source": "supervised_learning",
-        "question_id": question_id,
-        "related_laws": [],
-        "applicable_sectors": [],
-        "legal_forms": [],
-        "regions": [],
-        "summary": f"Q&A validé: {safe_question[:100]}",
-    }
-
-    # 8. Single DB session for all mutations
-    async with tenant.db_session() as session:
-        # Serialize publications for the shared document and recheck the
-        # question after embedding so duplicate jobs cannot publish twice.
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-            {"lock_key": f"supervised-learning:{tenant_slug}"},
-        )
-        locked = await session.execute(
-            select(UnansweredQuestion)
-            .where(UnansweredQuestion.id == uuid_lib.UUID(question_id))
-            .with_for_update()
-        )
-        current = locked.scalar_one_or_none()
-        if not current or current.status == UnansweredStatus.injected:
-            return {"status": "already_injected"}
-        if (
-            current.status not in (UnansweredStatus.approved, UnansweredStatus.modified)
-            or current.question != q_text
-            or current.proposed_answer != q_answer
-            or current.reviewed_by != q_reviewed_by
-        ):
-            log.warning("question_changed_before_publication")
-            return {"status": "question_changed"}
-        # Get or create synthetic document
-        learning_doc = await _get_or_create_learning_document(
-            session,
-            tenant_slug,
-        )
-        if learning_doc.status != KBDocumentStatus.indexed:
-            raise ValueError("Supervised learning document is not publishable")
-        if learning_doc.active_index_version is None:
-            learning_doc.active_index_version = 1
-        if learning_doc.validated_by is None:
-            learning_doc.validated_by = q_reviewed_by
-            learning_doc.validated_at = datetime.now(UTC)
-        next_index = await _next_chunk_index(session, learning_doc.id)
-
-        # Finalize payload with actual values
-        payload["document_id"] = str(learning_doc.id)
-        payload["chunk_index"] = next_index
-
-        # Upsert to Qdrant BEFORE DB commit
-        point = PointStruct(
-            id=qdrant_point_id,
-            vector=embedding,
-            payload=payload,
-        )
-        await qdrant.upsert(
-            collection_name=tenant.qdrant_collection,
-            points=[point],
-        )
-
-        # Create KBChunk record
-        chunk = KBChunk(
-            document_id=learning_doc.id,
-            content=chunk_content,
-            chunk_index=next_index,
-            index_version=learning_doc.active_index_version,
-            qdrant_point_id=qdrant_point_id,
-            token_count=len(chunk_content.split()),
-            metadata_={
-                "source": "supervised_learning",
-                "question_id": question_id,
-                "original_question": safe_question[:500],
-            },
-        )
-        session.add(chunk)
-
-        # Update question status to injected
-        current.status = UnansweredStatus.injected
-
-        # Increment synthetic document chunk count
-        learning_doc.chunk_count += 1
-
-        # Session auto-commits on context manager exit
-
-    # 9. Audit log (fire-and-forget)
-    audit = get_audit_service()
-    await audit.log_action(
-        AuditLogCreate(
-            tenant_slug=tenant_slug,
-            user_id=q_reviewed_by,
-            user_type="admin",
-            action="reinject_qdrant",
-            resource_type="unanswered_question",
-            resource_id=question_id,
-            details={
-                "qdrant_point_id": qdrant_point_id,
-                "chunk_index": next_index,
-                "frequency": q_frequency,
-            },
-        ),
-    )
-
-    log.info(
-        "question_injected",
-        qdrant_point_id=qdrant_point_id,
-        chunk_index=next_index,
-    )
-
-    return {
-        "status": "ok",
-        "qdrant_point_id": qdrant_point_id,
-        "chunk_index": next_index,
-    }
-
+        # Reviewed answers currently have no durable source/version binding or
+        # explicit authorization for embedding. Never transmit or publish
+        # them until these decisions can be rechecked atomically.
+        log.warning("learning_publication_authorization_required")
+        return {"status": "authorization_required"}
 
 async def recover_approved_questions(ctx: dict) -> int:
-    """Requeue reviewed answers stranded by an interrupted enqueue or worker."""
-    from app.core.database import get_session_factory
-    from app.core.tenant import TenantResolver
-    from app.models.enums import TenantStatus
-    from app.models.tenant import Tenant
-
-    async with get_session_factory()() as session:
-        result = await session.execute(
-            select(Tenant.slug).where(Tenant.status == TenantStatus.active)
-        )
-        slugs = result.scalars().all()
-    cutoff = datetime.now(UTC) - timedelta(minutes=5)
-    queued = 0
-    for slug in slugs:
-        try:
-            tenant = await TenantResolver.from_slug(slug)
-            async with tenant.db_session() as session:
-                result = await session.execute(
-                    select(UnansweredQuestion.id, UnansweredQuestion.updated_at)
-                    .where(
-                        UnansweredQuestion.status.in_(
-                            [UnansweredStatus.approved, UnansweredStatus.modified]
-                        ),
-                        UnansweredQuestion.reviewed_by.is_not(None),
-                        UnansweredQuestion.proposed_answer.is_not(None),
-                        UnansweredQuestion.updated_at < cutoff,
-                    )
-                    .order_by(UnansweredQuestion.updated_at)
-                    .limit(100)
-                )
-                candidates = result.all()
-            for question_id, updated_at in candidates:
-                stamp = int(updated_at.timestamp() * 1_000_000)
-                job = await ctx["redis"].enqueue_job(
-                    "reinject_learning_task",
-                    slug,
-                    str(question_id),
-                    _queue_name=LEARNING_QUEUE,
-                    _job_id=f"learning-recovery:{slug}:{question_id}:{stamp}",
-                )
-                queued += int(job is not None)
-        except Exception as exc:
-            logger.warning(
-                "learning_recovery_tenant_failed", tenant=slug, error_type=type(exc).__name__
-            )
-    logger.info("learning_recovery_complete", queued=queued)
-    return queued
+    """Keep reviewed records for later; do not requeue while publication is paused."""
+    logger.info("learning_recovery_paused", reason="source_authorization_required")
+    return 0
 
 
 # ---------------------------------------------------------------------------

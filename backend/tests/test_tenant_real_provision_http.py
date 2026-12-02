@@ -497,6 +497,42 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             duplicate_chunk = {**guarded_result, "chunk_ids": guarded_result["chunk_ids"] * 2}
             async with source_delivery_guard(context, duplicate_chunk) as valid:
                 assert not valid
+            # A single answer may cite two documents and several passages from
+            # the second. An omitted citation or misleading combined page or
+            # section must fail even though all passages individually exist.
+            from datetime import datetime, timezone
+            from app.models.kb import KBChunk
+            from app.schemas.rag import RetrievedChunk
+            second_id, point_a, point_b = uuid.uuid4(), str(uuid.uuid4()), str(uuid.uuid4())
+            now = datetime.now(timezone.utc)
+            async with context.db_session() as session:
+                session.add(KBDocument(id=second_id, title="Seconde source fictive", status=KBDocumentStatus.indexed,
+                    language="fr", source_authority="Fixture", source_reference="Ref 2", source_version="v1",
+                    source_url="https://example.com/second", validated_at=now, validated_by=uuid.uuid4(), active_index_version=1))
+                await session.flush()
+                session.add(KBDocumentAIGrant(document_id=second_id, file_sha256="a" * 64, provider="gemini",
+                    allow_embedding=True, allow_generation=True, reviewed_by=uuid.uuid4(), reviewed_at=now, index_version=1))
+                for index, point, page in ((0, point_a, 2), (1, point_b, 3)):
+                    session.add(KBChunk(document_id=second_id, index_version=1, chunk_index=index,
+                        content=f"passage fictif {index}", qdrant_point_id=point,
+                        metadata_={"page_numbers": [page], "section_path": ["Titre", f"Partie {index}"]}))
+            meta = {"title": "Seconde source fictive", "source_authority": "Fixture", "source_reference": "Ref 2",
+                    "source_version": "v1", "source_url": "https://example.com/second", "language": "fr"}
+            extra = [RetrievedChunk(chunk_id=point, document_id=str(second_id), content=f"passage fictif {index}", score=0.8,
+                                    metadata={**meta, "page_numbers": [page], "section_path": ["Titre", f"Partie {index}"]})
+                     for index, point, page in ((0, point_a, 2), (1, point_b, 3))]
+            combined_chunks = found.chunks + extra
+            combined = {"chunk_ids": [chunk.chunk_id for chunk in combined_chunks],
+                        "sources": GenerationService._build_sources(combined_chunks)}
+            assert combined["sources"][1]["page_numbers"] == [2, 3]
+            assert combined["sources"][1]["section_path"] == ["Titre"]
+            async with source_delivery_guard(context, combined) as valid:
+                assert valid
+            async with source_delivery_guard(context, {**combined, "sources": combined["sources"][:1]}) as valid:
+                assert not valid
+            forged = [combined["sources"][0], {**combined["sources"][1], "page_numbers": [2]}]
+            async with source_delivery_guard(context, {**combined, "sources": forged}) as valid:
+                assert not valid
             async def change_metadata():
                 async with context.db_session() as session:
                     row = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))

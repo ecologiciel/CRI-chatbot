@@ -30,6 +30,7 @@ def test_unscoped_claim_is_flagged(text):
     "Le service applique un tarif variable selon la catégorie.",
     "الوثائق المقدمة لا تتضمن الرسوم.",
     "الوثائق المتاحة لا تحدد رسوماً دقيقة.",
+    "الرسوم غير متوفرة في الوثائق الحالية، حيث تشير البيانات إلى أن الوثائق لا تحدد آجالاً مضمونة.",
     "المعلومات المتاحة لا تحدد مدة تقديم الشهادة.",
     "The supplied documents do not specify any fee.",
     "The published tariff is 250 MAD.",

@@ -5,10 +5,13 @@ All endpoints are tenant-scoped and require at least viewer role.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 
 from app.core.rbac import require_role
+from app.core.redis import get_redis
 from app.core.tenant import TenantContext, get_current_tenant
 from app.models.enums import AdminRole
 from app.schemas.analytics import (
@@ -19,6 +22,7 @@ from app.schemas.analytics import (
     TopQuestion,
 )
 from app.schemas.auth import AdminTokenPayload
+from app.schemas.ai import TenantAIUsageResponse
 from app.services.analytics.service import get_analytics_service
 
 router = APIRouter(prefix="/dashboard/analytics", tags=["analytics"])
@@ -29,6 +33,37 @@ _ROLES = (
     AdminRole.supervisor,
     AdminRole.viewer,
 )
+
+
+@router.get("/ai-usage", response_model=TenantAIUsageResponse)
+async def get_ai_usage(
+    response: Response,
+    month: str | None = Query(default=None, pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$"),
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
+) -> TenantAIUsageResponse:
+    """Return observed tenant counters, not a bill or an exhaustive usage ledger."""
+    period = month or datetime.now(UTC).strftime("%Y-%m")
+    try:
+        data = await get_redis().hgetall(f"{tenant.redis_prefix}:ai:costs:{period}")
+        if data:
+            if "request_count" not in data:
+                raise ValueError("Incomplete counter set")
+            names = ("input_tokens", "output_tokens", "embedding_tokens", "request_count")
+            counters = {}
+            for name in names:
+                raw = data.get(name, "0")
+                if not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal() or len(raw) > 19:
+                    raise ValueError("Invalid counter")
+                counters[name] = int(raw)
+                if counters[name] > 9007199254740991:
+                    raise ValueError("Counter exceeds exact client representation")
+        else:
+            counters = {name: None for name in ("input_tokens", "output_tokens", "embedding_tokens", "request_count")}
+    except Exception:
+        raise HTTPException(status_code=503, detail="Compteurs IA temporairement indisponibles.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return TenantAIUsageResponse(month=period, available=bool(data), **counters)
 
 
 @router.get("", response_model=AnalyticsOverviewResponse)

@@ -67,3 +67,14 @@ class CostSnapshot(BaseModel):
     output_tokens: int = 0
     embedding_tokens: int = 0
     request_count: int = 0
+
+
+class TenantAIUsageResponse(BaseModel):
+    """Best-effort counters, absent when the underlying monthly key is absent."""
+
+    month: str
+    available: bool
+    input_tokens: int | None
+    output_tokens: int | None
+    embedding_tokens: int | None
+    request_count: int | None

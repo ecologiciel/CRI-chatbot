@@ -265,7 +265,11 @@ services:
     # the edge network for the configured embedding provider (Gemini).
     networks: [demo-data, demo-edge, demo-antivirus, demo-extractor]
     healthcheck:
-      disable: true
+      test: ["CMD", "python", "-m", "app.scripts.worker_heartbeat", "ingestion"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
     restart: unless-stopped
     mem_limit: 1g
 
@@ -288,7 +292,11 @@ services:
       extractor: { condition: service_healthy }
     networks: [demo-data, demo-edge, demo-antivirus, demo-extractor]
     healthcheck:
-      disable: true
+      test: ["CMD", "python", "-m", "app.scripts.worker_heartbeat", "whatsapp-inbox"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
     restart: unless-stopped
     mem_limit: 1g
 
@@ -307,7 +315,11 @@ services:
       backend: { condition: service_healthy }
     networks: [demo-data, demo-edge]
     healthcheck:
-      disable: true
+      test: ["CMD", "python", "-m", "app.scripts.worker_heartbeat", "agent-reply"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
     restart: unless-stopped
     mem_limit: 768m
 
@@ -329,7 +341,11 @@ services:
       backend: { condition: service_healthy }
     networks: [demo-data]
     healthcheck:
-      disable: true
+      test: ["CMD", "python", "-m", "app.scripts.worker_heartbeat", "dossier-import"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
     restart: unless-stopped
     mem_limit: 1g
 
@@ -350,7 +366,11 @@ services:
       backend: { condition: service_healthy }
     networks: [demo-data, demo-edge]
     healthcheck:
-      disable: true
+      test: ["CMD", "python", "-m", "app.scripts.worker_heartbeat", "dossier-outbox"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
     restart: unless-stopped
     mem_limit: 768m
 
@@ -369,7 +389,11 @@ services:
       backend: { condition: service_healthy }
     networks: [demo-data, demo-edge]
     healthcheck:
-      disable: true
+      test: ["CMD", "python", "-m", "app.scripts.worker_heartbeat", "learning"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
     restart: unless-stopped
     mem_limit: 768m
 
@@ -386,7 +410,11 @@ services:
       backend: { condition: service_healthy }
     networks: [demo-data]
     healthcheck:
-      disable: true
+      test: ["CMD", "python", "-m", "app.scripts.worker_heartbeat", "purge"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
     restart: unless-stopped
     mem_limit: 512m
 

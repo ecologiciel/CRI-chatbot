@@ -92,6 +92,8 @@ async def poll_statuses(ctx: dict) -> dict[str, int]:
 
 class WorkerSettings:
     """Separate queue and conservative shutdown for in-flight provider calls."""
+    health_check_interval = 30
+    health_check_key = "platform:worker:whatsapp-inbox:heartbeat-v1"
 
     functions: list = []
     cron_jobs = [

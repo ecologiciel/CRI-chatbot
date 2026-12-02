@@ -318,6 +318,8 @@ async def task_purge_expired_data(ctx: dict) -> dict[str, Any]:
 
 class WorkerSettings:
     """ARQ worker configuration for CNDP data purge."""
+    health_check_interval = 30
+    health_check_key = "platform:worker:purge:heartbeat-v1"
 
     # A worker consumes every job from its queue, even functions it does not
     # implement. Keep purge cron jobs away from the default ingestion queue.

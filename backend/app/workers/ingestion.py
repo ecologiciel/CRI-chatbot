@@ -332,6 +332,8 @@ def _get_redis_settings() -> RedisSettings:
 
 class WorkerSettings:
     """ARQ worker configuration."""
+    health_check_interval = 30
+    health_check_key = "platform:worker:ingestion:heartbeat-v1"
 
     functions = [ingest_document_task, reindex_document_task]
     cron_jobs = [cron(recover_stale_ingestions, minute={0, 10, 20, 30, 40, 50})]

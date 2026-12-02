@@ -728,6 +728,8 @@ def _get_redis_settings() -> RedisSettings:
 
 class WorkerSettings:
     """ARQ worker configuration for dossier import."""
+    health_check_interval = 30
+    health_check_key = "platform:worker:dossier-import:heartbeat-v1"
 
     functions = [task_import_dossier, task_watch_import_folder]
     queue_name = DOSSIER_IMPORT_QUEUE

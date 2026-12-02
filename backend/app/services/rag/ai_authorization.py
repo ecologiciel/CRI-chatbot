@@ -11,7 +11,15 @@ import hmac
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+
+from app.core.exceptions import ResourceNotFoundError, ValidationError
+from app.core.minio import get_object_bytes
+from app.core.tenant import TenantContext
+from app.models.audit import AuditLog
+from app.models.kb import KBDocument, KBDocumentAIGrant
 
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _PURPOSES = frozenset({"embedding", "generation"})
@@ -60,3 +68,78 @@ class DocumentAIGrant:
         ):
             return False
         return hmac.compare_digest(self.file_sha256, hashlib.sha256(file_bytes).hexdigest())
+
+
+async def review_document_ai_grant(
+    tenant: TenantContext, document_id: uuid.UUID, actor_id: uuid.UUID,
+    expected_sha256: str, provider: str, purposes: frozenset[str],
+) -> None:
+    """Persist a review only if the stored file matches the reviewed digest.
+
+    The caller must obtain explicit human approval and identify the provider.
+    No queue or external AI call is initiated here. Downloading before an AI
+    call must still verify this binding and coordinate revocation separately.
+    """
+    reviewed_at = datetime.now(UTC)
+    candidate = DocumentAIGrant(
+        tenant_id=tenant.id, document_id=document_id, reviewed_by=actor_id,
+        reviewed_at=reviewed_at, file_sha256=expected_sha256, provider=provider,
+        purposes=purposes,
+    )
+    async with tenant.db_session() as session:
+        document = await session.scalar(
+            select(KBDocument).where(KBDocument.id == document_id).with_for_update()
+        )
+        if document is None:
+            raise ResourceNotFoundError("Document introuvable.")
+        if not document.file_path:
+            raise ValidationError("Le fichier du document est indisponible.")
+        file_bytes = await get_object_bytes(tenant.minio_bucket, document.file_path)
+        if not candidate.permits(
+            tenant_id=tenant.id, document_id=document_id, provider=provider,
+            purpose=next(iter(purposes)), file_bytes=file_bytes,
+        ):
+            raise ValidationError("Le fichier a changé depuis sa consultation. Veuillez le réexaminer.")
+        row = await session.get(KBDocumentAIGrant, document_id)
+        if row is None:
+            row = KBDocumentAIGrant(document_id=document_id)
+            session.add(row)
+        row.file_sha256 = expected_sha256
+        row.provider = provider
+        row.allow_embedding = "embedding" in purposes
+        row.allow_generation = "generation" in purposes
+        row.reviewed_by = actor_id
+        row.reviewed_at = reviewed_at
+        row.revoked_at = None
+        # An existing index is not proven to come from the reviewed bytes.
+        row.index_version = None
+        session.add(AuditLog(
+            tenant_slug=tenant.slug, user_id=actor_id, user_type="admin",
+            action="kb_ai_grant", resource_type="kb_document", resource_id=str(document_id),
+            details={"provider": provider, "purposes": sorted(purposes)},
+        ))
+        await session.flush()
+
+
+async def revoke_document_ai_grant(
+    tenant: TenantContext, document_id: uuid.UUID, actor_id: uuid.UUID,
+) -> bool:
+    """Revoke the stored decision and audit atomically; repeated requests are harmless."""
+    async with tenant.db_session() as session:
+        document = await session.scalar(
+            select(KBDocument).where(KBDocument.id == document_id).with_for_update()
+        )
+        if document is None:
+            raise ResourceNotFoundError("Document introuvable.")
+        row = await session.get(KBDocumentAIGrant, document_id)
+        if row is None or row.revoked_at is not None:
+            return False
+        row.revoked_at = max(datetime.now(UTC), row.reviewed_at)
+        row.index_version = None
+        session.add(AuditLog(
+            tenant_slug=tenant.slug, user_id=actor_id, user_type="admin",
+            action="kb_ai_revoke", resource_type="kb_document", resource_id=str(document_id),
+            details={},
+        ))
+        await session.flush()
+        return True

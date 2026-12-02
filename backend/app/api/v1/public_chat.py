@@ -28,6 +28,7 @@ from app.services.contact.service import get_contact_service
 from app.services.conversation.service import get_conversation_service
 from app.services.guardrails.pii_masker import get_pii_masker
 from app.services.orchestrator.graph import run_conversation
+from app.services.rag.generation import GenerationService
 from app.services.rag.retrieval import _complete_provenance
 
 router = APIRouter(prefix="/public", tags=["public-chat"])
@@ -124,7 +125,12 @@ async def _public_source_guard(tenant: TenantContext, result: dict):
         return
     async with tenant.db_session() as session:
         rows = (await session.execute(
-            select(KBChunk.qdrant_point_id, KBDocument.id)
+            select(
+                KBChunk.qdrant_point_id, KBDocument.id, KBDocument.title,
+                KBDocument.source_authority, KBDocument.source_reference,
+                KBDocument.source_version, KBDocument.source_url,
+                KBDocument.published_at, KBDocument.language,
+            )
             .join(KBDocument, KBDocument.id == KBChunk.document_id)
             .where(
                 KBChunk.qdrant_point_id.in_(point_ids),
@@ -142,10 +148,23 @@ async def _public_source_guard(tenant: TenantContext, result: dict):
             .with_for_update(read=True, of=(KBDocument, KBChunk))
         )).all()
         current_ids = {str(row.qdrant_point_id) for row in rows}
-        current_documents = {str(row.id) for row in rows}
-        yield current_ids == set(point_ids) and all(
-            source["document_id"] in current_documents for source in sources
-        )
+        current_documents = {str(row.id): row for row in rows}
+        def citation_matches(source: dict) -> bool:
+            row = current_documents.get(source["document_id"])
+            if row is None:
+                return False
+            expected = {
+                "title": row.title,
+                "authority": row.source_authority,
+                "reference": row.source_reference,
+                "version": row.source_version,
+                "url": GenerationService._safe_source_url(row.source_url),
+                "published_at": row.published_at.isoformat() if row.published_at else None,
+                "language": row.language or None,
+            }
+            return all(source.get(key) == value for key, value in expected.items())
+
+        yield current_ids == set(point_ids) and all(citation_matches(source) for source in sources)
 
 
 async def _resolve_public_tenant(slug: str) -> tuple[TenantContext, Tenant]:

@@ -41,6 +41,7 @@ import {
 import {
   useDocuments,
   useDocumentCategories,
+  useDocumentAiEvidence,
   useDeleteDocument,
   useReindexDocument,
   useValidateDocument,
@@ -148,6 +149,7 @@ export function DocumentTable() {
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [page, setPage] = useState(1);
   const [selectedDocument, setSelectedDocument] = useState<KBDocument | null>(null);
+  const aiEvidence = useDocumentAiEvidence(canValidate && selectedDocument?.validated_at ? selectedDocument.id : null);
   const [authorizedDocumentId, setAuthorizedDocumentId] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const api = useApiClient();
@@ -487,6 +489,15 @@ export function DocumentTable() {
           </DialogHeader>
           {selectedDocument && (
             <div className="space-y-4 text-sm">
+              {canValidate && selectedDocument.validated_at && (
+                <div className="rounded border p-3" role="status">
+                  {aiEvidence.isLoading ? "Recherche d’une attestation IA dans le journal…" :
+                    aiEvidence.isError ? "Impossible de vérifier le journal des attestations IA." :
+                    aiEvidence.data?.audit_event_found ?
+                      "Une validation avec autorisation d’envoi à l’IA figure dans le journal. Cette trace ne garantit pas qu’elle couvre la version actuelle du document." :
+                      "Aucune validation avec autorisation d’envoi à l’IA trouvée dans le journal. Vérifiez l’autorisation avant toute utilisation."}
+                </div>
+              )}
               {canValidate && selectedDocument.status === "pending_validation" && <DocumentAiNotice />}
               {canValidate && selectedDocument.status === "pending_validation" && (
                 <label className="flex items-start gap-2">

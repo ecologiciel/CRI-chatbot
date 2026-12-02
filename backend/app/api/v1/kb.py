@@ -376,6 +376,33 @@ async def get_document(
     return KBDocumentDetailResponse.model_validate(doc)
 
 
+@router.get("/documents/{document_id}/ai-authorization-evidence")
+async def get_ai_authorization_evidence(
+    document_id: uuid.UUID,
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(
+        require_role(AdminRole.super_admin, AdminRole.admin_tenant, AdminRole.document_validator)
+    ),
+) -> dict[str, bool]:
+    """Report a recorded approval event, not consent validity or content coverage."""
+    async with tenant.db_session() as session:
+        found = await session.scalar(select(KBDocument.id).where(KBDocument.id == document_id))
+        if found is None:
+            raise ResourceNotFoundError("Document introuvable.")
+        event = await session.scalar(
+            select(
+                select(AuditLog.id).where(
+                    AuditLog.tenant_slug == tenant.slug,
+                    AuditLog.resource_type == "kb_document",
+                    AuditLog.resource_id == str(document_id),
+                    AuditLog.action == "kb_validate",
+                    AuditLog.details.contains({"external_ai_authorized": True}),
+                ).exists()
+            )
+        )
+    return {"audit_event_found": bool(event)}
+
+
 @router.get("/documents/{document_id}/file", response_class=Response)
 async def download_document_file(
     document_id: uuid.UUID,

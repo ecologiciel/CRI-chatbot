@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useApiClient } from "@/hooks/use-auth";
+import { useApiClient, useAuth } from "@/hooks/use-auth";
 import type { KBDocument, KBDocumentStatus } from "@/types/kb";
 import type { PaginatedResponse } from "@/types/api";
 
@@ -51,6 +51,19 @@ export function useDocument(documentId: string | null) {
     queryKey: ["documents", documentId] as const,
     queryFn: () => api.get<KBDocument>(`/kb/documents/${documentId}`),
     enabled: !!documentId,
+  });
+}
+
+export function useDocumentAiEvidence(documentId: string | null) {
+  const api = useApiClient();
+  const { admin } = useAuth();
+  const tenant = admin?.role === "super_admin" && typeof window !== "undefined"
+    ? sessionStorage.getItem("cri_selected_tenant_id") : admin?.tenant_id;
+  return useQuery({
+    queryKey: ["documents", "ai-evidence", admin?.id, tenant, documentId] as const,
+    queryFn: () => api.get<{ audit_event_found: boolean }>(`/kb/documents/${documentId}/ai-authorization-evidence`),
+    enabled: !!documentId,
+    staleTime: 0,
   });
 }
 

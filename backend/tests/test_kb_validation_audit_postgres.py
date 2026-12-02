@@ -12,7 +12,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.api.v1.kb import validate_document
+from app.api.v1.kb import get_ai_authorization_evidence, validate_document
 from app.core.exceptions import ResourceNotFoundError, ValidationError
 from app.core.tenant import TenantContext
 from app.models.audit import AuditLog
@@ -53,6 +53,7 @@ async def test_approval_is_audited_atomically_serialized_and_tenant_scoped():
             async with tenant.db_session() as session:
                 session.add(KBDocument(id=document_id, title="Synthetic", language="fr",
                                        status=KBDocumentStatus.pending_validation))
+            assert await get_ai_authorization_evidence(document_id, tenant, admin) == {"audit_event_found": False}
             with pytest.raises(IntegrityError):
                 await validate_document(document_id, evidence, tenant, admin)
             queue.assert_not_awaited()
@@ -72,6 +73,11 @@ async def test_approval_is_audited_atomically_serialized_and_tenant_scoped():
             assert sum(isinstance(x, ValidationError) for x in outcomes) == 1
             assert sum(not isinstance(x, BaseException) for x in outcomes) == 1
             queue.assert_awaited_once_with(tenant, document_id, "ingest_document_task")
+            assert await get_ai_authorization_evidence(document_id, tenant, admin) == {"audit_event_found": True}
+            async with other.db_session() as session:
+                session.add(KBDocument(id=document_id, title="Other tenant", language="fr",
+                                       status=KBDocumentStatus.pending_validation))
+            assert await get_ai_authorization_evidence(document_id, other, admin) == {"audit_event_found": False}
         async with engine.connect() as conn:
             audit = (await conn.execute(text(
                 "SELECT tenant_slug,user_id,action,resource_id,details FROM public.audit_logs"

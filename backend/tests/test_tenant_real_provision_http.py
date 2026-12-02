@@ -33,7 +33,7 @@ pytestmark = pytest.mark.skipif(not DB_URL or not REDIS_URL, reason="requires di
 
 
 @pytest.mark.asyncio
-async def test_http_creates_isolated_institution_resources():
+async def test_http_creates_isolated_institution_resources(tmp_path):
     database = make_url(DB_URL)
     if database.host != "fixture-db" or not database.database.startswith("ragtest_"):
         raise RuntimeError("Refusing non-fixture PostgreSQL")
@@ -51,8 +51,9 @@ async def test_http_creates_isolated_institution_resources():
     slugs = ("alpha" + suffix, "bravo" + suffix)
     tenant_ids = []
     try:
+        from app.services.auth.service import AuthService
         async with factory() as session:
-            session.add(Admin(id=admin_id, email=f"{admin_id}@example.invalid", password_hash="fixture",
+            session.add(Admin(id=admin_id, email=f"{admin_id}@example.invalid", password_hash=AuthService.hash_password("Fixture-Super-Password-42!"),
                               full_name="Fixture", role=AdminRole.super_admin, tenant_id=None,
                               is_active=True))
             await session.commit()
@@ -217,11 +218,49 @@ async def test_http_creates_isolated_institution_resources():
                             grant.revoked_at = None
                         await _check_evaluation_eligibility(tenants[0], document_ids[0])
                         await _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs, retrieval)
+                    await _check_real_bootstrap(tmp_path, admin_id, queue)
     finally:
         await queue.aclose()
         await qdrant.close()
         await redis.aclose()
         await engine.dispose()
+
+
+async def _check_real_bootstrap(tmp_path, admin_id, queue):
+    """Actual bootstrap against the ASGI app and disposable storage services."""
+    import json
+    from app.scripts import import_onssa_demo as bootstrap
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    raw = "- Collecté le : 2026-01-02\nDocument fictif pour le test.\n".encode()
+    (corpus / "fixture.md").write_bytes(raw)
+    (tmp_path / "manifest.json").write_text(json.dumps({"source_authority": "Fixture", "sources": [{
+        "title": "Source initialisation fictive", "slug": "fixture", "category": "test", "language": "fr",
+        "url": "https://example.invalid/source"}]}), encoding="utf-8")
+    environment = {"DEMO_API_URL": "http://test", "DEMO_CORPUS_DIR": str(tmp_path),
+                   "DEMO_ADMIN_EMAIL": f"{admin_id}@example.invalid", "DEMO_ADMIN_PASSWORD": "Fixture-Super-Password-42!",
+                   "DEMO_TENANT_ADMIN_EMAIL": f"tenant-{admin_id}@example.invalid",
+                   "DEMO_TENANT_ADMIN_PASSWORD": "Fixture-Tenant-Password-42!", "DEMO_IMPORT_ONSSA_CORPUS": "true",
+                   "DEMO_AUTHORIZE_EXTERNAL_AI": "true"}
+    original_client = AsyncClient
+    def fixture_client(**kwargs):
+        return original_client(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), **kwargs)
+    with patch.dict(os.environ, environment), patch.object(bootstrap.httpx, "AsyncClient", fixture_client):
+        assert await bootstrap.main() == 0
+        queued_once = await queue.queued_jobs()
+        assert len(queued_once) == 1
+        assert await bootstrap.main() == 0
+        queued_twice = await queue.queued_jobs()
+        assert len(queued_twice) == 1
+        assert queued_twice[0].job_id == queued_once[0].job_id
+    from app.core.tenant import TenantResolver
+    tenant = await TenantResolver.from_slug("onssa")
+    async with tenant.db_session() as session:
+        docs = (await session.execute(select(KBDocument))).scalars().all()
+        assert len(docs) == 1 and docs[0].status.value == "pending"
+        grant = await session.get(KBDocumentAIGrant, docs[0].id)
+        assert grant and grant.file_sha256 == hashlib.sha256(raw).hexdigest()
+        assert grant.allow_embedding and grant.allow_generation
 
 
 async def _check_evaluation_eligibility(tenant, document_id):

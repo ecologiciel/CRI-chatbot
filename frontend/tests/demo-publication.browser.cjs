@@ -5,6 +5,7 @@ const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const tenant = { id, name: 'Institution fictive', slug: 'institutionfictive', region: 'National', status: 'active', public_config: { web_enabled: false, disclaimer: 'Fixture notice' }, is_demo: true, conversation_retention_days: 7 };
 let created = false;
 let failUpdate = false;
+let noSource = true;
 let writes = [];
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true, args: ['--no-sandbox'] });
@@ -30,6 +31,7 @@ let writes = [];
         const body = req.postDataJSON(); writes.push(body);
         assert.deepEqual(Object.keys(body), ['enabled']);
         if (failUpdate) return respond({ detail: 'synthetic error' }, 503);
+        if (body.enabled && noSource) return respond({ error: 'TenantLifecycleBusyError', message: 'source missing' }, 409);
         tenant.public_config = { ...tenant.public_config, web_enabled: body.enabled };
         return respond(tenant);
       }
@@ -49,6 +51,10 @@ let writes = [];
     await row.waitFor();
     assert.equal(await row.getByRole('link', {name:'Ouvrir le chatbot'}).count(), 0);
     await row.getByRole('button', {name:'Publier le chat web'}).click();
+    await page.getByText(/Vérifiez que l’institution est active/).waitFor();
+    assert.equal(await row.getByRole('link', {name:'Ouvrir le chatbot'}).count(), 0);
+    noSource = false;
+    await row.getByRole('button', {name:'Publier le chat web'}).click();
     await row.getByRole('link', {name:'Ouvrir le chatbot'}).waitFor();
     assert.equal(tenant.public_config.disclaimer.includes('Prototype'), true);
     await row.getByRole('button', {name:'Retirer le chat web'}).click();
@@ -58,7 +64,7 @@ let writes = [];
     await row.getByRole('button', {name:'Publier le chat web'}).click();
     await page.getByText('Impossible de modifier la publication').waitFor();
     assert.equal(await row.getByRole('link', {name:'Ouvrir le chatbot'}).count(), 0);
-    assert.deepEqual(writes, [{enabled:true},{enabled:false},{enabled:true}]);
+    assert.deepEqual(writes, [{enabled:true},{enabled:true},{enabled:false},{enabled:true}]);
     console.log('DEMO_PUBLICATION_BROWSER_FIXTURE_OK');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error.stack); process.exitCode = 1; });

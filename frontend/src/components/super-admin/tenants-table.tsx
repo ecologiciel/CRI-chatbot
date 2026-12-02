@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useDemoPublication, useTenants, useToggleTenant } from "@/hooks/use-super-admin";
-import { selectTenant } from "@/lib/api-client";
+import { ApiError, selectTenant } from "@/lib/api-client";
 import { WhatsAppChannelDialog } from "@/components/super-admin/whatsapp-channel-dialog";
 
 const statusLabels: Record<string, string> = {
@@ -42,7 +42,11 @@ export function TenantsTable() {
               const enabled = tenant.public_config?.web_enabled !== true;
               publication.mutate({ id: tenant.id, enabled }, {
                 onSuccess: () => toast.success(enabled ? "Chat web publié" : "Chat web retiré"),
-                onError: () => toast.error("Impossible de modifier la publication"),
+                onError: (error) => toast.error(
+                  enabled && error instanceof ApiError && error.status === 409
+                    ? "Vérifiez que l’institution est active et qu’au moins un document validé est indexé avec ses sources."
+                    : "Impossible de modifier la publication",
+                ),
               });
             }}>{tenant.public_config?.web_enabled === true ? "Retirer le chat web" : "Publier le chat web"}</Button>
             {tenant.status === "active" && tenant.public_config?.web_enabled === true && (

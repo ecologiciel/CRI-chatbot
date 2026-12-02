@@ -1,4 +1,5 @@
 """Consent transaction regression; disposable PostgreSQL fixtures only."""
+import asyncio
 import os
 import uuid
 from unittest.mock import patch
@@ -28,11 +29,15 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
     contact_id = uuid.uuid4()
     admin_id = uuid.uuid4()
     tenant_id = uuid.uuid4()
+    other_tenant_id = uuid.uuid4()
+    other_contact_id = uuid.uuid4()
     try:
         async with engine.begin() as conn:
             await conn.execute(text("CREATE SCHEMA tenant_fixture_consent"))
+            await conn.execute(text("CREATE SCHEMA tenant_fixture_other"))
             await conn.execute(text("CREATE TABLE public.tenants (id uuid PRIMARY KEY)"))
             await conn.execute(text("INSERT INTO public.tenants (id) VALUES (:id)"), {"id": tenant_id})
+            await conn.execute(text("INSERT INTO public.tenants (id) VALUES (:id)"), {"id": other_tenant_id})
             await conn.execute(text("CREATE TYPE public.language AS ENUM ('fr','ar','en')"))
             await conn.execute(text("CREATE TYPE public.optinstatus AS ENUM ('pending','opted_in','opted_out')"))
             await conn.execute(text("CREATE TYPE public.contactsource AS ENUM ('whatsapp','web','import_csv','manual')"))
@@ -42,6 +47,7 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
                 opt_in_status public.optinstatus NOT NULL DEFAULT 'pending', tags jsonb NOT NULL DEFAULT '[]',
                 source public.contactsource NOT NULL DEFAULT 'whatsapp', metadata jsonb,
                 created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())"""))
+            await conn.execute(text("CREATE TABLE tenant_fixture_other.contacts (LIKE tenant_fixture_consent.contacts INCLUDING ALL)"))
             await conn.execute(text("""CREATE TABLE public.audit_logs (
                 id uuid PRIMARY KEY, tenant_slug varchar(50) NOT NULL, user_id uuid, user_type varchar(20) NOT NULL,
                 action varchar(20) NOT NULL, resource_type varchar(100) NOT NULL, resource_id varchar(255),
@@ -55,6 +61,8 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
                 CHECK (details->>'reason' <> 'fixture-force-queue-failure'))"""))
             await conn.execute(text("INSERT INTO tenant_fixture_consent.contacts (id,phone) VALUES (:id,'+212600000001')"),
                                {"id": contact_id})
+            await conn.execute(text("INSERT INTO tenant_fixture_other.contacts (id,phone) VALUES (:id,'+212600000002')"),
+                               {"id": other_contact_id})
 
         tenant = TenantContext(tenant_id, "fixture_consent", "Fixture", "active", None)
         with (patch("app.core.tenant.get_session_factory", return_value=factory),
@@ -84,8 +92,18 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
                 await service.change_opt_in_status(
                     tenant, contact_id, new_status=OptInStatus.opted_in, reason="fixture-force-queue-failure"
                 )
+            other = TenantContext(other_tenant_id, "fixture_other", "Fixture Other", "active", None)
+            await service.change_opt_in_status(other, other_contact_id, new_status=OptInStatus.opted_out,
+                                               reason="other-institution")
+            await service.change_opt_in_status(tenant, contact_id, new_status=OptInStatus.opted_in,
+                                               reason="fixture-reconsent")
+            assert sum(await asyncio.gather(deliver_consent_audits(1), deliver_consent_audits(1))) == 2
+            assert await deliver_consent_audits() == 0
         async with engine.connect() as conn:
-            assert await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_consent.contacts WHERE id=:id"), {"id": contact_id}) == "opted_out"
-            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE resource_id=:id"), {"id": str(contact_id)}) == 2
+            assert await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_consent.contacts WHERE id=:id"), {"id": contact_id}) == "opted_in"
+            assert await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_other.contacts WHERE id=:id"), {"id": other_contact_id}) == "opted_out"
+            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_consent' AND resource_id=:id"), {"id": str(contact_id)}) == 3
+            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_other' AND resource_id=:id"), {"id": str(other_contact_id)}) == 1
+            assert await conn.scalar(text("SELECT count(DISTINCT id) FROM public.audit_logs")) == 4
     finally:
         await engine.dispose()

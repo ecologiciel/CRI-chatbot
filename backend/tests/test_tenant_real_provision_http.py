@@ -297,6 +297,20 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 assert reply.json()["answer"] == f"Réponse fixture {i}"
                 assert [source["title"] for source in reply.json()["sources"]] == [f"Source fixture {i}"]
                 assert [source["url"] for source in reply.json()["sources"]] == [f"https://example.com/fixture/{i}"]
+            # A source title can accidentally contain contact information. It
+            # must not be exposed in public citations or recorded as such.
+            async with context.db_session() as session:
+                source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
+                source.title = "Source fixture 0 private@example.com"
+            private_title = await public.post(f"/api/v1/public/{slugs[0]}/messages",
+                json={"message": "Quelle est la source ?", "language": "fr"})
+            assert private_title.status_code == 200
+            assert private_title.json()["answer"] == "Réponse fixture 0"
+            assert private_title.json()["sources"]
+            assert "private@example.com" not in str(private_title.json()["sources"])
+            async with context.db_session() as session:
+                source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0 private@example.com"))
+                source.title = "Source fixture 0"
             # Creating B's session must not overwrite A's path-scoped cookie.
             again = await public.post(f"/api/v1/public/{slugs[0]}/messages", json={"message": "Quelle est la source ?", "language": "fr"})
             assert again.status_code == 200 and again.json()["answer"] == "Réponse fixture 0"

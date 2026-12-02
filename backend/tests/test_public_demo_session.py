@@ -21,7 +21,7 @@ async def _fake_turn_guard(*_args):
 
 @asynccontextmanager
 async def _fake_delivery_guard(*_args):
-    yield SimpleNamespace(public_config={})
+    yield SimpleNamespace(public_config={}), None
 
 
 @pytest.fixture(autouse=True)

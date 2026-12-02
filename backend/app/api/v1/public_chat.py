@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 from fastapi import APIRouter, Cookie, HTTPException, Response, status
 from sqlalchemy import or_, select, text
 
-from app.core.database import get_session_factory
+from app.core.database import get_session_factory, set_tenant_search_path
 from app.core.redis import get_redis
 from app.core.tenant import TenantContext, TenantResolver
 from app.models.enums import AgentType, KBDocumentStatus, Language, MessageDirection, MessageType, TenantStatus
@@ -143,11 +143,11 @@ async def _public_delivery_guard(tenant: TenantContext):
             or not current.public_config.get("web_enabled", False)
         ):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Démo introuvable")
-        yield current
+        yield current, session
 
 
 @asynccontextmanager
-async def _public_source_guard(tenant: TenantContext, result: dict):
+async def _public_source_guard(tenant: TenantContext, result: dict, session=None):
     """Keep the cited passages eligible until the delivery decision commits."""
     point_ids = result.get("chunk_ids") or []
     sources = result.get("sources") or []
@@ -161,48 +161,55 @@ async def _public_source_guard(tenant: TenantContext, result: dict):
             for item in sources)):
         yield False
         return
-    async with tenant.db_session() as session:
-        rows = (await session.execute(
-            select(
-                KBChunk.qdrant_point_id, KBDocument.id, KBDocument.title,
-                KBDocument.source_authority, KBDocument.source_reference,
-                KBDocument.source_version, KBDocument.source_url,
-                KBDocument.published_at, KBDocument.language,
-            )
-            .join(KBDocument, KBDocument.id == KBChunk.document_id)
-            .where(
-                KBChunk.qdrant_point_id.in_(point_ids),
-                KBChunk.index_version == KBDocument.active_index_version,
-                KBDocument.validated_at.is_not(None),
-                KBDocument.validated_by.is_not(None),
-                *_complete_provenance(),
-                KBDocument.status.not_in([
-                    KBDocumentStatus.pending_validation, KBDocumentStatus.rejected,
-                    KBDocumentStatus.expired,
-                ]),
-                or_(KBDocument.expires_at.is_(None), KBDocument.expires_at >= date.today()),
-            )
-            .order_by(KBDocument.id, KBChunk.id)
-            .with_for_update(read=True, of=(KBDocument, KBChunk))
-        )).all()
-        current_ids = {str(row.qdrant_point_id) for row in rows}
-        current_documents = {str(row.id): row for row in rows}
-        def citation_matches(source: dict) -> bool:
-            row = current_documents.get(source["document_id"])
-            if row is None:
-                return False
-            expected = {
-                "title": row.title,
-                "authority": row.source_authority,
-                "reference": row.source_reference,
-                "version": row.source_version,
-                "url": GenerationService._safe_source_url(row.source_url),
-                "published_at": row.published_at.isoformat() if row.published_at else None,
-                "language": row.language or None,
-            }
-            return all(source.get(key) == value for key, value in expected.items())
+    if session is None:
+        async with tenant.db_session() as owned_session:
+            async with _public_source_guard(tenant, result, owned_session) as current:
+                yield current
+        return
+    # Reuse the already locked delivery transaction to avoid holding one
+    # extra pool connection per request while retaining both row locks.
+    await set_tenant_search_path(session, tenant.db_schema)
+    rows = (await session.execute(
+        select(
+            KBChunk.qdrant_point_id, KBDocument.id, KBDocument.title,
+            KBDocument.source_authority, KBDocument.source_reference,
+            KBDocument.source_version, KBDocument.source_url,
+            KBDocument.published_at, KBDocument.language,
+        )
+        .join(KBDocument, KBDocument.id == KBChunk.document_id)
+        .where(
+            KBChunk.qdrant_point_id.in_(point_ids),
+            KBChunk.index_version == KBDocument.active_index_version,
+            KBDocument.validated_at.is_not(None),
+            KBDocument.validated_by.is_not(None),
+            *_complete_provenance(),
+            KBDocument.status.not_in([
+                KBDocumentStatus.pending_validation, KBDocumentStatus.rejected,
+                KBDocumentStatus.expired,
+            ]),
+            or_(KBDocument.expires_at.is_(None), KBDocument.expires_at >= date.today()),
+        )
+        .order_by(KBDocument.id, KBChunk.id)
+        .with_for_update(read=True, of=(KBDocument, KBChunk))
+    )).all()
+    current_ids = {str(row.qdrant_point_id) for row in rows}
+    current_documents = {str(row.id): row for row in rows}
+    def citation_matches(source: dict) -> bool:
+        row = current_documents.get(source["document_id"])
+        if row is None:
+            return False
+        expected = {
+            "title": row.title,
+            "authority": row.source_authority,
+            "reference": row.source_reference,
+            "version": row.source_version,
+            "url": GenerationService._safe_source_url(row.source_url),
+            "published_at": row.published_at.isoformat() if row.published_at else None,
+            "language": row.language or None,
+        }
+        return all(source.get(key) == value for key, value in expected.items())
 
-        yield current_ids == set(point_ids) and all(citation_matches(source) for source in sources)
+    yield current_ids == set(point_ids) and all(citation_matches(source) for source in sources)
 
 
 async def _resolve_public_tenant(slug: str) -> tuple[TenantContext, Tenant]:
@@ -332,8 +339,8 @@ async def _process_public_message(tenant: TenantContext, tenant_record: Tenant, 
         channel="web",
     )
 
-    async with _public_delivery_guard(tenant) as current_record:
-        async with _public_source_guard(tenant, result) as evidence_current:
+    async with _public_delivery_guard(tenant) as (current_record, delivery_session):
+        async with _public_source_guard(tenant, result, delivery_session) as evidence_current:
             if not evidence_current:
                 result = dict(result)
                 result.update(

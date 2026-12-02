@@ -35,9 +35,10 @@ async def source_delivery_guard(tenant: TenantContext, result: dict, session=Non
         yield False
         return
     if session is None:
-        async with tenant.db_session() as owned_session:
-            async with source_delivery_guard(tenant, result, owned_session) as current:
-                yield current
+        async with tenant.db_session() as owned_session, source_delivery_guard(
+            tenant, result, owned_session
+        ) as current:
+            yield current
         return
     # Reuse the already locked delivery transaction to avoid holding one
     # extra pool connection per request while retaining both row locks.
@@ -77,7 +78,7 @@ async def source_delivery_guard(tenant: TenantContext, result: dict, session=Non
         pages = meta.get("page_numbers")
         pages = sorted({p for p in pages if type(p) is int and p > 0}) if isinstance(pages, list) else []
         path = meta.get("section_path")
-        path = list(path) if isinstance(path, (list, tuple)) and all(
+        path = list(path) if isinstance(path, list | tuple) and all(
             isinstance(part, str) and part.strip() for part in path
         ) else []
         if doc_id not in locators:

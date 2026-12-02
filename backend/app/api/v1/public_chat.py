@@ -70,16 +70,15 @@ async def _public_turn_guard(tenant: TenantContext, session_id: str):
         digest = hashlib.sha256(f"{tenant.id}:{session_id}".encode()).digest()
         key = int.from_bytes(digest[:8], "big", signed=True)
         factory = get_session_factory()
-        async with factory() as lock_session:
-            async with lock_session.begin():
-                locked = await lock_session.scalar(text("SELECT pg_catalog.pg_try_advisory_xact_lock(:key)"), {"key": key})
-                if not locked:
-                    raise HTTPException(status_code=409, detail="Une réponse est déjà en cours pour cette conversation.")
-                try:
-                    async with asyncio.timeout(_WEB_TURN_TIMEOUT_SECONDS):
-                        yield
-                except TimeoutError:
-                    raise HTTPException(status_code=504, detail="Le résultat n’a pas pu être confirmé. Vérifiez avant de réessayer.") from None
+        async with factory() as lock_session, lock_session.begin():
+            locked = await lock_session.scalar(text("SELECT pg_catalog.pg_try_advisory_xact_lock(:key)"), {"key": key})
+            if not locked:
+                raise HTTPException(status_code=409, detail="Une réponse est déjà en cours pour cette conversation.")
+            try:
+                async with asyncio.timeout(_WEB_TURN_TIMEOUT_SECONDS):
+                    yield
+            except TimeoutError:
+                raise HTTPException(status_code=504, detail="Le résultat n’a pas pu être confirmé. Vérifiez avant de réessayer.") from None
     finally:
         _WEB_TURN_SLOTS.release()
 
@@ -278,56 +277,58 @@ async def _process_public_message(tenant: TenantContext, tenant_record: Tenant, 
         channel="web",
     )
 
-    async with _public_delivery_guard(tenant) as (current_record, delivery_session):
-        async with _public_source_guard(tenant, result, delivery_session) as evidence_current:
-            if not evidence_current:
-                result = dict(result)
-                result.update(
-                    response={
-                        "fr": "Les sources ont changé pendant la préparation de la réponse. Veuillez réessayer.",
-                        "ar": "تغيرت المصادر أثناء إعداد الإجابة. يُرجى إعادة المحاولة.",
-                        "en": "The sources changed while preparing the answer. Please try again.",
-                    }.get(result.get("language", language.value), "Les sources ont changé. Veuillez réessayer."),
-                    sources=[], chunk_ids=[], confidence=0.0,
-                )
-            suppressed = result.get("suppress_auto_response", False)
-            answer = (
-                "Cette conversation n’est plus disponible. Veuillez démarrer une nouvelle session."
-                if suppressed
-                else result.get("response")
-                or "Je ne dispose pas d’une information fiable pour répondre à cette question."
+    async with (
+        _public_delivery_guard(tenant) as (current_record, delivery_session),
+        _public_source_guard(tenant, result, delivery_session) as evidence_current,
+    ):
+        if not evidence_current:
+            result = dict(result)
+            result.update(
+                response={
+                    "fr": "Les sources ont changé pendant la préparation de la réponse. Veuillez réessayer.",
+                    "ar": "تغيرت المصادر أثناء إعداد الإجابة. يُرجى إعادة المحاولة.",
+                    "en": "The sources changed while preparing the answer. Please try again.",
+                }.get(result.get("language", language.value), "Les sources ont changé. Veuillez réessayer."),
+                sources=[], chunk_ids=[], confidence=0.0,
             )
-            raw_sources = [] if suppressed else result.get("sources", [])
-            sources = [
-                _public_citation(source)
-                for source in raw_sources[:3]
-                if isinstance(source, dict)
-            ]
-            await conversations.add_message(
-                tenant,
-                conversation.id,
-                MessageDirection.outbound,
-                MessageType.text,
-                answer,
-                chunk_ids=[] if suppressed else result.get("chunk_ids", []),
-                metadata={
-                    "intent": result.get("intent"),
-                    "language": result.get("language"),
-                    "confidence": result.get("confidence"),
-                    "sources": [source.model_dump() for source in sources],
-                    "channel": "web",
-                },
-            )
-            await conversations.update_metadata(
-                tenant,
-                conversation.id,
-                {"incentive_state": result.get("incentive_state", {}), "channel": "web"},
-            )
+        suppressed = result.get("suppress_auto_response", False)
+        answer = (
+            "Cette conversation n’est plus disponible. Veuillez démarrer une nouvelle session."
+            if suppressed
+            else result.get("response")
+            or "Je ne dispose pas d’une information fiable pour répondre à cette question."
+        )
+        raw_sources = [] if suppressed else result.get("sources", [])
+        sources = [
+            _public_citation(source)
+            for source in raw_sources[:3]
+            if isinstance(source, dict)
+        ]
+        await conversations.add_message(
+            tenant,
+            conversation.id,
+            MessageDirection.outbound,
+            MessageType.text,
+            answer,
+            chunk_ids=[] if suppressed else result.get("chunk_ids", []),
+            metadata={
+                "intent": result.get("intent"),
+                "language": result.get("language"),
+                "confidence": result.get("confidence"),
+                "sources": [source.model_dump() for source in sources],
+                "channel": "web",
+            },
+        )
+        await conversations.update_metadata(
+            tenant,
+            conversation.id,
+            {"incentive_state": result.get("incentive_state", {}), "channel": "web"},
+        )
 
-            disclaimer = current_record.public_config.get("disclaimer", DEFAULT_DISCLAIMER)
-            return PublicChatResponse(
-                answer=answer,
-                language=result.get("language", language.value),
-                sources=sources,
-                disclaimer=disclaimer,
-            )
+        disclaimer = current_record.public_config.get("disclaimer", DEFAULT_DISCLAIMER)
+        return PublicChatResponse(
+            answer=answer,
+            language=result.get("language", language.value),
+            sources=sources,
+            disclaimer=disclaimer,
+        )

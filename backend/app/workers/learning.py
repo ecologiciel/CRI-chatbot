@@ -9,6 +9,7 @@ explicit authorization for embedding.
 from __future__ import annotations
 
 import uuid as uuid_lib
+
 import structlog
 from arq.connections import RedisSettings
 from arq.cron import cron

@@ -20,6 +20,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 from prometheus_client import Counter, Histogram
 from tenacity import (
+    RetryCallState,
     retry,
     retry_if_exception,
     stop_after_attempt,
@@ -78,11 +79,23 @@ def _retry_current_model(exc: BaseException) -> bool:
     return _is_retryable(exc)
 
 
-def _log_retry(retry_state: object) -> None:
-    """Log retry attempts via structlog."""
+def _log_retry(retry_state: RetryCallState) -> None:
+    """Record safe metadata about retries without logging provider messages."""
+    exc = retry_state.outcome.exception() if retry_state.outcome else None
+    args = retry_state.args
+    tenant = args[2] if len(args) > 2 else None
+    trace_id = args[3] if len(args) > 3 else None
+    model = args[5] if len(args) > 5 else None
     logger.warning(
         "gemini_retry",
-        attempt=getattr(retry_state, "attempt_number", "?"),
+        attempt=retry_state.attempt_number,
+        tenant=tenant.slug if isinstance(tenant, TenantContext) else None,
+        trace_id=trace_id,
+        model=model,
+        error_type=type(exc).__name__ if exc else None,
+        provider_status=exc.code if isinstance(exc, genai_errors.APIError) and isinstance(exc.code, int) else None,
+        elapsed_ms=round(retry_state.seconds_since_start * 1000, 1) if retry_state.seconds_since_start is not None else None,
+        next_wait_ms=round(retry_state.upcoming_sleep * 1000, 1),
     )
 
 

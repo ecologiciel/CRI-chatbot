@@ -2,8 +2,10 @@
 
 import asyncio
 import uuid
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from app.core.exceptions import GeminiError
@@ -91,6 +93,57 @@ def gemini_service(mock_redis):
 
 
 # --- Tests ---
+
+def test_retry_log_records_metadata_without_exception_message():
+    from app.services.ai.gemini import _log_retry
+
+    outcome = MagicMock()
+    outcome.exception.return_value = httpx.ConnectError("synthetic-secret")
+    state = SimpleNamespace(
+        outcome=outcome,
+        args=(None, None, TEST_TENANT, "trace-123", 0.0, "model-test"),
+        attempt_number=2,
+        seconds_since_start=1.25,
+        upcoming_sleep=2.0,
+    )
+    with patch("app.services.ai.gemini.logger") as mock_logger:
+        _log_retry(state)
+    args, fields = mock_logger.warning.call_args
+    assert args == ("gemini_retry",)
+    assert fields == {
+        "attempt": 2,
+        "tenant": "rabat",
+        "trace_id": "trace-123",
+        "model": "model-test",
+        "error_type": "ConnectError",
+        "provider_status": None,
+        "elapsed_ms": 1250.0,
+        "next_wait_ms": 2000.0,
+    }
+    assert "synthetic-secret" not in str(mock_logger.warning.call_args)
+
+
+@pytest.mark.asyncio
+async def test_real_retry_logs_status_and_recovers(gemini_service):
+    from google.genai.errors import ServerError
+
+    service, client = gemini_service
+    service._track_cost = AsyncMock()
+    client.aio.models.generate_content = AsyncMock(side_effect=[
+        ServerError(503, {"error": {"message": "synthetic-secret"}}),
+        _make_mock_response("recovered"),
+    ])
+    with patch("app.services.ai.gemini.logger") as mock_logger:
+        response = await service.generate(
+            GeminiRequest(contents="question", trace_id="trace-123"), TEST_TENANT
+        )
+    assert response.text == "recovered"
+    retry = next(call for call in mock_logger.warning.call_args_list if call.args == ("gemini_retry",))
+    assert retry.kwargs["tenant"] == "rabat"
+    assert retry.kwargs["trace_id"] == "trace-123"
+    assert retry.kwargs["model"] == service._model
+    assert retry.kwargs["provider_status"] == 503
+    assert "synthetic-secret" not in str(retry)
 
 
 @pytest.mark.asyncio

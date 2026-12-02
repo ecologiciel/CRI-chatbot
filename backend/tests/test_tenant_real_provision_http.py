@@ -482,6 +482,21 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             found = await retrieval.retrieve(context, "question", language="fr")
             guarded_result = {"chunk_ids": [chunk.chunk_id for chunk in found.chunks],
                               "sources": GenerationService._build_sources(found.chunks)}
+            from app.services.rag.delivery_guard import source_delivery_guard
+            async with source_delivery_guard(context, guarded_result) as valid:
+                assert valid
+            altered_page = {**guarded_result, "sources": [{**guarded_result["sources"][0], "page_numbers": [999]}]}
+            async with source_delivery_guard(context, altered_page) as valid:
+                assert not valid
+            altered_section = {**guarded_result, "sources": [{**guarded_result["sources"][0], "section_path": ["Inventée"]}]}
+            async with source_delivery_guard(context, altered_section) as valid:
+                assert not valid
+            duplicate_source = {**guarded_result, "sources": guarded_result["sources"] * 2}
+            async with source_delivery_guard(context, duplicate_source) as valid:
+                assert not valid
+            duplicate_chunk = {**guarded_result, "chunk_ids": guarded_result["chunk_ids"] * 2}
+            async with source_delivery_guard(context, duplicate_chunk) as valid:
+                assert not valid
             async def change_metadata():
                 async with context.db_session() as session:
                     row = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
@@ -500,7 +515,6 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             # A revocation either precedes the delivery check or waits for
             # an already-started delivery; never allow a stale citation after it.
             from app.services.rag.ai_authorization import revoke_document_ai_grant
-            from app.services.rag.delivery_guard import source_delivery_guard
             source_id = uuid.UUID(found.chunks[0].document_id)
             async with source_delivery_guard(context, guarded_result) as valid:
                 assert valid

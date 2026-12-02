@@ -220,3 +220,20 @@ async def test_session_creation_platform_limit_is_shared_across_institutions():
             await create_session("third", Response())
     assert exc.value.status_code == 429
     assert redis.setex.await_count == 2
+
+def test_public_citation_masks_identifiers_in_title_and_sections():
+    from app.api.v1.public_chat import _public_citation
+
+    source = {
+        "title": "Contact private@example.com",
+        "section_path": ["Téléphone 0612345678", "Conditions générales"],
+        "url": "https://example.com/source",
+        "page_numbers": [1],
+        "language": "fr",
+    }
+    result = _public_citation(source)
+    assert "private@example.com" not in result.title
+    assert "0612345678" not in result.section_path[0]
+    assert result.section_path[1] == "Conditions générales"
+    assert result.url == "https://example.com/source"
+    assert source["title"] == "Contact private@example.com"

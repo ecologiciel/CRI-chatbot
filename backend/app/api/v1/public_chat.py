@@ -85,6 +85,16 @@ DEFAULT_DISCLAIMER = (
 )
 
 
+def _public_citation(source: dict) -> PublicSource:
+    """Mask detected identifiers in display metadata before public release."""
+    citation = PublicSource.model_validate(source)
+    masker = get_pii_masker()
+    return citation.model_copy(update={
+        "title": masker.mask(citation.title).masked_text if citation.title else citation.title,
+        "section_path": [masker.mask(part).masked_text for part in citation.section_path],
+    })
+
+
 @asynccontextmanager
 async def _public_delivery_guard(tenant: TenantContext):
     """Serialize the final decision with updates to the tenant's access state.
@@ -315,7 +325,7 @@ async def _process_public_message(tenant: TenantContext, tenant_record: Tenant, 
             )
             raw_sources = [] if suppressed else result.get("sources", [])
             sources = [
-                PublicSource.model_validate(source)
+                _public_citation(source)
                 for source in raw_sources[:3]
                 if isinstance(source, dict)
             ]

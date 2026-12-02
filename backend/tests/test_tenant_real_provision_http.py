@@ -189,12 +189,39 @@ async def test_http_creates_isolated_institution_resources():
                             found = await retrieval.retrieve(tenant, "question", language="fr")
                             assert [chunk.document_id for chunk in found.chunks] == [document_ids[i]]
                             assert f"institution {i}" in found.chunks[0].content
+                        await _check_evaluation_eligibility(tenants[0], document_ids[0])
                         await _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs, retrieval)
     finally:
         await queue.aclose()
         await qdrant.close()
         await redis.aclose()
         await engine.dispose()
+
+
+async def _check_evaluation_eligibility(tenant, document_id):
+    """Evaluation must use the same published-corpus rules as retrieval."""
+    from app.models.enums import KBDocumentStatus
+    from app.services.rag.evaluation_documents import eligible_documents_query
+    doc_id = uuid.UUID(document_id)
+    async with tenant.db_session() as session:
+        source = await session.get(KBDocument, doc_id)
+        assert source and source.active_index_version is not None
+        original_reference = source.source_reference
+        original_status = source.status
+        original_version = source.active_index_version
+        async def eligible():
+            await session.flush()
+            return set((await session.execute(eligible_documents_query({doc_id}))).scalars())
+        assert doc_id in await eligible()
+        source.source_reference = " "
+        assert doc_id not in await eligible()
+        source.source_reference = original_reference
+        source.status = KBDocumentStatus.pending
+        assert doc_id in await eligible()  # A published old version remains searchable.
+        source.active_index_version = None
+        assert doc_id not in await eligible()
+        source.active_index_version = original_version
+        source.status = original_status
 
 
 async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs, retrieval):

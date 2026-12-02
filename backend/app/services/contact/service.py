@@ -21,11 +21,11 @@ from sqlalchemy.orm import selectinload
 
 from app.core.exceptions import DuplicateResourceError, ResourceNotFoundError
 from app.core.tenant import TenantContext
+from app.models.audit import AuditLog
 from app.models.campaign import Campaign, CampaignRecipient
 from app.models.contact import Contact
 from app.models.conversation import Conversation, Message
 from app.models.enums import ContactSource, Language, OptInStatus
-from app.schemas.audit import AuditLogCreate
 from app.schemas.contact import ContactCreate, ContactUpdate
 from app.services.contact.phone_identity import phone_variants
 
@@ -444,7 +444,7 @@ class ContactService:
         """
         async with tenant.db_session() as session:
             result = await session.execute(
-                select(Contact).where(Contact.id == contact_id),
+                select(Contact).where(Contact.id == contact_id).with_for_update(),
             )
             contact = result.scalar_one_or_none()
             if contact is None:
@@ -458,6 +458,18 @@ class ContactService:
                 return contact, previous
 
             contact.opt_in_status = new_status
+            # A consent change and its audit must commit or roll back together.
+            # Keep this inside the tenant transaction; AuditLog names public
+            # explicitly and therefore does not depend on the search path.
+            session.add(AuditLog(
+                tenant_slug=tenant.slug,
+                user_id=uuid.UUID(str(admin_id)) if admin_id else None,
+                user_type="admin" if admin_id else "system",
+                action="opt_in_change",
+                resource_type="contact",
+                resource_id=str(contact_id),
+                details={"previous_status": previous, "new_status": new_status.value, "reason": reason},
+            ))
             await session.flush()
 
         self._logger.info(
@@ -467,28 +479,6 @@ class ContactService:
             previous=previous,
             new=new_status.value,
         )
-
-        # Fire-and-forget CNDP audit entry
-        try:
-            from app.services.audit.service import get_audit_service
-
-            await get_audit_service().log_action(
-                AuditLogCreate(
-                    tenant_slug=tenant.slug,
-                    user_id=admin_id,
-                    user_type="admin" if admin_id else "system",
-                    action="opt_in_change",
-                    resource_type="contact",
-                    resource_id=str(contact_id),
-                    details={
-                        "previous_status": previous,
-                        "new_status": new_status.value,
-                        "reason": reason,
-                    },
-                ),
-            )
-        except Exception as exc:
-            self._logger.error("opt_in_audit_log_failed", error_type=type(exc).__name__)
 
         return contact, previous
 

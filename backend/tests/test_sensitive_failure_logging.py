@@ -8,7 +8,6 @@ import pytest
 
 from app.models.enums import OptInStatus
 from app.services.contact.segmentation import SegmentationService
-from app.services.contact.service import ContactService
 
 
 def fake_tenant():
@@ -25,21 +24,14 @@ def fake_tenant():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop", [False, True])
-async def test_contact_audit_failure_reports_only_exception_type(stop):
+async def test_stop_audit_failure_reports_only_exception_type():
     tenant, contact = fake_tenant()
-    service = SegmentationService() if stop else ContactService()
+    service = SegmentationService()
     service._logger = MagicMock()
     audit = MagicMock()
     audit.log_action = AsyncMock(side_effect=RuntimeError("fixture-secret-email@example.org"))
     with patch("app.services.audit.service.get_audit_service", return_value=audit):
-        if stop:
-            assert await service.process_stop_command(tenant, "+212600000001") is True
-        else:
-            result, _ = await service.change_opt_in_status(
-                tenant, contact.id, new_status=OptInStatus.opted_out, reason="fixture"
-            )
-            assert result is contact
+        assert await service.process_stop_command(tenant, "+212600000001") is True
     call = service._logger.error.call_args
     assert call.kwargs == {"error_type": "RuntimeError"}
     assert "fixture-secret" not in repr(call)

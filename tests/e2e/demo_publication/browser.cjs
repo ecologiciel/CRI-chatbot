@@ -36,15 +36,11 @@ const server = http.createServer((req,res) => {
     await check(404);
     const published=page.waitForResponse(r=>r.url().endsWith('/demo-publication')&&r.request().method()==='PATCH');
     await row.getByRole('button',{name:'Publier le chat web'}).click();
-    assert.equal((await published).status(),200);
-    await row.getByRole('link',{name:'Ouvrir le chatbot'}).waitFor();
-    await check(200);
-    const removed=page.waitForResponse(r=>r.url().endsWith('/demo-publication')&&r.request().method()==='PATCH');
-    await row.getByRole('button',{name:'Retirer le chat web'}).click();
-    assert.equal((await removed).status(),200);
-    await row.getByRole('button',{name:'Publier le chat web'}).waitFor();
+    assert.equal((await published).status(),409);
+    await page.getByText(/Vérifiez que l’institution est active/).waitFor();
+    assert.equal(await row.getByRole('link',{name:'Ouvrir le chatbot'}).count(),0);
     await check(404);
     assert(tenantId); assert.deepEqual(errors,[]);
-    console.log('PUBLICATION_BROWSER_REAL_SERVICES_OK');
+    console.log('EMPTY_DEMO_BROWSER_REAL_SERVICES_BLOCKED');
   } finally {await browser.close(); server.close();}
 })().catch(error=>{console.error(error.stack);server.close();process.exitCode=1;});

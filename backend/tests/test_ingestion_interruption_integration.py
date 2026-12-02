@@ -3,6 +3,7 @@
 import asyncio
 import os
 import uuid
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
@@ -15,6 +16,7 @@ from app.core.tenant import TenantContext
 from app.models.enums import KBDocumentStatus, TenantStatus
 from app.models.kb import KBChunk, KBDocument
 from app.models.tenant import Tenant
+from app.schemas.rag import ChunkResult
 from app.services.rag.ingestion import IngestionService
 from app.services.rag.retrieval import RetrievalService
 
@@ -68,7 +70,15 @@ async def test_cancelled_candidate_remains_unpublished_and_retry_works():
 
                 target = qdrant if phase == "vector" else service
                 method = "upsert" if phase == "vector" else "_save_chunks_db"
-                with patch.object(target, method, side_effect=interrupted):
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(target, method, side_effect=interrupted))
+                    if phase == "vector":
+                        # An interrupted attempt with more chunks than its retry
+                        # can leave vector IDs with no corresponding DB row.
+                        chunks = [ChunkResult(content=f"Partie {i}", chunk_index=i, token_count=2,
+                                              start_char=0, end_char=8) for i in range(2)]
+                        stack.enter_context(patch.object(service._chunker, "chunk_text", return_value=chunks))
+                        stack.enter_context(patch.object(embedder, "embed_batch", AsyncMock(return_value=[[0.1] * 768] * 2)))
                     with pytest.raises(asyncio.CancelledError):
                         await service.reindex_document(tenant, doc_id, f"Version interrompue {phase}.", "Guide")
                 still_published = await RetrievalService().retrieve(tenant, "guide")
@@ -78,6 +88,14 @@ async def test_cancelled_candidate_remains_unpublished_and_retry_works():
                 result = await RetrievalService().retrieve(tenant, "guide")
                 assert len(result.chunks) == 1
                 assert result.chunks[0].content == f"Version reprise {phase}."
+                if phase == "vector":
+                    points, _ = await qdrant.scroll("kb_onssa", limit=100)
+                    async with tenant.db_session() as session:
+                        db_ids = {str(value) for value in (await session.execute(
+                            select(KBChunk.qdrant_point_id).where(KBChunk.document_id == doc_id)
+                        )).scalars().all() if value}
+                    orphan_ids = {str(point.id) for point in points} - db_ids
+                    assert orphan_ids == set()
                 async with tenant.db_session() as session:
                     document = (await session.execute(select(KBDocument).where(KBDocument.id == doc_id))).scalar_one()
                     active_rows = (await session.execute(select(KBChunk).where(

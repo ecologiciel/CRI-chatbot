@@ -18,7 +18,7 @@ from dataclasses import replace
 
 import structlog
 from prometheus_client import Counter, Histogram
-from qdrant_client.models import PointStruct
+from qdrant_client.models import FieldCondition, Filter, FilterSelector, HasIdCondition, MatchValue, PointStruct
 from sqlalchemy import delete, func, select, text, update
 
 from app.core.exceptions import DuplicateResourceError, IngestionError, ValidationError
@@ -253,6 +253,25 @@ class IngestionService:
                 len(chunk_results),
                 content_hash,
             )
+
+            # A prior interrupted attempt may have written additional points
+            # under this same candidate version. Publication has committed,
+            # and the per-document ingestion lock is still held here. Never
+            # make a successful publication fail if cleanup is unavailable.
+            try:
+                await self._qdrant.delete(
+                    collection_name=tenant.qdrant_collection,
+                    points_selector=FilterSelector(filter=Filter(
+                        must=[
+                            FieldCondition(key="document_id", match=MatchValue(value=str(document_id))),
+                            FieldCondition(key="index_version", match=MatchValue(value=candidate_version)),
+                        ],
+                        must_not=[HasIdCondition(has_id=point_ids)],
+                    )),
+                    wait=True,
+                )
+            except Exception as exc:
+                log.warning("candidate_vector_cleanup_failed", error_type=type(exc).__name__)
 
             # Metrics
             latency = time.monotonic() - start_time

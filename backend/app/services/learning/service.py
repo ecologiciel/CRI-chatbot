@@ -477,7 +477,8 @@ class SupervisedLearningService:
     # STATISTICS
     # ──────────────────────────────────────────────
 
-    async def get_learning_stats(self, tenant: TenantContext) -> dict:
+    @staticmethod
+    async def get_learning_stats(tenant: TenantContext) -> dict:
         """Get supervised learning statistics for the dashboard.
 
         Returns:

@@ -32,7 +32,7 @@ from app.schemas.learning import (
     LearningStatsResponse,
     RejectRequest,
 )
-from app.services.learning.service import get_learning_service
+from app.services.learning.service import SupervisedLearningService, get_learning_service
 
 logger = structlog.get_logger()
 
@@ -271,6 +271,7 @@ async def get_learning_stats(
     Returns counts by status, approval rate, average review time,
     and top 5 pending questions by frequency.
     """
-    svc = get_learning_service()
-    stats = await svc.get_learning_stats(tenant)
+    # Statistics only query the tenant database; they must remain available
+    # when the external generation provider cannot be initialized.
+    stats = await SupervisedLearningService.get_learning_stats(tenant)
     return LearningStatsResponse(**stats)

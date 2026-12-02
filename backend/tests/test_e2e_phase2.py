@@ -380,6 +380,7 @@ class TestApprentissageSupervise:
             with (
                 patch(_TENANT_RESOLVER_PATCH, return_value=tenant),
                 patch("app.api.v1.learning.get_learning_service", return_value=svc_mock),
+                patch("app.api.v1.learning.SupervisedLearningService.get_learning_stats", svc_mock.get_learning_stats),
             ):
                 async with AsyncClient(
                     transport=ASGITransport(app=app), base_url="http://test"

@@ -229,3 +229,22 @@ class TestRouterRegistration:
         from app.main import app
 
         assert "/api/v1/learning/questions" in app.openapi()["paths"]
+
+
+@pytest.mark.asyncio
+async def test_stats_route_does_not_initialize_ai(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.api.v1 import learning
+
+    def unavailable():
+        raise RuntimeError("AI provider unavailable")
+
+    stats = {"total": 0, "by_status": {}, "approval_rate": 0.0,
+             "avg_review_time_hours": None, "top_questions": []}
+    tenant = object()
+    query = AsyncMock(return_value=stats)
+    monkeypatch.setattr(learning, "get_learning_service", unavailable)
+    monkeypatch.setattr(learning.SupervisedLearningService, "get_learning_stats", query)
+    result = await learning.get_learning_stats(tenant=tenant, admin=object())
+    assert result.total == 0
+    query.assert_awaited_once_with(tenant)

@@ -59,10 +59,14 @@ def has_current_generation_grant():
     )
 
 
-async def _lock_document_ai(session, tenant: TenantContext, document_id: uuid.UUID) -> None:
+async def _lock_document_ai(
+    session, tenant: TenantContext, document_id: uuid.UUID, *, shared: bool = False,
+) -> None:
     """Serialize authorization changes and protected sends across processes."""
+    statement = ("SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))" if shared
+                 else "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
     await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        text(statement),
         {"key": f"kb-ai:{tenant.id}:{document_id}"},
     )
 
@@ -265,7 +269,7 @@ async def authorized_chunks_for_generation(
     async with tenant.db_session() as session:
         # A stable order prevents deadlocks when concurrent answers share documents.
         for document_id in document_ids:
-            await _lock_document_ai(session, tenant, document_id)
+            await _lock_document_ai(session, tenant, document_id, shared=True)
         result = await session.execute(
             select(KBChunk, KBDocument)
             .join(KBDocument, KBDocument.id == KBChunk.document_id)

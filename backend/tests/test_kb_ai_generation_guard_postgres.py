@@ -72,10 +72,19 @@ async def test_generation_guard_rechecks_content_and_serializes_revocation():
             with pytest.raises(ValidationError):
                 async with authorized_chunks_for_generation(beta, [chunk]):
                     pytest.fail("other tenant cannot use this grant")
+            entered, release = asyncio.Event(), asyncio.Event()
+            async def second_generation():
+                async with authorized_chunks_for_generation(alpha, [chunk]):
+                    entered.set()
+                    await release.wait()
             async with authorized_chunks_for_generation(alpha, [chunk]):
+                concurrent_generation = asyncio.create_task(second_generation())
+                await asyncio.wait_for(entered.wait(), 5)
                 revocation = asyncio.create_task(revoke_document_ai_grant(alpha, doc_id, actor))
                 await asyncio.sleep(0.1)
                 assert not revocation.done()
+                release.set()
+                await asyncio.wait_for(concurrent_generation, 5)
             assert await asyncio.wait_for(revocation, 5)
             with pytest.raises(ValidationError):
                 async with authorized_chunks_for_generation(alpha, [chunk]):

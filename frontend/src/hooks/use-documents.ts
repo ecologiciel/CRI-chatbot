@@ -113,9 +113,10 @@ export function useValidateDocument() {
   const api = useApiClient();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ document, externalAiAuthorized }: { document: KBDocument; externalAiAuthorized: boolean }) =>
+    mutationFn: ({ document, externalAiAuthorized, reviewedFileSha256 }: { document: KBDocument; externalAiAuthorized: boolean; reviewedFileSha256: string }) =>
       api.post<KBDocument>(`/kb/documents/${document.id}/validate`, {
         external_ai_authorized: externalAiAuthorized,
+        reviewed_file_sha256: reviewedFileSha256,
         source_authority: document.source_authority,
         source_reference: document.source_reference,
         source_version: document.source_version,

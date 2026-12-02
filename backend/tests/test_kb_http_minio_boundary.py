@@ -114,7 +114,7 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                 assert (await client.get(f"/api/v1/kb/documents/{doc_a}/file", headers=headers_b)).status_code == 404
                 assert (await client.get(f"/api/v1/kb/documents/{doc_a}/ai-authorization-evidence", headers=headers_b)).status_code == 404
                 assert (await client.get(f"/api/v1/kb/documents/{doc_a}/ai-authorization-evidence", headers={"X-Tenant-ID": str(a.id)})).status_code == 401
-                evidence = {"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1", "external_ai_authorized": True}
+                evidence = {"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1", "external_ai_authorized": True, "reviewed_file_sha256": "a" * 64}
                 assert (await client.post(f"/api/v1/kb/documents/{doc_a}/validate", headers=headers_b, json=evidence)).status_code == 404
                 assert (await client.post(f"/api/v1/kb/documents/{doc_a}/reindex", headers=headers_b)).status_code == 404
                 assert (await client.delete(f"/api/v1/kb/documents/{doc_a}", headers=headers_b)).status_code == 404
@@ -141,7 +141,8 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                 own_file = await client.get(f"/api/v1/kb/documents/{new_id}/file", headers=headers_a)
                 assert own_file.status_code == 200 and own_file.content == b"Synthetic document for institution A"
                 assert (await client.get(f"/api/v1/kb/documents/{new_id}/file", headers=headers_b)).status_code == 404
-                evidence = {"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1", "external_ai_authorized": True}
+                evidence = {"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1", "external_ai_authorized": True,
+                            "reviewed_file_sha256": hashlib.sha256(b"Synthetic document for institution A").hexdigest()}
                 assert (await client.post(f"/api/v1/kb/documents/{new_id}/validate", headers=headers_b, json=evidence)).status_code == 404
                 assert await queue.queued_jobs() == []
                 accepted = await client.post(f"/api/v1/kb/documents/{new_id}/validate", headers=headers_a, json=evidence)
@@ -174,6 +175,7 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                 )
                 assert second.status_code == 202
                 failure_id = second.json()["id"]
+                evidence["reviewed_file_sha256"] = hashlib.sha256(b"Synthetic failure test").hexdigest()
                 with patch("app.api.v1.kb.get_arq_pool", side_effect=RuntimeError("private-fixture-error")):
                     unavailable = await client.post(f"/api/v1/kb/documents/{failure_id}/validate", headers=headers_a, json=evidence)
                 assert unavailable.status_code == 503

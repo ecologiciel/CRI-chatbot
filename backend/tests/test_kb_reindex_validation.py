@@ -38,7 +38,7 @@ def test_unknown_publication_date_does_not_require_inventing_one():
     from app.schemas.kb import KBDocumentValidationRequest
 
     data = KBDocumentValidationRequest(
-        source_authority="ONSSA", source_reference="Guide", source_version="collecte-2026-11-23", external_ai_authorized=True
+        source_authority="ONSSA", source_reference="Guide", source_version="collecte-2026-11-23", external_ai_authorized=True, reviewed_file_sha256="a" * 64
     )
     assert data.published_at is None
     _ensure_reindexable(document(published_at=None))
@@ -73,6 +73,7 @@ def test_validation_rejects_blank_evidence(field):
         "source_version": "v1",
         "published_at": "2026-11-26",
         "external_ai_authorized": True,
+        "reviewed_file_sha256": "a" * 64,
     }
     values[field] = "   "
     with pytest.raises(SchemaError):
@@ -98,7 +99,7 @@ def test_validation_rejects_unsafe_source_urls(url):
             source_authority="ONSSA",
             source_reference="Guide",
             source_version="v1",
-            external_ai_authorized=True,
+            external_ai_authorized=True, reviewed_file_sha256="a" * 64,
             published_at=date.today(),
             source_url=url,
         )
@@ -111,7 +112,7 @@ def test_validation_trims_evidence_and_accepts_optional_empty_url():
         source_authority=" ONSSA ",
         source_reference=" Guide ",
         source_version=" v1 ",
-        external_ai_authorized=True,
+        external_ai_authorized=True, reviewed_file_sha256="a" * 64,
         published_at=date.today(),
         source_url="   ",
     )
@@ -148,9 +149,10 @@ async def test_enqueue_failure_marks_only_pending_document_without_leaking_error
 @pytest.mark.parametrize("authorization", [None, False, "true", 1])
 def test_validation_requires_explicit_boolean_external_ai_authorization(authorization):
     from pydantic import ValidationError as SchemaError
+
     from app.schemas.kb import KBDocumentValidationRequest
 
-    values = {"source_authority": "ONSSA", "source_reference": "Guide", "source_version": "v1"}
+    values = {"source_authority": "ONSSA", "source_reference": "Guide", "source_version": "v1", "reviewed_file_sha256": "a" * 64}
     if authorization is not None:
         values["external_ai_authorized"] = authorization
     with pytest.raises(SchemaError):

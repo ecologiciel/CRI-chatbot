@@ -75,6 +75,7 @@ class KBDocumentValidationRequest(BaseModel):
     source_reference: str = Field(..., min_length=1, max_length=500)
     source_version: str = Field(..., min_length=1, max_length=100)
     external_ai_authorized: bool = Field(..., strict=True)
+    reviewed_file_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     published_at: date | None = None
     source_url: str | None = Field(default=None, max_length=1000)
     expires_at: date | None = None

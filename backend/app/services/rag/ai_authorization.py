@@ -102,12 +102,6 @@ async def review_document_ai_grant(
     No queue or external AI call is initiated here. Downloading before an AI
     call must still verify this binding and coordinate revocation separately.
     """
-    reviewed_at = datetime.now(UTC)
-    candidate = DocumentAIGrant(
-        tenant_id=tenant.id, document_id=document_id, reviewed_by=actor_id,
-        reviewed_at=reviewed_at, file_sha256=expected_sha256, provider=provider,
-        purposes=purposes,
-    )
     async with tenant.db_session() as session:
         await _lock_document_ai(session, tenant, document_id)
         document = await session.scalar(
@@ -116,40 +110,52 @@ async def review_document_ai_grant(
         if document is None:
             raise ResourceNotFoundError("Document introuvable.")
         ensure_validated(document)
-        if not document.file_path:
-            raise ValidationError("Le fichier du document est indisponible.")
-        try:
-            file_bytes = await get_object_bytes_limited(
-                tenant.minio_bucket, document.file_path, max_bytes=get_settings().kb_max_file_size_bytes,
-            )
-        except ObjectSizeLimitError:
-            raise ValidationError("Le fichier dépasse la taille autorisée.") from None
-        except Exception:
-            raise HTTPException(status_code=503, detail="Stockage temporairement indisponible.") from None
-        if not candidate.permits(
-            tenant_id=tenant.id, document_id=document_id, provider=provider,
-            purpose=next(iter(purposes)), file_bytes=file_bytes,
-        ):
-            raise ValidationError("Le fichier a changé depuis sa consultation. Veuillez le réexaminer.")
-        row = await session.get(KBDocumentAIGrant, document_id)
-        if row is None:
-            row = KBDocumentAIGrant(document_id=document_id)
-            session.add(row)
-        row.file_sha256 = expected_sha256
-        row.provider = provider
-        row.allow_embedding = "embedding" in purposes
-        row.allow_generation = "generation" in purposes
-        row.reviewed_by = actor_id
-        row.reviewed_at = datetime.now(UTC)
-        row.revoked_at = None
-        # An existing index is not proven to come from the reviewed bytes.
-        row.index_version = None
-        session.add(AuditLog(
-            tenant_slug=tenant.slug, user_id=actor_id, user_type="admin",
-            action="kb_ai_grant", resource_type="kb_document", resource_id=str(document_id),
-            details={"provider": provider, "purposes": sorted(purposes)},
-        ))
-        await session.flush()
+        await record_document_ai_grant(session, tenant, document, actor_id, expected_sha256, provider, purposes)
+
+
+async def record_document_ai_grant(
+    session, tenant: TenantContext, document: KBDocument, actor_id: uuid.UUID,
+    expected_sha256: str, provider: str, purposes: frozenset[str],
+) -> None:
+    """Record a grant in the caller's locked document transaction."""
+    candidate = DocumentAIGrant(
+        tenant_id=tenant.id, document_id=document.id, reviewed_by=actor_id,
+        reviewed_at=datetime.now(UTC), file_sha256=expected_sha256, provider=provider,
+        purposes=purposes,
+    )
+    if not document.file_path:
+        raise ValidationError("Le fichier du document est indisponible.")
+    try:
+        file_bytes = await get_object_bytes_limited(
+            tenant.minio_bucket, document.file_path, max_bytes=get_settings().kb_max_file_size_bytes,
+        )
+    except ObjectSizeLimitError:
+        raise ValidationError("Le fichier dépasse la taille autorisée.") from None
+    except Exception:
+        raise HTTPException(status_code=503, detail="Stockage temporairement indisponible.") from None
+    if not candidate.permits(
+        tenant_id=tenant.id, document_id=document.id, provider=provider,
+        purpose=next(iter(purposes)), file_bytes=file_bytes,
+    ):
+        raise ValidationError("Le fichier a changé depuis sa consultation. Veuillez le réexaminer.")
+    row = await session.get(KBDocumentAIGrant, document.id)
+    if row is None:
+        row = KBDocumentAIGrant(document_id=document.id)
+        session.add(row)
+    row.file_sha256 = expected_sha256
+    row.provider = provider
+    row.allow_embedding = "embedding" in purposes
+    row.allow_generation = "generation" in purposes
+    row.reviewed_by = actor_id
+    row.reviewed_at = datetime.now(UTC)
+    row.revoked_at = None
+    row.index_version = None
+    session.add(AuditLog(
+        tenant_slug=tenant.slug, user_id=actor_id, user_type="admin",
+        action="kb_ai_grant", resource_type="kb_document", resource_id=str(document.id),
+        details={"provider": provider, "purposes": sorted(purposes)},
+    ))
+    await session.flush()
 
 
 async def revoke_document_ai_grant(

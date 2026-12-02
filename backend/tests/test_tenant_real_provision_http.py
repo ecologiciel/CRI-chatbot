@@ -1,5 +1,6 @@
 """Provision two tenants via authenticated HTTP on disposable real services."""
 import asyncio
+import hashlib
 import os
 import uuid
 from contextlib import ExitStack
@@ -163,7 +164,8 @@ async def test_http_creates_isolated_institution_resources():
                         document_ids.append(document_id)
                         approved = await client.post(f"/api/v1/kb/documents/{document_id}/validate", headers=scoped,
                             json={"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1",
-                                  "external_ai_authorized": True, "source_url": f"https://example.com/fixture/{index}"})
+                                  "external_ai_authorized": True, "source_url": f"https://example.com/fixture/{index}",
+                                  "reviewed_file_sha256": hashlib.sha256(f"Synthetic source uniquely for institution {index}".encode()).hexdigest()})
                         assert approved.status_code == 202, approved.text
                     from app.core.tenant import TenantContext
                     tenants = [TenantContext(tenant_ids[i], slugs[i], "Fixture", "active", None) for i in (0, 1)]
@@ -396,9 +398,10 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             # already received the synthetic request, but its result must not
             # be published after the disabling update commits.
             from sqlalchemy import func
+
+            from app.api.v1.public_chat import _public_delivery_guard
             from app.models.conversation import Message
             from app.models.enums import MessageDirection
-            from app.api.v1.public_chat import _public_delivery_guard
             # A configuration update cannot commit while a response is in its
             # final guarded publication section; release both before testing
             # the inverse order (disable while generation is in progress).

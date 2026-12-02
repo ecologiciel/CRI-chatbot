@@ -64,7 +64,7 @@ async def test_document_operations_do_not_cross_tenant_schema():
             assert [doc.id for doc in listing.items] == [beta_id]
             assert await list_document_categories(beta, actor) == ["beta-only"]
             assert (await get_document(beta_id, beta, actor)).id == beta_id
-            evidence = KBDocumentValidationRequest(source_authority="Fixture", source_reference="Ref", source_version="v1", external_ai_authorized=True)
+            evidence = KBDocumentValidationRequest(source_authority="Fixture", source_reference="Ref", source_version="v1", external_ai_authorized=True, reviewed_file_sha256="a" * 64)
             for operation in (
                 lambda: get_document(alpha_id, beta, actor),
                 lambda: download_document_file(alpha_id, beta, actor),

@@ -37,7 +37,12 @@ from app.schemas.kb import (
     KBDocumentValidationRequest,
 )
 from app.services.antivirus import AntivirusUnavailableError, MalwareDetectedError, scan_document
-from app.services.rag.ai_authorization import review_document_ai_grant, revoke_document_ai_grant
+from app.services.rag.ai_authorization import (
+    _lock_document_ai,
+    record_document_ai_grant,
+    review_document_ai_grant,
+    revoke_document_ai_grant,
+)
 from app.services.rag.publication_policy import ensure_publishable as _ensure_publishable
 from app.services.rag.publication_policy import ensure_validated as _ensure_reindexable
 
@@ -216,6 +221,7 @@ async def validate_document(
 ) -> KBDocumentResponse:
     """Approve source evidence and enqueue an otherwise quarantined document."""
     async with tenant.db_session() as session:
+        await _lock_document_ai(session, tenant, document_id)
         # Serialize competing approvals so only the first validator records
         # the transition and enqueues ingestion.
         result = await session.execute(
@@ -226,6 +232,11 @@ async def validate_document(
             raise ResourceNotFoundError("Document introuvable.")
         if document.status != KBDocumentStatus.pending_validation:
             raise ValidationError("Seul un document en attente de validation peut être publié.")
+
+        await record_document_ai_grant(
+            session, tenant, document, uuid.UUID(str(admin.sub)), data.reviewed_file_sha256,
+            "gemini", frozenset({"embedding", "generation"}),
+        )
 
         document.source_authority = data.source_authority
         document.source_reference = data.source_reference

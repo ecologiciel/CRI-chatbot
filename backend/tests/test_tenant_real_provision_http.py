@@ -439,11 +439,13 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 async with context.db_session() as session:
                     row = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
                     row.source_url = "https://example.com/locked-update"
-            async with _public_source_guard(context, guarded_result) as valid:
-                assert valid
-                update_source = asyncio.create_task(change_metadata())
-                await asyncio.sleep(0.2)
-                assert not update_source.done()
+            async with _public_delivery_guard(context) as (_, delivery_session):
+                async with _public_source_guard(context, guarded_result, delivery_session) as valid:
+                    assert valid
+                    update_source = asyncio.create_task(change_metadata())
+                    await asyncio.sleep(0.2)
+                    assert not update_source.done()
+                assert not update_source.done()  # Lock lasts until delivery transaction exits.
             await asyncio.wait_for(update_source, timeout=10)
             async with context.db_session() as session:
                 row = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))

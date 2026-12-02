@@ -11,8 +11,10 @@ Les compteurs d'événements ne représentent pas un nombre de conversations : u
 
 Le résumé ne prouve ni l'exactitude des réponses, ni la disponibilité générale du service. Il ne conserve pas les journaux : `docker logs` ne lit que le conteneur courant et la fenêtre demandée peut être tronquée par `--tail` ou la rotation. Une panne de collecte, un remplacement du conteneur ou une absence d'événement ne démontrent pas une absence d'erreur. Prévoir séparément une collecte sécurisée, sa rétention, les droits d'accès et les alertes avant toute utilisation comme surveillance continue.
 
-## Instantanés périodiques expérimentaux
+## Instantanés périodiques locaux
 
-La version candidate comprend un service et un timer systemd pour enregistrer dans le journal système un résumé des 90 secondes précédentes chaque minute. Ces fenêtres se chevauchent : **il ne faut pas additionner leurs compteurs**. Chaque résultat indique que sa couverture n'est pas vérifiée ; des indicateurs signalent un redémarrage dans la fenêtre, un changement de conteneur pendant la lecture ou une possible limite de lignes. Une panne de Docker ou de collecte produit un événement d'échec générique, sans le message brut.
+Le service et le timer systemd peuvent enregistrer dans le journal système un résumé des 90 secondes précédentes chaque minute. Ces fenêtres se chevauchent : **il ne faut pas additionner leurs compteurs**. Chaque résultat indique que sa couverture n'est pas vérifiée ; des indicateurs signalent un redémarrage dans la fenêtre, un changement de conteneur pendant la lecture ou une possible limite de lignes. Une panne de Docker ou de collecte produit un événement d'échec générique, sans le message brut.
 
 Ce mécanisme ne récupère pas les journaux d'un conteneur déjà supprimé et ne prouve pas l'absence d'autres pertes, notamment après interruption du timer ou rotation des journaux Docker. Le journal système est local au VPS ; sa rétention, les accès et une copie indépendante restent à établir. Aucun destinataire d'alerte n'est configuré. L'installation doit être testée isolément avant activation.
+
+Si les unités sont installées, `systemctl status chatbot-gemini-snapshot.timer` indique si le timer est actif et `journalctl -u chatbot-gemini-snapshot.service --since '1 hour ago'` permet de consulter les résultats. Contrôler aussi que les horodatages avancent et rechercher `gemini_snapshot_failed` : un timer actif ne prouve pas que la collecte fonctionne. Pour interrompre cette collecte locale, utiliser `systemctl disable --now chatbot-gemini-snapshot.timer`.

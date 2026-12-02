@@ -407,6 +407,28 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             async with context.db_session() as session:
                 source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0 private@example.com"))
                 source.title = "Source fixture 0"
+            # Public provenance must remain masked even when it comes from a
+            # fully authorized, current document in the correct institution.
+            async with context.db_session() as session:
+                source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
+                original_version = source.source_version
+                original_authority = source.source_authority
+                source.source_version = "Version de synthèse private@example.com"
+                source.source_authority = "Institution 0612345678"
+            private_provenance = await public.post(f"/api/v1/public/{slugs[0]}/messages",
+                json={"message": "Quelle est la source ?", "language": "fr"})
+            assert private_provenance.status_code == 200
+            assert private_provenance.json()["answer"] == "Réponse fixture 0"
+            public_source = private_provenance.json()["sources"][0]
+            assert "Version de synthèse" in public_source["version"]
+            assert "Institution" in public_source["authority"]
+            assert "private@example.com" not in str(public_source)
+            assert "0612345678" not in str(public_source)
+            assert "document_id" not in public_source
+            async with context.db_session() as session:
+                source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
+                source.source_version = original_version
+                source.source_authority = original_authority
             async with context.db_session() as session:
                 source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
                 original_url = source.source_url

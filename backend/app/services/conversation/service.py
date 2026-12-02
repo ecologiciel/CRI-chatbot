@@ -360,6 +360,27 @@ class ConversationService:
                     return sources[:3]
         return []
 
+    async def get_latest_source_evidence(
+        self, tenant: TenantContext, conversation_id: uuid.UUID,
+    ) -> dict:
+        """Return citations with passage IDs; no IDs means no verifiable evidence."""
+        async with tenant.db_session() as session:
+            result = await session.execute(
+                select(Message).where(
+                    Message.conversation_id == conversation_id,
+                    Message.direction == MessageDirection.outbound,
+                ).order_by(Message.timestamp.desc()).limit(25)
+            )
+            for message in result.scalars():
+                metadata = message.metadata_ or {}
+                if metadata.get("delivery_state") == "unconfirmed" or metadata.get("sources_response"):
+                    continue
+                sources = metadata.get("sources")
+                if isinstance(sources, list):
+                    ids = message.chunk_ids if isinstance(message.chunk_ids, list) else []
+                    return {"sources": sources[:3], "chunk_ids": ids}
+        return {"sources": [], "chunk_ids": []}
+
     # ── Metadata update ──
 
     async def update_metadata(

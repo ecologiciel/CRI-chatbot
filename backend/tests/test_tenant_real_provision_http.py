@@ -497,6 +497,24 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             async with context.db_session() as session:
                 row = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
                 row.source_url = old_url
+            # A revocation either precedes the delivery check or waits for
+            # an already-started delivery; never allow a stale citation after it.
+            from app.services.rag.ai_authorization import revoke_document_ai_grant
+            from app.services.rag.delivery_guard import source_delivery_guard
+            source_id = uuid.UUID(found.chunks[0].document_id)
+            async with source_delivery_guard(context, guarded_result) as valid:
+                assert valid
+                revoke = asyncio.create_task(revoke_document_ai_grant(context, source_id, uuid.uuid4()))
+                await asyncio.sleep(0.2)
+                assert not revoke.done()
+            assert await asyncio.wait_for(revoke, timeout=10)
+            async with source_delivery_guard(context, guarded_result) as valid:
+                assert not valid
+            async with context.db_session() as session:
+                grant = await session.get(KBDocumentAIGrant, source_id)
+                doc = await session.get(KBDocument, source_id)
+                grant.revoked_at = None
+                grant.index_version = doc.active_index_version
             generation_started.clear()
             finish_generation.clear()
             async with context.db_session() as session:

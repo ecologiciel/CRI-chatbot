@@ -9,6 +9,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 import uuid
@@ -31,6 +32,7 @@ from app.services.ai.gemini import get_gemini_service
 from app.services.ai.language import get_language_service
 from app.services.guardrails.pii_masker import get_pii_masker
 from app.services.rag.claim_scope import unscoped_global_absence
+from app.services.rag.language_quality import unexpected_arabic_script
 from app.services.rag.prompts import PromptTemplates
 from app.services.rag.retrieval import get_retrieval_service
 
@@ -241,6 +243,44 @@ class GenerationService:
                 trace_id=trace_id,
             )
             gemini_response: GeminiResponse = await self._gemini.generate(gemini_request, tenant)
+
+            # A few observed Arabic answers mixed unrelated scripts or stray
+            # French/English words. Request at most one bounded rewrite using
+            # the same evidence; never log or reuse the malformed answer.
+            if language == "ar" and unexpected_arabic_script(
+                gemini_response.text, safe_query, anonymized_chunks
+            ):
+                log.info("generation_language_repair_started")
+                try:
+                    repair_request = gemini_request.model_copy(update={
+                        "system_instruction": system_prompt + (
+                            "\nأعد صياغة الإجابة بالعربية الفصحى فقط، مع الحفاظ على "
+                            "الأسماء والاختصارات والمراجع الرسمية المذكورة في السؤال أو الوثائق."
+                        ),
+                    })
+                    async with asyncio.timeout(8):
+                        repaired = await self._gemini.generate(repair_request, tenant)
+                except Exception as exc:
+                    log.warning("generation_language_repair_failed", error_type=type(exc).__name__)
+                else:
+                    gemini_response = repaired.model_copy(update={
+                        "input_tokens": gemini_response.input_tokens + repaired.input_tokens,
+                        "output_tokens": gemini_response.output_tokens + repaired.output_tokens,
+                        "total_tokens": gemini_response.total_tokens + repaired.total_tokens,
+                    })
+                if unexpected_arabic_script(gemini_response.text, safe_query, anonymized_chunks):
+                    latency_ms = (time.monotonic() - start_time) * 1000
+                    GENERATION_REQUESTS.labels(tenant=tenant.slug, status="language_abstention", language=language).inc()
+                    GENERATION_LATENCY.labels(tenant=tenant.slug).observe(latency_ms / 1000)
+                    log.info("generation_language_abstention")
+                    return GenerationResponse(
+                        answer=PromptTemplates.get_message("no_answer", language), language=language,
+                        chunk_ids=[], sources=[], confidence=0.0, is_confident=False, disclaimer=None,
+                        model=gemini_response.model, input_tokens=gemini_response.input_tokens,
+                        output_tokens=gemini_response.output_tokens, total_tokens=gemini_response.total_tokens,
+                        latency_ms=round(latency_ms, 1), trace_id=trace_id,
+                    )
+                log.info("generation_language_repair_succeeded")
 
             if unscoped_global_absence(gemini_response.text):
                 # A narrow safety heuristic, not a finding that the claim is

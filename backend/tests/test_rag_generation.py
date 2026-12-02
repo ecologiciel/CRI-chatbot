@@ -211,9 +211,139 @@ def _make_generation_service(
     return service, mock_retrieval, mock_gemini, mock_language
 
 
+@pytest.mark.parametrize("answer", [
+    "المراقبة عند نقاط एंट्री تهدف إلى الوقاية.",
+    "لا يتوفر tarifاً دقيقاً في الوثائق.",
+    "لا يتوفر tarif (تعريفة) محدد في الوثائق.",
+    "تتم المراقبة عند points d'entrée لتجنب المخاطر.",
+    "تتم المراقبة عند نقاط Entry لتجنب المخاطر.",
+])
+def test_observed_script_corruption_is_detected(answer):
+    from app.services.rag.language_quality import unexpected_arabic_script
+
+    assert unexpected_arabic_script(answer, "ما نوع المراقبة؟", _make_chunks())
+
+
+def test_script_guard_detects_french_word_before_translation_even_if_in_title():
+    from app.services.rag.language_quality import unexpected_arabic_script
+
+    chunks = [RetrievedChunk(chunk_id="x", document_id="x", score=0.9,
+                             content="source", metadata={"title": "quatre périmètres"})]
+    assert unexpected_arabic_script("أربعة périmètres (نطاقات) رئيسية.", "ما النطاقات؟", chunks)
+    assert not unexpected_arabic_script("périmètres (نطاقات)", "ما معنى périmètres؟", chunks)
+
+
+def test_script_guard_detects_latin_attached_to_arabic_even_if_in_title():
+    from app.services.rag.language_quality import unexpected_arabic_script
+
+    chunks = [RetrievedChunk(chunk_id="x", document_id="x", score=0.9,
+                             content="source", metadata={"title": "certification export"})]
+    assert unexpected_arabic_script("تقديم ملف للcertification لدى المصلحة.", "أين أودع الطلب؟", chunks)
+    assert not unexpected_arabic_script("راجع للcertification المذكور.", "ما معنى للcertification؟", chunks)
+
+
+def test_script_guard_preserves_official_names_urls_and_quoted_source_scripts():
+    from app.services.rag.language_quality import unexpected_arabic_script
+
+    chunks = [RetrievedChunk(chunk_id="x", document_id="x", score=0.9,
+                             content="Le nom officiel est भारत.", metadata={"title": "Guide"})]
+    answer = "المؤسسة ONSSA تتعامل مع भारत و OpenAI. انظر https://example.com/services"
+    assert not unexpected_arabic_script(answer, "ما اسم المؤسسة؟", chunks)
+    assert not unexpected_arabic_script("راجع التعريف requis officiel.",
+                                        "ما معنى requis officiel؟", chunks)
+    titled = [RetrievedChunk(chunk_id="y", document_id="y", score=0.9,
+                             content="تفاصيل", metadata={"title": "Apple"})]
+    assert not unexpected_arabic_script("تتضمن الوثيقة اسم Apple.", "ما اسم الشركة؟", titled)
+
+
+@pytest.mark.asyncio
+async def test_arabic_script_corruption_retries_once_with_same_evidence():
+    service, _, model, _ = _make_generation_service()
+    model.generate.side_effect = [
+        _make_gemini_response("المراقبة عند نقاط एंट्री تمنع دخول الآفات."),
+        _make_gemini_response("المراقبة عند نقاط الدخول تمنع دخول الآفات."),
+    ]
+    result = await service.generate(TEST_TENANT, GenerationRequest(query="ما هدف المراقبة؟", language="ar"))
+    assert "نقاط الدخول" in result.answer and "एंट्री" not in result.answer
+    assert model.generate.await_count == 2
+    first, second = [x.args[0] for x in model.generate.await_args_list]
+    assert first.contents == second.contents
+    assert result.input_tokens == 1000 and result.output_tokens == 200
+    assert result.chunk_ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repair_failure", [False, True])
+async def test_failed_script_repair_abstains_without_citations(repair_failure):
+    service, _, model, _ = _make_generation_service()
+    original = _make_gemini_response("المراقبة عند نقاط एंट्री تمنع دخول الآفات.")
+    second = RuntimeError("secret-provider-error") if repair_failure else original
+    model.generate.side_effect = [original, second]
+    result = await service.generate(TEST_TENANT, GenerationRequest(query="ما هدف المراقبة؟", language="ar"))
+    assert result.answer == PromptTemplates.get_message("no_answer", "ar")
+    assert result.confidence == 0 and result.sources == [] and result.chunk_ids == []
+    assert model.generate.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_non_arabic_answer_does_not_trigger_script_repair():
+    service, _, model, _ = _make_generation_service()
+    model.generate.return_value = _make_gemini_response("La référence officielle est भारत.")
+    result = await service.generate(TEST_TENANT, GenerationRequest(query="Quelle référence ?", language="fr"))
+    assert "भारत" in result.answer
+    assert model.generate.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_script_repair_timeout_never_returns_corrupted_answer():
+    from contextlib import asynccontextmanager
+
+    service, _, model, _ = _make_generation_service()
+    model.generate.return_value = _make_gemini_response("المراقبة عند نقاط एंट्री.")
+
+    @asynccontextmanager
+    async def expired():
+        raise TimeoutError()
+        yield
+
+    with patch("app.services.rag.generation.asyncio.timeout", side_effect=lambda _: expired()):
+        result = await service.generate(
+            TEST_TENANT, GenerationRequest(query="ما هدف المراقبة؟", language="ar")
+        )
+    assert result.answer == PromptTemplates.get_message("no_answer", "ar")
+    assert result.sources == [] and result.chunk_ids == []
+    assert model.generate.await_count == 1
+
+
 # ---------------------------------------------------------------------------
 # Tests — Full pipeline
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_repaired_arabic_is_still_checked_for_unscoped_claims():
+    service, _, model, _ = _make_generation_service()
+    model.generate.side_effect = [
+        _make_gemini_response("المراقبة عند نقاط एंट्री تمنع دخول الآفات."),
+        _make_gemini_response("المؤسسة لا تحدد رسوما لهذه الشهادات."),
+    ]
+    result = await service.generate(TEST_TENANT, GenerationRequest(query="ما الرسوم؟", language="ar"))
+    assert result.answer == PromptTemplates.get_message("no_answer", "ar")
+    assert result.sources == [] and result.confidence == 0.0
+    assert model.generate.await_count == 2
+    assert result.total_tokens == 1200
+
+
+@pytest.mark.asyncio
+async def test_repaired_scoped_arabic_preserves_answer():
+    service, _, model, _ = _make_generation_service()
+    model.generate.side_effect = [
+        _make_gemini_response("المراقبة عند نقاط एंट्री تمنع دخول الآفات."),
+        _make_gemini_response("الوثائق الحالية لا تحدد رسوماً دقيقة."),
+    ]
+    result = await service.generate(TEST_TENANT, GenerationRequest(query="ما الرسوم؟", language="ar"))
+    assert result.answer == "الوثائق الحالية لا تحدد رسوماً دقيقة."
+    assert result.sources and model.generate.await_count == 2
 
 
 class TestClaimScopeAbstention:

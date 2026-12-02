@@ -91,9 +91,13 @@ class TestGenerateProposal:
     """Tests de la generation de propositions IA."""
 
     @pytest.mark.asyncio
-    async def test_generate_proposal_success(self):
+    async def test_generate_proposal_success(self, monkeypatch):
         """Happy path: question pending -> retrieval -> gemini -> proposition."""
         svc = _make_learning_service()
+        @asynccontextmanager
+        async def allow(_tenant, _chunks):
+            yield
+        monkeypatch.setattr("app.services.learning.service.authorized_chunks_for_generation", allow)
         question = _make_question_mock()
 
         # generate_ai_proposal uses tenant.db_session() directly
@@ -148,8 +152,9 @@ class TestGenerateProposal:
             await svc.generate_ai_proposal(tenant, question.id)
 
     @pytest.mark.asyncio
-    async def test_generate_proposal_empty_chunks_still_generates(self):
-        """Aucun chunk RAG -> genere quand meme une proposition."""
+    async def test_generate_proposal_empty_chunks_refuses_generation(self):
+        """Sans source, aucune proposition spéculative n'est générée."""
+        from app.core.exceptions import ValidationError
         svc = _make_learning_service()
         question = _make_question_mock()
 
@@ -166,9 +171,9 @@ class TestGenerateProposal:
         svc._feedback.update_unanswered_question = AsyncMock(return_value=question)
 
         tenant = _make_tenant_mock(session)
-        result = await svc.generate_ai_proposal(tenant, question.id)
-        assert result is not None
-        svc._gemini.generate_simple.assert_called_once()
+        with pytest.raises(ValidationError):
+            await svc.generate_ai_proposal(tenant, question.id)
+        svc._gemini.generate_simple.assert_not_awaited()
 
 
 # =====================================================================

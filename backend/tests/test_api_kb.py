@@ -382,7 +382,7 @@ class TestListDocuments:
                 patch("app.core.middleware.TenantResolver") as MockResolver,
                 patch.object(TenantContext, "db_session", return_value=mock_session),
                 patch("app.api.v1.kb.get_minio", return_value=storage),
-                patch("app.api.v1.kb.get_object_bytes", AsyncMock(return_value=b"test")) as fetch,
+                patch("app.api.v1.kb.get_object_bytes_limited", AsyncMock(return_value=b"test")) as fetch,
                 patch("app.api.v1.kb.scan_document", scan),
             ):
                 MockResolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
@@ -396,7 +396,9 @@ class TestListDocuments:
             _clear_overrides()
 
         assert response.status_code == expected_status
-        fetch.assert_awaited_once_with(TEST_TENANT.minio_bucket, doc.file_path)
+        fetch.assert_awaited_once()
+        assert fetch.await_args.args == (TEST_TENANT.minio_bucket, doc.file_path)
+        assert fetch.await_args.kwargs["max_bytes"] > len(b"test")
         scan.assert_awaited_once_with(b"test")
         if expected_status == 200:
             assert response.content == b"test"
@@ -416,7 +418,7 @@ class TestListDocuments:
                 patch("app.core.middleware.TenantResolver") as MockResolver,
                 patch.object(TenantContext, "db_session", return_value=mock_session),
                 patch("app.api.v1.kb.get_minio", return_value=storage),
-                patch("app.api.v1.kb.get_object_bytes", AsyncMock()) as fetch,
+                patch("app.api.v1.kb.get_object_bytes_limited", AsyncMock()) as fetch,
             ):
                 MockResolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
                 async with AsyncClient(
@@ -792,6 +794,28 @@ class TestDeleteDocument:
 
 class TestReindexDocument:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("grant", [None, MagicMock(revoked_at=datetime.now(UTC), provider="gemini", allow_embedding=True, allow_generation=True)])
+    async def test_reindex_refuses_missing_or_revoked_grant_without_queue(self, grant):
+        _setup_overrides()
+        doc_id = uuid.uuid4()
+        doc = _make_document_orm(doc_id=doc_id, status=KBDocumentStatus.indexed)
+        session = _mock_tenant_db_session(scalar_one_or_none=doc)
+        session.get = AsyncMock(return_value=grant)
+        queue = AsyncMock()
+        try:
+            with patch("app.core.middleware.TenantResolver") as resolver, \
+                 patch.object(TenantContext, "db_session", return_value=session), \
+                 patch("app.api.v1.kb.get_arq_pool", return_value=queue):
+                resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                    response = await client.post(f"/api/v1/kb/documents/{doc_id}/reindex", headers=_headers())
+        finally:
+            _clear_overrides()
+        assert response.status_code == 422
+        assert doc.status == KBDocumentStatus.indexed
+        queue.enqueue_job.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_reindex_success(self):
         """POST /kb/documents/{id}/reindex returns 202."""
         _setup_overrides()
@@ -803,6 +827,9 @@ class TestReindexDocument:
         )
 
         mock_session = _mock_tenant_db_session(scalar_one_or_none=doc)
+        mock_session.get = AsyncMock(return_value=MagicMock(
+            revoked_at=None, provider="gemini", allow_embedding=True, allow_generation=True,
+        ))
         mock_arq = AsyncMock()
         mock_arq.enqueue_job = AsyncMock()
 

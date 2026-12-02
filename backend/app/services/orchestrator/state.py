@@ -41,6 +41,7 @@ class ConversationState(TypedDict, total=False):
     response: str  # generated response text
     chunk_ids: list[str]  # chunk IDs for feedback correlation
     sources: list[dict]  # document-level citations for the last RAG answer
+    source_content_hashes: dict[str, str]  # internal source integrity evidence
     confidence: float  # retrieval confidence score
 
     # ── Guardrails ──

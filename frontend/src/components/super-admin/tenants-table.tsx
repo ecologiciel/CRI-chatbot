@@ -4,8 +4,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { useTenants, useToggleTenant } from "@/hooks/use-super-admin";
-import { selectTenant } from "@/lib/api-client";
+import { useDemoPublication, useTenants, useToggleTenant } from "@/hooks/use-super-admin";
+import { ApiError, selectTenant } from "@/lib/api-client";
 import { WhatsAppChannelDialog } from "@/components/super-admin/whatsapp-channel-dialog";
 
 const statusLabels: Record<string, string> = {
@@ -15,6 +15,7 @@ const statusLabels: Record<string, string> = {
 export function TenantsTable() {
   const { data: tenants, isLoading, isError, refetch } = useTenants();
   const toggle = useToggleTenant();
+  const publication = useDemoPublication();
 
   if (isLoading) return <p>Chargement des institutions…</p>;
   if (isError) return <div><p>Impossible de charger les institutions.</p><Button variant="outline" onClick={() => refetch()}>Réessayer</Button></div>;
@@ -37,6 +38,17 @@ export function TenantsTable() {
               // eslint-disable-next-line @next/next/no-location-assign-relative-destination
               window.location.assign(`${process.env.NEXT_PUBLIC_BASE_PATH || ""}/kb`);
             }}>Gérer les documents</Button>
+            <Button variant="outline" size="sm" disabled={publication.isPending || tenant.status !== "active"} onClick={() => {
+              const enabled = tenant.public_config?.web_enabled !== true;
+              publication.mutate({ id: tenant.id, enabled }, {
+                onSuccess: () => toast.success(enabled ? "Chat web publié" : "Chat web retiré"),
+                onError: (error) => toast.error(
+                  enabled && error instanceof ApiError && error.status === 409
+                    ? "Vérifiez que l’institution est active et qu’au moins un document validé est indexé avec ses sources."
+                    : "Impossible de modifier la publication",
+                ),
+              });
+            }}>{tenant.public_config?.web_enabled === true ? "Retirer le chat web" : "Publier le chat web"}</Button>
             {tenant.status === "active" && tenant.public_config?.web_enabled === true && (
               <Button variant="outline" size="sm" asChild><a href={`/${tenant.slug}`} target="_blank" rel="noreferrer">Ouvrir le chatbot</a></Button>
             )}

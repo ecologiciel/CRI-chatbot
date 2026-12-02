@@ -27,7 +27,7 @@ from app.core.qdrant import get_qdrant
 from app.core.tenant import TenantContext
 from app.core.tenant_lifecycle import protect_ingestion
 from app.models.enums import KBDocumentStatus
-from app.models.kb import KBChunk, KBDocument
+from app.models.kb import KBChunk, KBDocument, KBDocumentAIGrant
 from app.schemas.rag import ChunkResult, MetadataEnrichment
 from app.services.ai.embeddings import get_embedding_service
 from app.services.ai.gemini import get_gemini_service
@@ -118,6 +118,9 @@ class IngestionService:
         pages: tuple[PageSpan, ...] = (),
     ) -> int:
         """Serialize ingestion per tenant/document across worker processes."""
+        from app.services.rag.ai_authorization import require_ingestion_authorization
+
+        require_ingestion_authorization(tenant, document_id)
         async with protect_ingestion(tenant), tenant.db_session() as lock_session:
             await lock_session.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
@@ -701,6 +704,9 @@ class IngestionService:
         """
         if candidate_version <= (expected_active_version or 0) or expected_count <= 0:
             raise ValueError("Invalid candidate generation or chunk count")
+        from app.services.rag.ai_authorization import require_ingestion_authorization
+
+        authorized_sha256 = require_ingestion_authorization(tenant, document_id)
         async with tenant.db_session() as session:
             result = await session.execute(
                 select(KBDocument).where(KBDocument.id == document_id).with_for_update()
@@ -711,6 +717,15 @@ class IngestionService:
             ensure_validated(document)
             if document.active_index_version != expected_active_version:
                 raise ValueError("Active generation changed concurrently")
+            grant = await session.scalar(
+                select(KBDocumentAIGrant).where(KBDocumentAIGrant.document_id == document_id).with_for_update()
+            )
+            if (
+                grant is None or grant.revoked_at is not None or grant.provider != "gemini"
+                or not grant.allow_embedding or not grant.allow_generation
+                or grant.file_sha256 != authorized_sha256
+            ):
+                raise ValidationError("L'autorisation IA a changé avant la publication.")
             result = await session.execute(
                 select(KBChunk.chunk_index, KBChunk.qdrant_point_id)
                 .where(
@@ -732,6 +747,7 @@ class IngestionService:
             document.content_hash = content_hash
             document.status = KBDocumentStatus.indexed
             document.error_message = None
+            grant.index_version = candidate_version
 
     @staticmethod
     async def _get_document_provenance(

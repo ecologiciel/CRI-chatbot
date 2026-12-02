@@ -61,3 +61,16 @@ export function useToggleTenant() {
     },
   });
 }
+
+export function useDemoPublication() {
+  const api = useApiClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
+      superAdminApi.setDemoPublication(api, id, enabled),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["sa-tenants"] });
+      qc.invalidateQueries({ queryKey: ["sa-tenants-health"] });
+    },
+  });
+}

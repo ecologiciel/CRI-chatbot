@@ -123,7 +123,7 @@ def _make_run_result(**overrides) -> dict:
         "response": "Pour créer une SARL, vous devez déposer un dossier au CRI.",
         "intent": "faq",
         "language": "fr",
-        "chunk_ids": ["chunk_1", "chunk_2"],
+        "chunk_ids": [],
         "confidence": 0.85,
         "incentive_state": {},
         "error": None,
@@ -259,6 +259,7 @@ def _setup_happy_path(mocks, contact=None, conversation=None, run_result=None):
     mocks["conv_svc"].get_or_create.return_value = conversation
     mocks["conv_svc"].add_message.return_value = _make_mock_message()
     mocks["conv_svc"].get_history.return_value = []
+    mocks["conv_svc"].get_latest_source_evidence.return_value = {"sources": [], "chunk_ids": []}
     mocks["sender"].send_text.return_value = "wamid.out123"
     mocks["sender"].mark_as_read.return_value = None
 
@@ -272,6 +273,39 @@ def _setup_happy_path(mocks, contact=None, conversation=None, run_result=None):
 
 class TestHappyPath:
     """Full pipeline: text message → LangGraph → response."""
+
+    @pytest.mark.asyncio()
+    async def test_changed_sources_replace_answer_before_provider_send(self, handler_env):
+        handler, mocks = handler_env
+        _setup_happy_path(mocks)
+        result = _make_run_result(response="PRIVATE_REVOKED_ANSWER", chunk_ids=["point"],
+                                  sources=[{"document_id": "document"}])
+        @asynccontextmanager
+        async def deny_sources(*args):
+            yield False
+        with patch(RUN_CONV_PATH, new_callable=AsyncMock, return_value=result), \
+             patch("app.services.whatsapp.handler.source_delivery_guard", deny_sources):
+            await handler.handle_message(TEST_TENANT, _make_text_message(), None)
+        sent = mocks["sender"].send_text.await_args.args[2]
+        assert "PRIVATE_REVOKED_ANSWER" not in sent
+        outbound = mocks["conv_svc"].add_message.await_args_list[-1]
+        assert outbound.kwargs["chunk_ids"] == []
+        assert outbound.kwargs["metadata"]["sources"] == []
+
+    @pytest.mark.asyncio()
+    async def test_source_command_does_not_send_revoked_citation(self, handler_env):
+        handler, mocks = handler_env
+        _setup_happy_path(mocks)
+        mocks["conv_svc"].get_latest_source_evidence.return_value = {
+            "sources": [{"document_id": "document", "title": "PRIVATE_REVOKED_TITLE"}],
+            "chunk_ids": ["point"],
+        }
+        @asynccontextmanager
+        async def deny_sources(*args):
+            yield False
+        with patch("app.services.whatsapp.handler.source_delivery_guard", deny_sources):
+            await handler.handle_message(TEST_TENANT, _make_text_message(body="source"), None)
+        assert "PRIVATE_REVOKED_TITLE" not in mocks["sender"].send_text.await_args.args[2]
 
     @pytest.mark.asyncio()
     @pytest.mark.parametrize("notice,expected", [("accepted", "suppressed"), ("uncertain", "uncertain")])

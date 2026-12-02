@@ -23,11 +23,12 @@ async def test_unconfirmed_outbound_is_not_used_for_history_or_sources():
     earlier = SimpleNamespace(
         direction=MessageDirection.outbound,
         content="Réponse antérieure",
+        chunk_ids=["point-fixture"],
         metadata_={"sources": [{"title": "Confirmée"}]},
     )
     result = MagicMock()
     result.scalars.return_value.all.return_value = [failed, earlier]
-    result.scalars.return_value.__iter__.return_value = iter([failed, earlier])
+    result.scalars.return_value.__iter__.side_effect = lambda: iter([failed, earlier])
     session = SimpleNamespace(execute=AsyncMock(return_value=result))
 
     @asynccontextmanager
@@ -40,6 +41,12 @@ async def test_unconfirmed_outbound_is_not_used_for_history_or_sources():
     history = await service.get_history(tenant, conversation_id)
     assert history == [{"role": "assistant", "content": "Réponse antérieure"}]
     assert await service.get_latest_sources(tenant, conversation_id) == [{"title": "Confirmée"}]
+    assert await service.get_latest_source_evidence(tenant, conversation_id) == {
+        "sources": [{"title": "Confirmée"}], "chunk_ids": ["point-fixture"], "source_content_hashes": {}
+    }
+    earlier.metadata_["source_content_hashes"] = {"point-fixture": "a" * 64}
+    evidence = await service.get_latest_source_evidence(tenant, conversation_id)
+    assert evidence["source_content_hashes"] == {"point-fixture": "a" * 64}
 
 
 @pytest.mark.parametrize(

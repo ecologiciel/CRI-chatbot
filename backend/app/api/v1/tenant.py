@@ -11,13 +11,13 @@ import asyncio
 import uuid
 
 import structlog
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
-from app.core.database import get_session_factory
+from app.core.database import get_session_factory, set_tenant_search_path
 from app.core.exceptions import (
     AuthorizationError,
     CRIEncryptionError,
@@ -37,6 +37,7 @@ from app.models.tenant import Tenant
 from app.schemas.auth import AdminTokenPayload
 from app.schemas.tenant import (
     PROVISIONING_FAILURE_MARKER,
+    DemoPublicationUpdate,
     TenantAdminResponse,
     TenantCreate,
     TenantList,
@@ -287,6 +288,57 @@ async def update_whatsapp_channel(
     return WhatsAppConfigView(phone_number_id=data.phone_number_id, business_account_id=data.business_account_id)
 
 
+@router.patch("/{tenant_id}/demo-publication", response_model=TenantAdminResponse)
+async def update_demo_publication(
+    tenant_id: uuid.UUID,
+    data: DemoPublicationUpdate,
+    admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin)),
+) -> TenantAdminResponse:
+    """Switch web publication under the same lock used by tenant updates."""
+    factory = get_session_factory()
+    async with factory() as session:
+        result = await session.execute(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
+        tenant = result.scalar_one_or_none()
+        if not tenant:
+            raise ResourceNotFoundError("Institution introuvable")
+        if tenant.status == TenantStatus.provisioning:
+            raise TenantLifecycleBusyError("Institution en cours de création ; modification indisponible.")
+        if data.enabled and (
+            tenant.status != TenantStatus.active
+            or PROVISIONING_FAILURE_MARKER in (tenant.public_config or {})
+        ):
+            raise TenantLifecycleBusyError("L'institution doit être active et sa création terminée.")
+        if data.enabled:
+            # Use the same tenant-local eligibility rules as evaluation and
+            # retrieval, with no fallback to similarly named public tables.
+            # This is a point-in-time readiness check, not AI authorization.
+            from app.services.rag.publication_readiness import has_retrievable_vector
+
+            await set_tenant_search_path(session, tenant.db_schema)
+            try:
+                async with asyncio.timeout(5):
+                    ready = await has_retrievable_vector(
+                        session, get_qdrant(), tenant.qdrant_collection,
+                        get_settings().embedding_dimension, tenant,
+                    )
+            except Exception as exc:
+                logger.warning("publication_readiness_unavailable", error_type=type(exc).__name__)
+                raise HTTPException(status_code=503, detail="Vérification des sources indisponible ; réessayez.") from None
+            if not ready:
+                raise TenantLifecycleBusyError(
+                    "Validez et indexez au moins un document avec ses sources avant publication."
+                )
+        tenant.public_config = {**(tenant.public_config or {}), "web_enabled": data.enabled}
+        session.add(AuditLog(
+            tenant_slug=tenant.slug, user_id=uuid.UUID(admin.sub), user_type="admin",
+            action="tenant_update", resource_type="tenant", resource_id=str(tenant_id),
+            details={"fields": ["public_config.web_enabled"]},
+        ))
+        await session.commit()
+        await session.refresh(tenant)
+    return await _admin_view(tenant)
+
+
 @router.patch("/{tenant_id}", response_model=TenantAdminResponse)
 async def update_tenant(
     tenant_id: uuid.UUID,
@@ -318,7 +370,23 @@ async def update_tenant(
         update_data = data.model_dump(exclude_unset=True)
         if tenant.status == TenantStatus.provisioning or update_data.get("status") == TenantStatus.provisioning:
             raise TenantLifecycleBusyError("Institution en cours de création ; modification indisponible.")
-        failed_provisioning = PROVISIONING_FAILURE_MARKER in (tenant.public_config or {})
+        current_public_config = tenant.public_config or {}
+        if "public_config" in update_data:
+            replacement = update_data["public_config"]
+            if "web_enabled" in replacement and (
+                type(replacement["web_enabled"]) is not bool
+                or replacement["web_enabled"] != (current_public_config.get("web_enabled") is True)
+            ):
+                raise TenantLifecycleBusyError(
+                    "Utilisez la commande de publication dédiée pour modifier le chat web."
+                )
+            # Replacing unrelated settings must not implicitly remove the web
+            # publication flag. This decision is made under the tenant row lock.
+            replacement = {key: value for key, value in replacement.items() if key != "web_enabled"}
+            if "web_enabled" in current_public_config:
+                replacement["web_enabled"] = current_public_config["web_enabled"]
+            update_data["public_config"] = replacement
+        failed_provisioning = PROVISIONING_FAILURE_MARKER in current_public_config
         if failed_provisioning and update_data.get("status") == TenantStatus.active:
             raise TenantLifecycleBusyError("Création incomplète : une vérification technique est nécessaire avant activation.")
         if failed_provisioning and "public_config" in update_data:

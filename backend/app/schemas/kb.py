@@ -2,9 +2,10 @@
 
 import uuid
 from datetime import date, datetime
+from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_serializer, field_validator
 
 from app.core.ingestion_errors import public_ingestion_error
 from app.models.enums import KBDocumentStatus
@@ -39,6 +40,32 @@ class KBDocumentUpdate(BaseModel):
     expires_at: date | None = None
 
 
+class KBDocumentAIReviewRequest(BaseModel):
+    """A validator explicitly reviewed the file and approved named uses."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirmed: Literal[True]
+    file_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    provider: Literal["gemini"]
+    allow_embedding: bool = Field(strict=True)
+    allow_generation: bool = Field(strict=True)
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def strict_confirmation(cls, value: object) -> object:
+        if value is not True:
+            raise ValueError("La confirmation explicite est requise.")
+        return value
+
+    @field_validator("allow_generation")
+    @classmethod
+    def require_some_purpose(cls, value: bool, info: ValidationInfo) -> bool:
+        if not value and not info.data.get("allow_embedding"):
+            raise ValueError("Sélectionnez au moins une finalité.")
+        return value
+
+
 class KBDocumentValidationRequest(BaseModel):
     """Explicit human approval required before a document is indexed."""
 
@@ -48,6 +75,7 @@ class KBDocumentValidationRequest(BaseModel):
     source_reference: str = Field(..., min_length=1, max_length=500)
     source_version: str = Field(..., min_length=1, max_length=100)
     external_ai_authorized: bool = Field(..., strict=True)
+    reviewed_file_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     published_at: date | None = None
     source_url: str | None = Field(default=None, max_length=1000)
     expires_at: date | None = None

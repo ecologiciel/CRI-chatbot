@@ -19,16 +19,32 @@ from arq.connections import RedisSettings
 from sqlalchemy import or_, select
 
 from app.core.config import get_settings
-from app.core.exceptions import IngestionError
+from app.core.exceptions import IngestionError, ResourceNotFoundError
 from app.core.ingestion_errors import MALWARE
 from app.models.enums import KBDocumentStatus
 from app.models.kb import KBDocument
 from app.scripts.worker_heartbeat import heartbeat_key
 from app.services.antivirus import MalwareDetectedError
+from app.services.rag.ai_authorization import has_ingestion_grant
 from app.services.rag.extractors import extract_document
 from app.services.rag.remote_extraction import extract_remotely
 
 logger = structlog.get_logger()
+
+
+async def _extract_approved_file(data: bytes, filename: str):
+    """Allow the isolated Compose extractor, not arbitrary external URLs.
+
+    The extractor service and Docker network are part of this deployment's
+    trusted infrastructure. Other endpoints require a separate authorization
+    and must not receive document bytes under the Gemini grant.
+    """
+    service_url = get_settings().extraction_service_url
+    if not service_url:
+        return extract_document(data, filename)
+    if service_url.rstrip("/") != "http://extractor:8080":
+        raise IngestionError("External document extraction is not authorized")
+    return await extract_remotely(data, filename, "http://extractor:8080")
 
 
 async def _mark_document_error(
@@ -120,8 +136,8 @@ async def ingest_document_task(
     Returns:
         dict with status, chunk_count, duration_s.
     """
-    from app.core.minio import get_object_bytes
     from app.core.tenant import TenantResolver
+    from app.services.rag.ai_authorization import authorized_document_for_ingestion
     from app.services.rag.ingestion import get_ingestion_service
 
     start = time.monotonic()
@@ -132,45 +148,25 @@ async def ingest_document_task(
         # 1. Resolve tenant
         tenant = await TenantResolver.from_slug(tenant_slug)
 
-        # 2. Fetch document record
-        async with tenant.db_session() as session:
-            result = await session.execute(select(KBDocument).where(KBDocument.id == doc_uuid))
-            doc = result.scalar_one_or_none()
+        async with authorized_document_for_ingestion(tenant, doc_uuid) as (doc, file_bytes):
+            from app.services.antivirus import scan_document
 
-        if doc is None:
-            log.warning("document_not_found")
-            return {"status": "not_found"}
-
-        if not doc.file_path:
-            log.warning("document_has_no_file")
-            return {"status": "no_file"}
-
-        # 3. Download from MinIO
-        file_bytes = await get_object_bytes(tenant.minio_bucket, doc.file_path)
-
-        from app.services.antivirus import scan_document
-
-        await scan_document(file_bytes)
-
-        # 4. Extract text
-        filename = doc.file_path.rsplit("/", 1)[-1] if "/" in doc.file_path else doc.file_path
-        settings = get_settings()
-        extracted = (
-            await extract_remotely(file_bytes, filename, settings.extraction_service_url)
-            if settings.extraction_service_url
-            else extract_document(file_bytes, filename)
-        )
-
-        # 5. Run ingestion pipeline
-        service = get_ingestion_service()
-        chunk_count = await service.ingest_document(
-            tenant, doc_uuid, extracted.text, doc.title, pages=extracted.pages
-        )
+            await scan_document(file_bytes)
+            assert doc.file_path is not None
+            filename = doc.file_path.rsplit("/", 1)[-1] if "/" in doc.file_path else doc.file_path
+            extracted = await _extract_approved_file(file_bytes, filename)
+            service = get_ingestion_service()
+            chunk_count = await service.ingest_document(
+                tenant, doc_uuid, extracted.text, doc.title, pages=extracted.pages
+            )
 
         duration = round(time.monotonic() - start, 1)
         log.info("ingestion_complete", chunk_count=chunk_count, duration_s=duration)
         return {"status": "ok", "chunk_count": chunk_count, "duration_s": duration}
 
+    except ResourceNotFoundError:
+        log.info("document_not_found")
+        return {"status": "not_found"}
     except MalwareDetectedError:
         log.warning("ingestion_rejected_by_antivirus")
         await _mark_document_error(tenant_slug, doc_uuid, threat=True)
@@ -199,8 +195,8 @@ async def reindex_document_task(
     Returns:
         dict with status, chunk_count, duration_s.
     """
-    from app.core.minio import get_object_bytes
     from app.core.tenant import TenantResolver
+    from app.services.rag.ai_authorization import authorized_document_for_ingestion
     from app.services.rag.ingestion import get_ingestion_service
 
     start = time.monotonic()
@@ -210,45 +206,25 @@ async def reindex_document_task(
     try:
         tenant = await TenantResolver.from_slug(tenant_slug)
 
-        # Fetch document
-        async with tenant.db_session() as session:
-            result = await session.execute(select(KBDocument).where(KBDocument.id == doc_uuid))
-            doc = result.scalar_one_or_none()
+        async with authorized_document_for_ingestion(tenant, doc_uuid) as (doc, file_bytes):
+            from app.services.antivirus import scan_document
 
-        if doc is None:
-            log.warning("document_not_found")
-            return {"status": "not_found"}
-
-        if not doc.file_path:
-            log.warning("document_has_no_file")
-            return {"status": "no_file"}
-
-        # Download from MinIO
-        file_bytes = await get_object_bytes(tenant.minio_bucket, doc.file_path)
-
-        from app.services.antivirus import scan_document
-
-        await scan_document(file_bytes)
-
-        # Extract text
-        filename = doc.file_path.rsplit("/", 1)[-1] if "/" in doc.file_path else doc.file_path
-        settings = get_settings()
-        extracted = (
-            await extract_remotely(file_bytes, filename, settings.extraction_service_url)
-            if settings.extraction_service_url
-            else extract_document(file_bytes, filename)
-        )
-
-        # Reindex (delete old chunks + re-ingest)
-        service = get_ingestion_service()
-        chunk_count = await service.reindex_document(
-            tenant, doc_uuid, extracted.text, doc.title, pages=extracted.pages
-        )
+            await scan_document(file_bytes)
+            assert doc.file_path is not None
+            filename = doc.file_path.rsplit("/", 1)[-1] if "/" in doc.file_path else doc.file_path
+            extracted = await _extract_approved_file(file_bytes, filename)
+            service = get_ingestion_service()
+            chunk_count = await service.reindex_document(
+                tenant, doc_uuid, extracted.text, doc.title, pages=extracted.pages
+            )
 
         duration = round(time.monotonic() - start, 1)
         log.info("reindex_complete", chunk_count=chunk_count, duration_s=duration)
         return {"status": "ok", "chunk_count": chunk_count, "duration_s": duration}
 
+    except ResourceNotFoundError:
+        log.info("document_not_found")
+        return {"status": "not_found"}
     except MalwareDetectedError:
         log.warning("reindex_rejected_by_antivirus")
         await _mark_document_error(tenant_slug, doc_uuid, threat=True)
@@ -271,6 +247,7 @@ async def _recover_tenant_documents(ctx: dict, tenant, cutoff: datetime) -> int:
                 KBDocument.validated_at.is_not(None),
                 KBDocument.validated_by.is_not(None),
                 KBDocument.file_path.is_not(None),
+                has_ingestion_grant(),
                 or_(KBDocument.expires_at.is_(None), KBDocument.expires_at >= date.today()),
             )
             .order_by(KBDocument.updated_at)

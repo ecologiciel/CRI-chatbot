@@ -10,6 +10,8 @@ import uuid
 from datetime import date, datetime
 
 from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     Enum,
@@ -93,6 +95,31 @@ class KBDocument(UUIDMixin, TimestampMixin, Base):
 
     def __repr__(self) -> str:
         return f"<KBDocument title={self.title!r} status={self.status.value}>"
+
+
+class KBDocumentAIGrant(Base):
+    """Most recent explicit, content-bound grant; absent means unreviewed."""
+
+    __tablename__ = "kb_document_ai_grants"
+    __table_args__ = (
+        CheckConstraint("file_sha256 ~ '^[0-9a-f]{64}$'", name="ck_kb_ai_grant_sha256"),
+        CheckConstraint("provider ~ '^[a-z0-9][a-z0-9_-]{0,63}$'", name="ck_kb_ai_grant_provider"),
+        CheckConstraint("allow_embedding OR allow_generation", name="ck_kb_ai_grant_purpose"),
+        CheckConstraint("revoked_at IS NULL OR revoked_at >= reviewed_at", name="ck_kb_ai_grant_revocation"),
+        CheckConstraint("index_version IS NULL OR index_version > 0", name="ck_kb_ai_grant_index_version"),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("kb_documents.id", ondelete="CASCADE"), primary_key=True
+    )
+    file_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    allow_embedding: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    allow_generation: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    reviewed_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    index_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class KBChunk(UUIDMixin, TimestampMixin, Base):

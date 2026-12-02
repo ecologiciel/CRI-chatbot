@@ -1,5 +1,6 @@
 """Provision two tenants via authenticated HTTP on disposable real services."""
 import asyncio
+import hashlib
 import os
 import uuid
 from contextlib import ExitStack
@@ -20,7 +21,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.main import app
 from app.models.admin import Admin
 from app.models.enums import AdminRole
-from app.models.kb import KBDocument
+from app.models.kb import KBDocument, KBDocumentAIGrant
 from app.models.tenant_key import TenantKey
 from app.services.auth.jwt import JWTManager
 from app.services.auth.session_manager import SessionManager
@@ -32,7 +33,7 @@ pytestmark = pytest.mark.skipif(not DB_URL or not REDIS_URL, reason="requires di
 
 
 @pytest.mark.asyncio
-async def test_http_creates_isolated_institution_resources():
+async def test_http_creates_isolated_institution_resources(tmp_path):
     database = make_url(DB_URL)
     if database.host != "fixture-db" or not database.database.startswith("ragtest_"):
         raise RuntimeError("Refusing non-fixture PostgreSQL")
@@ -50,8 +51,9 @@ async def test_http_creates_isolated_institution_resources():
     slugs = ("alpha" + suffix, "bravo" + suffix)
     tenant_ids = []
     try:
+        from app.services.auth.service import AuthService
         async with factory() as session:
-            session.add(Admin(id=admin_id, email=f"{admin_id}@example.invalid", password_hash="fixture",
+            session.add(Admin(id=admin_id, email=f"{admin_id}@example.com", password_hash=AuthService.hash_password("Fixture-Super-Password-42!"),
                               full_name="Fixture", role=AdminRole.super_admin, tenant_id=None,
                               is_active=True))
             await session.commit()
@@ -63,6 +65,7 @@ async def test_http_creates_isolated_institution_resources():
             stack.enter_context(patch("app.core.tenant.get_session_factory", return_value=factory))
             stack.enter_context(patch("app.api.v1.admins.get_session_factory", return_value=factory))
             stack.enter_context(patch("app.api.v1.tenant.get_session_factory", return_value=factory))
+            stack.enter_context(patch("app.api.v1.tenant.get_qdrant", return_value=qdrant))
             stack.enter_context(patch("app.api.v1.public_chat.get_session_factory", return_value=factory))
             stack.enter_context(patch("app.api.v1.public_chat.get_redis", return_value=redis))
             stack.enter_context(patch("app.services.auth.service.get_session_factory", return_value=factory))
@@ -74,6 +77,7 @@ async def test_http_creates_isolated_institution_resources():
             stack.enter_context(patch("app.services.tenant.provisioning.get_qdrant", return_value=qdrant))
             stack.enter_context(patch("app.services.tenant.provisioning.get_minio", return_value=minio))
             stack.enter_context(patch("app.api.v1.kb.get_minio", return_value=minio))
+            stack.enter_context(patch("app.core.minio.get_minio", return_value=minio))
             stack.enter_context(patch("app.api.v1.kb.get_arq_pool", return_value=queue))
             stack.enter_context(patch("app.api.v1.kb.scan_document", AsyncMock()))
             stack.enter_context(patch("app.core.audit_middleware._fire_audit", AsyncMock(return_value=True)))
@@ -100,6 +104,11 @@ async def test_http_creates_isolated_institution_resources():
                     "name": "Duplicate", "slug": slugs[0], "region": "Fixture",
                 })
                 assert duplicate.status_code == 409
+                # An empty institution is not ready for public chat.
+                for tenant_id in tenant_ids:
+                    premature = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", headers=headers,
+                                                   json={"enabled": True})
+                    assert premature.status_code == 409
                 # Create tenant-bound accounts through the real admin endpoint.
                 emails = [f"fixture{suffix}{i}@example.com" for i in (0, 1)]
                 password = "Fixture-Password-42!"
@@ -163,7 +172,8 @@ async def test_http_creates_isolated_institution_resources():
                         document_ids.append(document_id)
                         approved = await client.post(f"/api/v1/kb/documents/{document_id}/validate", headers=scoped,
                             json={"source_authority": "Fixture", "source_reference": "Ref", "source_version": "v1",
-                                  "external_ai_authorized": True, "source_url": f"https://example.com/fixture/{index}"})
+                                  "external_ai_authorized": True, "source_url": f"https://example.com/fixture/{index}",
+                                  "reviewed_file_sha256": hashlib.sha256(f"Synthetic source uniquely for institution {index}".encode()).hexdigest()})
                         assert approved.status_code == 202, approved.text
                     from app.core.tenant import TenantContext
                     tenants = [TenantContext(tenant_ids[i], slugs[i], "Fixture", "active", None) for i in (0, 1)]
@@ -174,6 +184,9 @@ async def test_http_creates_isolated_institution_resources():
                                 async with tenant.db_session() as session:
                                     document = await session.get(KBDocument, uuid.UUID(document_id))
                                     states.append(document.status.value)
+                                    if document.status.value == "indexed":
+                                        grant = await session.get(KBDocumentAIGrant, uuid.UUID(document_id))
+                                        assert grant and grant.index_version == document.active_index_version
                             if states == ["indexed", "indexed"]:
                                 return
                             if "error" in states:
@@ -189,13 +202,92 @@ async def test_http_creates_isolated_institution_resources():
                             found = await retrieval.retrieve(tenant, "question", language="fr")
                             assert [chunk.document_id for chunk in found.chunks] == [document_ids[i]]
                             assert f"institution {i}" in found.chunks[0].content
+                        async with tenants[0].db_session() as session:
+                            grant = await session.get(KBDocumentAIGrant, uuid.UUID(document_ids[0]))
+                            original_version = grant.index_version
+                            grant.index_version = original_version + 1
+                        assert not (await retrieval.retrieve(tenants[0], "question", language="fr")).chunks
+                        assert (await retrieval.retrieve(tenants[1], "question", language="fr")).chunks
+                        async with tenants[0].db_session() as session:
+                            grant = await session.get(KBDocumentAIGrant, uuid.UUID(document_ids[0]))
+                            grant.index_version = original_version
+                            grant.allow_generation = False
+                        assert not (await retrieval.retrieve(tenants[0], "question", language="fr")).chunks
+                        async with tenants[0].db_session() as session:
+                            grant = await session.get(KBDocumentAIGrant, uuid.UUID(document_ids[0]))
+                            grant.allow_generation = True
+                            from datetime import UTC, datetime
+                            grant.revoked_at = datetime.now(UTC)
+                        assert not (await retrieval.retrieve(tenants[0], "question", language="fr")).chunks
+                        async with tenants[0].db_session() as session:
+                            grant = await session.get(KBDocumentAIGrant, uuid.UUID(document_ids[0]))
+                            grant.revoked_at = None
                         await _check_evaluation_eligibility(tenants[0], document_ids[0])
                         await _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs, retrieval)
+                    await _check_real_bootstrap(tmp_path, admin_id, queue, retrieval)
     finally:
         await queue.aclose()
         await qdrant.close()
         await redis.aclose()
         await engine.dispose()
+
+
+async def _check_real_bootstrap(tmp_path, admin_id, queue, retrieval):
+    """Actual bootstrap against the ASGI app and disposable storage services."""
+    import json
+    from app.scripts import import_onssa_demo as bootstrap
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    raw = "- Collecté le : 2026-01-02\nDocument fictif pour le test.\n".encode()
+    (corpus / "fixture.md").write_bytes(raw)
+    (tmp_path / "manifest.json").write_text(json.dumps({"source_authority": "Fixture", "sources": [{
+        "title": "Source initialisation fictive", "slug": "fixture", "category": "test", "language": "fr",
+        "url": "https://example.invalid/source"}]}), encoding="utf-8")
+    environment = {"DEMO_API_URL": "http://test", "DEMO_CORPUS_DIR": str(tmp_path),
+                   "DEMO_ADMIN_EMAIL": f"{admin_id}@example.com", "DEMO_ADMIN_PASSWORD": "Fixture-Super-Password-42!",
+                   "DEMO_TENANT_ADMIN_EMAIL": f"tenant-{admin_id}@example.com",
+                   "DEMO_TENANT_ADMIN_PASSWORD": "Fixture-Tenant-Password-42!", "DEMO_IMPORT_ONSSA_CORPUS": "true",
+                   "DEMO_AUTHORIZE_EXTERNAL_AI": "true"}
+    original_client = AsyncClient
+    def fixture_client(**kwargs):
+        return original_client(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), **kwargs)
+    with patch.dict(os.environ, environment), patch.object(bootstrap.httpx, "AsyncClient", fixture_client):
+        assert await bootstrap.main() == 0
+        queued_once = await queue.queued_jobs()
+        assert len(queued_once) == 1
+        assert await bootstrap.main() == 0
+        queued_twice = await queue.queued_jobs()
+        assert len(queued_twice) == 1
+        assert queued_twice[0].job_id == queued_once[0].job_id
+    async with original_client(transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test") as public:
+        assert (await public.post("/api/v1/public/onssa/session")).status_code == 404
+    from app.core.tenant import TenantResolver
+    tenant = await TenantResolver.from_slug("onssa")
+    async with tenant.db_session() as session:
+        docs = (await session.execute(select(KBDocument))).scalars().all()
+        assert len(docs) == 1 and docs[0].status.value == "pending"
+        grant = await session.get(KBDocumentAIGrant, docs[0].id)
+        assert grant and grant.file_sha256 == hashlib.sha256(raw).hexdigest()
+        assert grant.allow_embedding and grant.allow_generation
+        document_id = docs[0].id
+    if os.getenv("TEST_FIXTURE_BOOTSTRAP") == "1":
+        await queue.set("fixture:bootstrap-ready", "1", ex=90)
+        async def wait_until_indexed():
+            while True:
+                async with tenant.db_session() as session:
+                    document = await session.get(KBDocument, document_id)
+                    grant = await session.get(KBDocumentAIGrant, document_id)
+                    if document.status.value == "indexed":
+                        assert document.chunk_count > 0
+                        assert grant.index_version == document.active_index_version
+                        return
+                    if document.status.value == "error":
+                        raise AssertionError("Bootstrap fixture indexing failed")
+                await asyncio.sleep(0.2)
+        await asyncio.wait_for(wait_until_indexed(), timeout=60)
+        found = await retrieval.retrieve(tenant, "Question fictive", language="fr")
+        assert [chunk.document_id for chunk in found.chunks] == [str(document_id)]
+        assert "Document fictif" in found.chunks[0].content
 
 
 async def _check_evaluation_eligibility(tenant, document_id):
@@ -227,12 +319,12 @@ async def _check_evaluation_eligibility(tenant, document_id):
 async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs, retrieval):
     # Publish explicitly; a fresh institution is not public by default.
     assert (await client.post(f"/api/v1/public/{slugs[0]}/session")).status_code == 404
-    denied = await client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=tenant_headers,
-                                json={"public_config": {"web_enabled": True}})
+    denied = await client.patch(f"/api/v1/tenants/{tenant_ids[0]}/demo-publication", headers=tenant_headers,
+                                json={"enabled": True})
     assert denied.status_code == 403
     for tenant_id in tenant_ids:
-        enabled = await client.patch(f"/api/v1/tenants/{tenant_id}", headers=headers,
-            json={"public_config": {"web_enabled": True}})
+        enabled = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", headers=headers,
+            json={"enabled": True})
         assert enabled.status_code == 200
     from app.schemas.ai import GeminiResponse
     from app.services.ai.language import LanguageDetectionService
@@ -304,6 +396,7 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 reply = await public.post(f"/api/v1/public/{slug}/messages", json={"message": "Quelle est la source ?", "language": "fr"})
                 assert reply.status_code == 200, reply.text
                 assert reply.json()["answer"] == f"Réponse fixture {i}"
+                assert "source_content_hashes" not in reply.json()
                 assert [source["title"] for source in reply.json()["sources"]] == [f"Source fixture {i}"]
                 assert [source["url"] for source in reply.json()["sources"]] == [f"https://example.com/fixture/{i}"]
             from app.core.tenant import TenantContext
@@ -313,15 +406,26 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             async with context.db_session() as session:
                 source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
                 source.title = "Source fixture 0 private@example.com"
+                original_version = source.source_version
+                original_authority = source.source_authority
+                source.source_version = "Version de synthèse private@example.com"
+                source.source_authority = "Institution 0612345678"
             private_title = await public.post(f"/api/v1/public/{slugs[0]}/messages",
                 json={"message": "Quelle est la source ?", "language": "fr"})
             assert private_title.status_code == 200
             assert private_title.json()["answer"] == "Réponse fixture 0"
             assert private_title.json()["sources"]
             assert "private@example.com" not in str(private_title.json()["sources"])
+            public_source = private_title.json()["sources"][0]
+            assert "Version de synthèse" in public_source["version"]
+            assert "Institution" in public_source["authority"]
+            assert "0612345678" not in str(public_source)
+            assert "document_id" not in public_source
             async with context.db_session() as session:
                 source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0 private@example.com"))
                 source.title = "Source fixture 0"
+                source.source_version = original_version
+                source.source_authority = original_authority
             async with context.db_session() as session:
                 source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
                 original_url = source.source_url
@@ -396,20 +500,21 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             # already received the synthetic request, but its result must not
             # be published after the disabling update commits.
             from sqlalchemy import func
+
+            from app.api.v1.public_chat import _public_delivery_guard
             from app.models.conversation import Message
             from app.models.enums import MessageDirection
-            from app.api.v1.public_chat import _public_delivery_guard
             # A configuration update cannot commit while a response is in its
             # final guarded publication section; release both before testing
             # the inverse order (disable while generation is in progress).
             async with _public_delivery_guard(context):
-                update = asyncio.create_task(client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=headers,
-                    json={"public_config": {"web_enabled": False}}))
+                update = asyncio.create_task(client.patch(f"/api/v1/tenants/{tenant_ids[0]}/demo-publication", headers=headers,
+                    json={"enabled": False}))
                 await asyncio.sleep(0.2)
                 assert not update.done()
             assert (await asyncio.wait_for(update, timeout=10)).status_code == 200
-            assert (await client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=headers,
-                json={"public_config": {"web_enabled": True}})).status_code == 200
+            assert (await client.patch(f"/api/v1/tenants/{tenant_ids[0]}/demo-publication", headers=headers,
+                json={"enabled": True})).status_code == 200
             # A source that becomes ineligible while the provider is running
             # must not support a delivered answer or appear as a citation.
             from app.models.enums import KBDocumentStatus
@@ -449,12 +554,131 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             async with context.db_session() as session:
                 source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
                 source.source_url = old_url
+            # The provider is paused after reading the original passage. A
+            # concurrent same-version text update must invalidate delivery.
+            from app.models.kb import KBChunk
+            generation_started.clear()
+            finish_generation.clear()
+            content_turn = asyncio.create_task(public.post(f"/api/v1/public/{slugs[0]}/messages",
+                json={"message": "Quelle est la source ? PAUSE_TEST", "language": "fr"}))
+            try:
+                await asyncio.wait_for(generation_started.wait(), timeout=10)
+                async with context.db_session() as session:
+                    chunk = await session.scalar(select(KBChunk).join(KBDocument).where(KBDocument.title == "Source fixture 0"))
+                    original_content = chunk.content
+                    chunk.content = "Contenu fictif modifié pendant la génération."
+            finally:
+                finish_generation.set()
+            changed_content = await asyncio.wait_for(content_turn, timeout=10)
+            assert changed_content.status_code == 200
+            assert changed_content.json()["answer"] != "Réponse fixture 0"
+            assert changed_content.json()["sources"] == []
+            async with context.db_session() as session:
+                chunk = await session.scalar(select(KBChunk).join(KBDocument).where(KBDocument.title == "Source fixture 0"))
+                chunk.content = original_content
             # A concurrent metadata update cannot commit after the final
             # source check but before the delivery decision is complete.
             from app.api.v1.public_chat import _public_source_guard
             found = await retrieval.retrieve(context, "question", language="fr")
             guarded_result = {"chunk_ids": [chunk.chunk_id for chunk in found.chunks],
-                              "sources": GenerationService._build_sources(found.chunks)}
+                              "sources": GenerationService._build_sources(found.chunks),
+                              "source_content_hashes": {chunk.chunk_id: hashlib.sha256(chunk.content.encode()).hexdigest() for chunk in found.chunks}}
+            from app.services.rag.delivery_guard import source_delivery_guard
+            async with source_delivery_guard(context, guarded_result) as valid:
+                assert valid
+            altered_page = {**guarded_result, "sources": [{**guarded_result["sources"][0], "page_numbers": [999]}]}
+            async with source_delivery_guard(context, altered_page) as valid:
+                assert not valid
+            altered_section = {**guarded_result, "sources": [{**guarded_result["sources"][0], "section_path": ["Inventée"]}]}
+            async with source_delivery_guard(context, altered_section) as valid:
+                assert not valid
+            duplicate_source = {**guarded_result, "sources": guarded_result["sources"] * 2}
+            async with source_delivery_guard(context, duplicate_source) as valid:
+                assert not valid
+            duplicate_chunk = {**guarded_result, "chunk_ids": guarded_result["chunk_ids"] * 2}
+            async with source_delivery_guard(context, duplicate_chunk) as valid:
+                assert not valid
+            # A single answer may cite two documents and several passages from
+            # the second. An omitted citation or misleading combined page or
+            # section must fail even though all passages individually exist.
+            from datetime import datetime, timezone
+            from app.schemas.rag import RetrievedChunk
+            second_id, point_a, point_b = uuid.uuid4(), str(uuid.uuid4()), str(uuid.uuid4())
+            now = datetime.now(timezone.utc)
+            async with context.db_session() as session:
+                session.add(KBDocument(id=second_id, title="Seconde source fictive", status=KBDocumentStatus.indexed,
+                    language="fr", source_authority="Fixture", source_reference="Ref 2", source_version="v1",
+                    source_url="https://example.com/second", validated_at=now, validated_by=uuid.uuid4(), active_index_version=1))
+                await session.flush()
+                session.add(KBDocumentAIGrant(document_id=second_id, file_sha256="a" * 64, provider="gemini",
+                    allow_embedding=True, allow_generation=True, reviewed_by=uuid.uuid4(), reviewed_at=now, index_version=1))
+                for index, point, page in ((0, point_a, 2), (1, point_b, 3)):
+                    session.add(KBChunk(document_id=second_id, index_version=1, chunk_index=index,
+                        content=f"passage fictif {index}", qdrant_point_id=point,
+                        metadata_={"page_numbers": [page], "section_path": ["Titre", f"Partie {index}"]}))
+            meta = {"title": "Seconde source fictive", "source_authority": "Fixture", "source_reference": "Ref 2",
+                    "source_version": "v1", "source_url": "https://example.com/second", "language": "fr"}
+            extra = [RetrievedChunk(chunk_id=point, document_id=str(second_id), content=f"passage fictif {index}", score=0.8,
+                                    metadata={**meta, "page_numbers": [page], "section_path": ["Titre", f"Partie {index}"]})
+                     for index, point, page in ((0, point_a, 2), (1, point_b, 3))]
+            combined_chunks = found.chunks + extra
+            combined = {"chunk_ids": [chunk.chunk_id for chunk in combined_chunks],
+                        "sources": GenerationService._build_sources(combined_chunks),
+                        "source_content_hashes": {chunk.chunk_id: hashlib.sha256(chunk.content.encode()).hexdigest() for chunk in combined_chunks}}
+            assert combined["sources"][1]["page_numbers"] == [2, 3]
+            assert combined["sources"][1]["section_path"] == ["Titre"]
+            async with source_delivery_guard(context, combined) as valid:
+                assert valid
+            async with source_delivery_guard(context, {**combined, "sources": combined["sources"][:1]}) as valid:
+                assert not valid
+            forged = [combined["sources"][0], {**combined["sources"][1], "page_numbers": [2]}]
+            async with source_delivery_guard(context, {**combined, "sources": forged}) as valid:
+                assert not valid
+            async with context.db_session() as session:
+                changed_chunk = await session.scalar(select(KBChunk).where(KBChunk.qdrant_point_id == point_a))
+                changed_chunk.content = "contenu modifié sans changer la version"
+            async with source_delivery_guard(context, combined) as valid:
+                assert not valid
+            # The supervised-learning proposal uses the same authorization
+            # lock: revocation must wait for the in-flight provider call and
+            # any later proposal must refuse the now-revoked source.
+            from types import SimpleNamespace
+            from app.core.exceptions import ValidationError
+            from app.models.feedback import UnansweredQuestion
+            from app.models.enums import UnansweredStatus
+            from app.services.learning.service import SupervisedLearningService
+            from app.services.rag.ai_authorization import revoke_document_ai_grant
+            question_id = uuid.uuid4()
+            async with context.db_session() as session:
+                session.add(UnansweredQuestion(id=question_id, question="Question fictive", language="fr",
+                                               status=UnansweredStatus.pending))
+            proposal_started, proposal_release = asyncio.Event(), asyncio.Event()
+            async def make_proposal(**_kwargs):
+                proposal_started.set()
+                await asyncio.wait_for(proposal_release.wait(), timeout=10)
+                return "Proposition fictive"
+            fake_gemini = SimpleNamespace(generate_simple=AsyncMock(side_effect=make_proposal))
+            fake_retrieval = SimpleNamespace(retrieve=AsyncMock(return_value=SimpleNamespace(chunks=found.chunks)))
+            learning = SupervisedLearningService(MagicMock(), fake_gemini, fake_retrieval, MagicMock(),
+                                                  SimpleNamespace(log_action=AsyncMock()))
+            proposal_task = asyncio.create_task(learning.generate_ai_proposal(context, question_id))
+            try:
+                await asyncio.wait_for(proposal_started.wait(), timeout=10)
+                revoke_proposal = asyncio.create_task(revoke_document_ai_grant(context, uuid.UUID(found.chunks[0].document_id), uuid.uuid4()))
+                await asyncio.sleep(0.2)
+                assert not revoke_proposal.done()
+            finally:
+                proposal_release.set()
+            assert (await asyncio.wait_for(proposal_task, timeout=10)).proposed_answer == "Proposition fictive"
+            assert await asyncio.wait_for(revoke_proposal, timeout=10)
+            with pytest.raises(ValidationError):
+                await learning.generate_ai_proposal(context, question_id)
+            assert fake_gemini.generate_simple.await_count == 1
+            async with context.db_session() as session:
+                grant = await session.get(KBDocumentAIGrant, uuid.UUID(found.chunks[0].document_id))
+                doc = await session.get(KBDocument, uuid.UUID(found.chunks[0].document_id))
+                grant.revoked_at = None
+                grant.index_version = doc.active_index_version
             async def change_metadata():
                 async with context.db_session() as session:
                     row = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
@@ -470,6 +694,23 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             async with context.db_session() as session:
                 row = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
                 row.source_url = old_url
+            # A revocation either precedes the delivery check or waits for
+            # an already-started delivery; never allow a stale citation after it.
+            from app.services.rag.ai_authorization import revoke_document_ai_grant
+            source_id = uuid.UUID(found.chunks[0].document_id)
+            async with source_delivery_guard(context, guarded_result) as valid:
+                assert valid
+                revoke = asyncio.create_task(revoke_document_ai_grant(context, source_id, uuid.uuid4()))
+                await asyncio.sleep(0.2)
+                assert not revoke.done()
+            assert await asyncio.wait_for(revoke, timeout=10)
+            async with source_delivery_guard(context, guarded_result) as valid:
+                assert not valid
+            async with context.db_session() as session:
+                grant = await session.get(KBDocumentAIGrant, source_id)
+                doc = await session.get(KBDocument, source_id)
+                grant.revoked_at = None
+                grant.index_version = doc.active_index_version
             generation_started.clear()
             finish_generation.clear()
             async with context.db_session() as session:
@@ -478,8 +719,8 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 json={"message": "Quelle est la source ? PAUSE_TEST", "language": "fr"}))
             try:
                 await asyncio.wait_for(generation_started.wait(), timeout=10)
-                disabled = await client.patch(f"/api/v1/tenants/{tenant_ids[0]}", headers=headers,
-                    json={"public_config": {"web_enabled": False}})
+                disabled = await client.patch(f"/api/v1/tenants/{tenant_ids[0]}/demo-publication", headers=headers,
+                    json={"enabled": False})
                 assert disabled.status_code == 200
             finally:
                 finish_generation.set()

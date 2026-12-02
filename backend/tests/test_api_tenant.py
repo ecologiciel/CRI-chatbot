@@ -653,3 +653,150 @@ class TestDeleteTenantEndpoint:
             app.dependency_overrides.pop(get_current_admin, None)
 
         assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_demo_publication_changes_only_switch_and_audits(enabled):
+    tenant_id = uuid.uuid4()
+    tenant = _make_tenant_orm(id=tenant_id, public_config={"web_enabled": not enabled, "disclaimer": "keep", "custom": "keep"})
+    app.dependency_overrides[get_current_admin] = lambda: _make_super_admin_payload()
+    factory, session = _mock_session_factory(result_value=tenant)
+    try:
+        with patch("app.api.v1.tenant.get_session_factory", return_value=factory), \
+             patch("app.api.v1.tenant.set_tenant_search_path", new_callable=AsyncMock), \
+             patch("app.api.v1.tenant.get_qdrant"), \
+             patch("app.services.rag.publication_readiness.has_retrievable_vector", new_callable=AsyncMock, return_value=True):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", json={"enabled": enabled})
+    finally:
+        app.dependency_overrides.pop(get_current_admin, None)
+    assert response.status_code == 200
+    assert tenant.public_config == {"web_enabled": enabled, "disclaimer": "keep", "custom": "keep"}
+    session.commit.assert_awaited_once()
+    assert session.add.call_count == 1
+    assert session.add.call_args.args[0].details == {"fields": ["public_config.web_enabled"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,config", [
+    (TenantStatus.inactive, {}),
+    (TenantStatus.provisioning, {}),
+    (TenantStatus.active, {"_provisioning_failed": True}),
+])
+async def test_demo_publication_cannot_enable_incomplete_or_inactive_tenant(status, config):
+    tenant_id = uuid.uuid4()
+    tenant = _make_tenant_orm(id=tenant_id, status=status, public_config=config)
+    app.dependency_overrides[get_current_admin] = lambda: _make_super_admin_payload()
+    factory, session = _mock_session_factory(result_value=tenant)
+    try:
+        with patch("app.api.v1.tenant.get_session_factory", return_value=factory):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", json={"enabled": True})
+    finally:
+        app.dependency_overrides.pop(get_current_admin, None)
+    assert response.status_code == 409
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_demo_publication_requires_super_admin():
+    tenant_id = uuid.uuid4()
+    app.dependency_overrides[get_current_admin] = lambda: _make_tenant_admin_payload(tenant_id)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", json={"enabled": True})
+    finally:
+        app.dependency_overrides.pop(get_current_admin, None)
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{"enabled": "true"}, {"enabled": True, "other": 1}, {}])
+async def test_demo_publication_rejects_invalid_input(body):
+    tenant_id = uuid.uuid4()
+    app.dependency_overrides[get_current_admin] = lambda: _make_super_admin_payload()
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", json=body)
+    finally:
+        app.dependency_overrides.pop(get_current_admin, None)
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body,expected_status,expected_config", [
+    ({"disclaimer": "new"}, 200, {"web_enabled": True, "disclaimer": "new"}),
+    ({"web_enabled": True, "disclaimer": "new"}, 200, {"web_enabled": True, "disclaimer": "new"}),
+    ({"web_enabled": False, "disclaimer": "stale"}, 409, {"web_enabled": True, "disclaimer": "current"}),
+    ({"web_enabled": "true"}, 409, {"web_enabled": True, "disclaimer": "current"}),
+])
+async def test_generic_update_cannot_change_publication(body, expected_status, expected_config):
+    tenant_id = uuid.uuid4()
+    tenant = _make_tenant_orm(id=tenant_id, public_config={"web_enabled": True, "disclaimer": "current"})
+    app.dependency_overrides[get_current_admin] = lambda: _make_super_admin_payload()
+    factory, session = _mock_session_factory(result_value=tenant)
+    try:
+        with patch("app.api.v1.tenant.get_session_factory", return_value=factory):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.patch(f"/api/v1/tenants/{tenant_id}", json={"public_config": body})
+    finally:
+        app.dependency_overrides.pop(get_current_admin, None)
+    assert response.status_code == expected_status
+    assert tenant.public_config == expected_config
+    if expected_status == 409:
+        session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_publication_rejects_tenant_without_eligible_document():
+    tenant_id = uuid.uuid4()
+    tenant = _make_tenant_orm(id=tenant_id, public_config={"web_enabled": False})
+    app.dependency_overrides[get_current_admin] = lambda: _make_super_admin_payload()
+    factory, session = _mock_session_factory(result_value=tenant)
+    try:
+        with patch("app.api.v1.tenant.get_session_factory", return_value=factory), \
+             patch("app.api.v1.tenant.set_tenant_search_path", new_callable=AsyncMock), \
+             patch("app.api.v1.tenant.get_qdrant"), \
+             patch("app.services.rag.publication_readiness.has_retrievable_vector", new_callable=AsyncMock, return_value=False):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", json={"enabled": True})
+    finally:
+        app.dependency_overrides.pop(get_current_admin, None)
+    assert response.status_code == 409
+    assert tenant.public_config == {"web_enabled": False}
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("value", [True, "true", 1, None])
+def test_tenant_creation_cannot_enable_publication(value):
+    from pydantic import ValidationError as PydanticValidationError
+    from app.schemas.tenant import TenantCreate
+    with pytest.raises(PydanticValidationError):
+        TenantCreate(name="Institution", slug="institution", region="National", public_config={"web_enabled": value})
+
+
+def test_tenant_creation_allows_private_configuration():
+    from app.schemas.tenant import TenantCreate
+    for config in ({}, {"web_enabled": False}):
+        assert TenantCreate(name="Institution", slug="institution", region="National", public_config=config).public_config == config
+
+
+@pytest.mark.asyncio
+async def test_publication_fails_safely_if_vector_store_unavailable():
+    tenant_id = uuid.uuid4()
+    tenant = _make_tenant_orm(id=tenant_id, public_config={"web_enabled": False})
+    app.dependency_overrides[get_current_admin] = lambda: _make_super_admin_payload()
+    factory, session = _mock_session_factory(result_value=tenant)
+    try:
+        with patch("app.api.v1.tenant.get_session_factory", return_value=factory), \
+             patch("app.api.v1.tenant.set_tenant_search_path", new_callable=AsyncMock), \
+             patch("app.api.v1.tenant.get_qdrant", side_effect=RuntimeError("fixture-secret")):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.patch(f"/api/v1/tenants/{tenant_id}/demo-publication", json={"enabled": True})
+    finally:
+        app.dependency_overrides.pop(get_current_admin, None)
+    assert response.status_code == 503
+    assert "fixture-secret" not in response.text
+    assert tenant.public_config == {"web_enabled": False}
+    session.commit.assert_not_awaited()

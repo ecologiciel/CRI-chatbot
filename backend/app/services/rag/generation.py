@@ -9,6 +9,7 @@ Usage:
 
 from __future__ import annotations
 
+import hashlib
 import math
 import time
 import uuid
@@ -30,6 +31,7 @@ from app.schemas.rag import (
 from app.services.ai.gemini import get_gemini_service
 from app.services.ai.language import get_language_service
 from app.services.guardrails.pii_masker import get_pii_masker
+from app.services.rag.ai_authorization import authorized_chunks_for_generation
 from app.services.rag.prompts import PromptTemplates
 from app.services.rag.retrieval import get_retrieval_service
 
@@ -239,7 +241,8 @@ class GenerationService:
                 temperature=0.3,
                 trace_id=trace_id,
             )
-            gemini_response: GeminiResponse = await self._gemini.generate(gemini_request, tenant)
+            async with authorized_chunks_for_generation(tenant, chunks):
+                gemini_response: GeminiResponse = await self._gemini.generate(gemini_request, tenant)
 
             # 8. Build response
             latency_ms = (time.monotonic() - start_time) * 1000
@@ -272,6 +275,7 @@ class GenerationService:
                 language=language,
                 chunk_ids=chunk_ids,
                 sources=sources,
+                source_content_hashes={chunk.chunk_id: hashlib.sha256(chunk.content.encode("utf-8")).hexdigest() for chunk in chunks},
                 confidence=confidence,
                 is_confident=is_confident,
                 disclaimer=disclaimer,
@@ -405,12 +409,19 @@ class GenerationService:
         history: list[dict],
         max_turns: int,
     ) -> list[ConversationTurn]:
-        """Convert raw history dicts to ConversationTurn and keep last N turns."""
+        """Keep user turns; old assistant text has no current source authorization.
+
+        User messages are still untrusted and may contain sensitive material;
+        they are masked later at the provider boundary.
+        """
+        if max_turns <= 0:
+            return []
         turns = [
-            ConversationTurn(role=h.get("role", "user"), content=h.get("content", ""))
+            ConversationTurn(role="user", content=h["content"])
             for h in history
+            if isinstance(h, dict) and h.get("role") == "user" and isinstance(h.get("content"), str)
         ]
-        return turns[-max_turns:] if max_turns > 0 else []
+        return turns[-max_turns:]
 
     @staticmethod
     def _extract_chunk_ids(chunks: list[RetrievedChunk]) -> list[str]:

@@ -239,7 +239,7 @@ class TestGenerateAIProposal:
     """Tests for generate_ai_proposal()."""
 
     @pytest.mark.asyncio
-    async def test_happy_path(self):
+    async def test_happy_path(self, monkeypatch):
         """Retrieval returns chunks → Gemini generates → proposed_answer stored."""
         question = _make_question(status=UnansweredStatus.pending)
         db_session_cm, session, exec_result = _mock_session(
@@ -249,6 +249,10 @@ class TestGenerateAIProposal:
 
         retrieval_result = _make_retrieval_result()
         service, feedback, gemini, retrieval, embeddings, audit = _make_service()
+        @asynccontextmanager
+        async def allow(_tenant, _chunks):
+            yield
+        monkeypatch.setattr("app.services.learning.service.authorized_chunks_for_generation", allow)
 
         retrieval.retrieve = AsyncMock(return_value=retrieval_result)
         gemini.generate_simple = AsyncMock(
@@ -310,8 +314,9 @@ class TestGenerateAIProposal:
             await service.generate_ai_proposal(tenant, question.id)
 
     @pytest.mark.asyncio
-    async def test_empty_chunks_still_generates(self):
-        """When retrieval returns no chunks, Gemini still generates with disclaimer."""
+    async def test_empty_chunks_refuses_generation(self):
+        """No sources means no unsupported model-generated proposal."""
+        from app.core.exceptions import ValidationError
         question = _make_question(status=UnansweredStatus.pending)
         db_session_cm, session, exec_result = _mock_session(
             scalar_one_or_none=question,
@@ -326,12 +331,28 @@ class TestGenerateAIProposal:
             return_value="Je n'ai pas trouvé d'information pertinente...",
         )
 
-        await service.generate_ai_proposal(tenant, question.id)
+        with pytest.raises(ValidationError):
+            await service.generate_ai_proposal(tenant, question.id)
+        gemini.generate_simple.assert_not_awaited()
+        session.flush.assert_not_awaited()
 
-        gemini.generate_simple.assert_awaited_once()
-        # Verify the prompt mentions "Aucun document"
-        prompt_arg = gemini.generate_simple.call_args.kwargs.get("prompt", "")
-        assert "Aucun document" in prompt_arg
+    @pytest.mark.asyncio
+    async def test_revoked_or_changed_source_prevents_model_call(self, monkeypatch):
+        from app.core.exceptions import ValidationError
+        question = _make_question(status=UnansweredStatus.pending)
+        db_session_cm, session, _ = _mock_session(scalar_one_or_none=question)
+        tenant = _make_mock_tenant(db_session_cm)
+        service, _, gemini, retrieval, _, _ = _make_service()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result())
+        @asynccontextmanager
+        async def deny(_tenant, _chunks):
+            raise ValidationError("Les sources autorisées ont changé.")
+            yield
+        monkeypatch.setattr("app.services.learning.service.authorized_chunks_for_generation", deny)
+        with pytest.raises(ValidationError):
+            await service.generate_ai_proposal(tenant, question.id)
+        gemini.generate_simple.assert_not_awaited()
+        session.flush.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -660,12 +681,13 @@ class TestCosineSimilarity:
 
 
 class TestPromptTemplate:
-    """Verify the system prompt contains expected CRI context."""
+    """Verify the prompt stays institution-neutral and grounded."""
 
-    def test_prompt_mentions_cri(self):
+    def test_prompt_requires_supplied_sources(self):
         from app.services.learning.service import PROPOSAL_SYSTEM_PROMPT
 
-        assert "CRI" in PROPOSAL_SYSTEM_PROMPT
+        assert "uniquement les extraits" in PROPOSAL_SYSTEM_PROMPT
+        assert "connaissances générales" not in PROPOSAL_SYSTEM_PROMPT
 
     def test_prompt_mentions_validation(self):
         from app.services.learning.service import PROPOSAL_SYSTEM_PROMPT

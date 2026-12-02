@@ -57,6 +57,7 @@ EMBEDDING_DIMENSION = 768
 _TEMPLATE_TABLES = [
     "contacts",
     "kb_documents",
+    "kb_document_ai_grants",
     "incentive_categories",
     "conversations",
     "messages",
@@ -82,6 +83,7 @@ _FK_CONSTRAINTS: list[tuple[str, str, str, str, str, str]] = [
     ("conversations", "fk_conv_contact", "contact_id", "contacts", "id", "CASCADE"),
     ("messages", "fk_msg_conversation", "conversation_id", "conversations", "id", "CASCADE"),
     ("kb_chunks", "fk_chunk_document", "document_id", "kb_documents", "id", "CASCADE"),
+    ("kb_document_ai_grants", "fk_kb_ai_grant_document", "document_id", "kb_documents", "id", "CASCADE"),
     ("feedback", "fk_feedback_message", "message_id", "messages", "id", "CASCADE"),
     ("campaign_recipients", "fk_recip_campaign", "campaign_id", "campaigns", "id", "CASCADE"),
     ("campaign_recipients", "fk_recip_contact", "contact_id", "contacts", "id", "NO ACTION"),

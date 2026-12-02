@@ -6,6 +6,7 @@ File uploads are stored in MinIO and processed asynchronously by the ARQ worker.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import uuid
 from datetime import UTC, date, datetime
@@ -20,21 +21,28 @@ from sqlalchemy.orm import selectinload
 from app.core.arq import get_arq_pool
 from app.core.config import get_settings
 from app.core.exceptions import ResourceNotFoundError, ValidationError
-from app.core.minio import get_minio, get_object_bytes
+from app.core.minio import ObjectSizeLimitError, get_minio, get_object_bytes_limited
 from app.core.rbac import require_role
 from app.core.tenant import TenantContext, get_current_tenant
 from app.core.uploads import validate_docx_archive, validate_upload_filename
 from app.models.audit import AuditLog
 from app.models.enums import AdminRole, KBDocumentStatus
-from app.models.kb import KBDocument
+from app.models.kb import KBDocument, KBDocumentAIGrant
 from app.schemas.auth import AdminTokenPayload
 from app.schemas.kb import (
+    KBDocumentAIReviewRequest,
     KBDocumentDetailResponse,
     KBDocumentList,
     KBDocumentResponse,
     KBDocumentValidationRequest,
 )
 from app.services.antivirus import AntivirusUnavailableError, MalwareDetectedError, scan_document
+from app.services.rag.ai_authorization import (
+    _lock_document_ai,
+    record_document_ai_grant,
+    review_document_ai_grant,
+    revoke_document_ai_grant,
+)
 from app.services.rag.publication_policy import ensure_publishable as _ensure_publishable
 from app.services.rag.publication_policy import ensure_validated as _ensure_reindexable
 
@@ -213,6 +221,7 @@ async def validate_document(
 ) -> KBDocumentResponse:
     """Approve source evidence and enqueue an otherwise quarantined document."""
     async with tenant.db_session() as session:
+        await _lock_document_ai(session, tenant, document_id)
         # Serialize competing approvals so only the first validator records
         # the transition and enqueues ingestion.
         result = await session.execute(
@@ -223,6 +232,11 @@ async def validate_document(
             raise ResourceNotFoundError("Document introuvable.")
         if document.status != KBDocumentStatus.pending_validation:
             raise ValidationError("Seul un document en attente de validation peut être publié.")
+
+        await record_document_ai_grant(
+            session, tenant, document, uuid.UUID(str(admin.sub)), data.reviewed_file_sha256,
+            "gemini", frozenset({"embedding", "generation"}),
+        )
 
         document.source_authority = data.source_authority
         document.source_reference = data.source_reference
@@ -403,6 +417,63 @@ async def get_ai_authorization_evidence(
     return {"audit_event_found": bool(event)}
 
 
+@router.post("/documents/{document_id}/ai-review")
+async def review_document_ai(
+    document_id: uuid.UUID,
+    data: KBDocumentAIReviewRequest,
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(
+        require_role(AdminRole.super_admin, AdminRole.admin_tenant, AdminRole.document_validator)
+    ),
+) -> dict[str, object]:
+    purposes = frozenset(
+        purpose for purpose, allowed in (
+            ("embedding", data.allow_embedding), ("generation", data.allow_generation)
+        ) if allowed
+    )
+    await review_document_ai_grant(
+        tenant, document_id, uuid.UUID(str(admin.sub)), data.file_sha256, data.provider, purposes
+    )
+    return {"recorded": True, "enforcement_active": False}
+
+
+@router.post("/documents/{document_id}/ai-review/revoke")
+async def revoke_document_ai(
+    document_id: uuid.UUID,
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(
+        require_role(AdminRole.super_admin, AdminRole.admin_tenant, AdminRole.document_validator)
+    ),
+) -> dict[str, object]:
+    revoked = await revoke_document_ai_grant(tenant, document_id, uuid.UUID(str(admin.sub)))
+    return {"revoked": revoked, "enforcement_active": False}
+
+
+@router.get("/documents/{document_id}/ai-review")
+async def get_document_ai_review(
+    document_id: uuid.UUID,
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(
+        require_role(AdminRole.super_admin, AdminRole.admin_tenant, AdminRole.document_validator)
+    ),
+) -> dict[str, object]:
+    async with tenant.db_session() as session:
+        if await session.scalar(select(KBDocument.id).where(KBDocument.id == document_id)) is None:
+            raise ResourceNotFoundError("Document introuvable.")
+        grant = await session.get(KBDocumentAIGrant, document_id)
+        state = "missing" if grant is None else "revoked" if grant.revoked_at else "recorded"
+        provider = grant.provider if grant is not None else None
+        allow_embedding = bool(grant and grant.allow_embedding and grant.revoked_at is None)
+        allow_generation = bool(grant and grant.allow_generation and grant.revoked_at is None)
+    return {
+        "state": state,
+        "provider": provider,
+        "allow_embedding": allow_embedding,
+        "allow_generation": allow_generation,
+        "enforcement_active": False,
+    }
+
+
 @router.get("/documents/{document_id}/file", response_class=Response)
 async def download_document_file(
     document_id: uuid.UUID,
@@ -426,13 +497,17 @@ async def download_document_file(
             raise ResourceNotFoundError("Fichier indisponible.")
         object_name = doc.file_path
 
-    obj = await get_minio().stat_object(tenant.minio_bucket, object_name)
     max_size = get_settings().kb_max_file_size_bytes
-    if obj.size > max_size:
-        raise ValidationError("Le fichier dépasse la taille autorisée.")
-    content = await get_object_bytes(tenant.minio_bucket, object_name)
-    if len(content) > max_size:
-        raise ValidationError("Le fichier dépasse la taille autorisée.")
+    try:
+        async with asyncio.timeout(30):
+            obj = await get_minio().stat_object(tenant.minio_bucket, object_name)
+            if obj.size > max_size:
+                raise ObjectSizeLimitError()
+            content = await get_object_bytes_limited(tenant.minio_bucket, object_name, max_bytes=max_size)
+    except ObjectSizeLimitError:
+        raise ValidationError("Le fichier dépasse la taille autorisée.") from None
+    except Exception:
+        raise HTTPException(status_code=503, detail="Stockage temporairement indisponible.") from None
     try:
         await scan_document(content)
     except MalwareDetectedError as exc:
@@ -545,7 +620,8 @@ async def reindex_document(
     log = logger.bind(tenant=tenant.slug, document_id=str(document_id), admin_id=admin.sub)
 
     async with tenant.db_session() as session:
-        result = await session.execute(select(KBDocument).where(KBDocument.id == document_id))
+        await _lock_document_ai(session, tenant, document_id)
+        result = await session.execute(select(KBDocument).where(KBDocument.id == document_id).with_for_update())
         doc = result.scalar_one_or_none()
 
         if doc is None:
@@ -561,6 +637,10 @@ async def reindex_document(
             )
 
         _ensure_reindexable(doc)
+        grant = await session.get(KBDocumentAIGrant, document_id)
+        if (grant is None or grant.revoked_at is not None or grant.provider != "gemini"
+                or not grant.allow_embedding or not grant.allow_generation):
+            raise ValidationError("Réexaminez le document et autorisez son utilisation par l'IA avant réindexation.")
 
         # Reset status to pending
         doc.status = KBDocumentStatus.pending

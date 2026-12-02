@@ -45,6 +45,13 @@ class ContactUpdate(BaseModel):
     tags: list[str] | None = None
     source: ContactSource | None = None
 
+    @field_validator("opt_in_status")
+    @classmethod
+    def require_dedicated_consent_endpoint(cls, v: OptInStatus | None) -> OptInStatus | None:
+        if v is not None:
+            raise ValueError("Utilisez le parcours dédié au changement de consentement")
+        return v
+
     @field_validator("cin")
     @classmethod
     def validate_cin(cls, v: str | None) -> str | None:

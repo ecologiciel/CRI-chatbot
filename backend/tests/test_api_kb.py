@@ -139,6 +139,37 @@ def _headers() -> dict:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role,allowed", [
+    (AdminRole.admin_tenant.value, True),
+    (AdminRole.document_validator.value, True),
+    (AdminRole.viewer.value, False),
+    (AdminRole.supervisor.value, False),
+    (AdminRole.document_importer.value, False),
+])
+async def test_ai_evidence_endpoint_restricts_roles(role, allowed):
+    _setup_overrides(role=role)
+    document_id = uuid.uuid4()
+    session = _mock_tenant_db_session()
+    session.scalar = AsyncMock(side_effect=[document_id, True])
+    try:
+        with patch("app.core.middleware.TenantResolver") as resolver, patch.object(
+            TenantContext, "db_session", return_value=session
+        ):
+            resolver.from_tenant_id_header = AsyncMock(return_value=TEST_TENANT)
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.get(
+                    f"/api/v1/kb/documents/{document_id}/ai-authorization-evidence", headers=_headers()
+                )
+    finally:
+        _clear_overrides()
+    assert response.status_code == (200 if allowed else 403)
+    if allowed:
+        assert response.json() == {"audit_event_found": True}
+    else:
+        session.scalar.assert_not_awaited()
+
+
 class TestUploadDocument:
     @pytest.mark.asyncio
     async def test_upload_success(self):

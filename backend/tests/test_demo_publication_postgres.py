@@ -17,7 +17,7 @@ from app.api.v1.tenant import update_demo_publication, update_tenant
 from app.core.database import set_tenant_search_path
 from app.core.exceptions import TenantLifecycleBusyError
 from app.core.tenant import TenantContext
-from app.services.rag.ai_authorization import revoke_document_ai_grant
+from app.services.rag.ai_authorization import _lock_document_ai, revoke_document_ai_grant
 from app.models.audit import AuditLog
 from app.models.enums import KBDocumentStatus, TenantStatus
 from app.models.tenant import Tenant
@@ -141,6 +141,33 @@ async def test_publication_waits_for_row_and_keeps_concurrent_configuration():
                 grant = await session.get(KBDocumentAIGrant, doc_id)
                 grant.revoked_at = None
                 grant.index_version = 1
+            # If publication gets the shared document lock first, revocation
+            # waits until the publication transaction has completed.
+            locked, continue_publication = asyncio.Event(), asyncio.Event()
+            async def paused_lock(session, tenant, document_id, *, shared=False):
+                await _lock_document_ai(session, tenant, document_id, shared=shared)
+                locked.set()
+                await asyncio.wait_for(continue_publication.wait(), timeout=4)
+            with patch("app.core.tenant.get_session_factory", return_value=factory), \
+                 patch("app.services.rag.publication_readiness._lock_document_ai", side_effect=paused_lock):
+                publishing = asyncio.create_task(update_demo_publication(
+                    tenant_id, DemoPublicationUpdate(enabled=True), admin))
+                revoking = None
+                try:
+                    await asyncio.wait_for(locked.wait(), timeout=4)
+                    revoking = asyncio.create_task(revoke_document_ai_grant(context, doc_id, actor_id))
+                    done, _ = await asyncio.wait({revoking}, timeout=0.2)
+                    assert not done, "revocation must wait for the publication transaction"
+                finally:
+                    continue_publication.set()
+                assert (await asyncio.wait_for(publishing, timeout=4)).public_config["web_enabled"] is True
+                assert await asyncio.wait_for(revoking, timeout=4)
+            await update_demo_publication(tenant_id, DemoPublicationUpdate(enabled=False), admin)
+            async with factory.begin() as session:
+                await set_tenant_search_path(session, "tenant_fixture")
+                grant = await session.get(KBDocumentAIGrant, doc_id)
+                grant.revoked_at = None
+                grant.index_version = 1
             async with factory() as held:
                 row = (await held.execute(select(Tenant).where(Tenant.id == tenant_id).with_for_update())).scalar_one()
                 row.public_config = {"web_enabled": False, "disclaimer": "after"}
@@ -162,7 +189,8 @@ async def test_publication_waits_for_row_and_keeps_concurrent_configuration():
                 row = await session.get(Tenant, tenant_id)
                 assert row.public_config == {"web_enabled": True, "disclaimer": "after"}
                 audits = (await session.execute(select(AuditLog).where(AuditLog.resource_id == str(tenant_id)))).scalars().all()
-                assert len(audits) == 1 and audits[0].details == {"fields": ["public_config.web_enabled"]}
+                assert len(audits) == 3
+                assert all(audit.details == {"fields": ["public_config.web_enabled"]} for audit in audits)
             # A stale generic configuration cannot undo publication.
             with pytest.raises(TenantLifecycleBusyError):
                 await update_tenant(tenant_id, TenantUpdate(public_config={"web_enabled": False, "disclaimer": "stale"}), admin)

@@ -319,7 +319,7 @@ async def update_demo_publication(
                 async with asyncio.timeout(5):
                     ready = await has_retrievable_vector(
                         session, get_qdrant(), tenant.qdrant_collection,
-                        get_settings().embedding_dimension,
+                        get_settings().embedding_dimension, tenant,
                     )
             except Exception as exc:
                 logger.warning("publication_readiness_unavailable", error_type=type(exc).__name__)

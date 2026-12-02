@@ -75,6 +75,7 @@ async def test_http_creates_isolated_institution_resources():
             stack.enter_context(patch("app.services.tenant.provisioning.get_qdrant", return_value=qdrant))
             stack.enter_context(patch("app.services.tenant.provisioning.get_minio", return_value=minio))
             stack.enter_context(patch("app.api.v1.kb.get_minio", return_value=minio))
+            stack.enter_context(patch("app.core.minio.get_minio", return_value=minio))
             stack.enter_context(patch("app.api.v1.kb.get_arq_pool", return_value=queue))
             stack.enter_context(patch("app.api.v1.kb.scan_document", AsyncMock()))
             stack.enter_context(patch("app.core.audit_middleware._fire_audit", AsyncMock(return_value=True)))

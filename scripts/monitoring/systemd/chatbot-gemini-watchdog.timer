@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Gemini diagnostic snapshot every two minutes
+
+[Timer]
+OnCalendar=*-*-* *:0/2:30
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

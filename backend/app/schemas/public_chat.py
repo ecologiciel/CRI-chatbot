@@ -18,6 +18,8 @@ class PublicChatRequest(BaseModel):
 
 class PublicSource(BaseModel):
     title: str | None = None
+    version: str | None = None
+    authority: str | None = None
     url: str | None = None
     published_at: str | None = None
     section_path: list[str] = Field(default_factory=list)

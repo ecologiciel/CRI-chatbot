@@ -221,6 +221,32 @@ async def test_session_creation_platform_limit_is_shared_across_institutions():
     assert exc.value.status_code == 429
     assert redis.setex.await_count == 2
 
+def test_public_citation_exposes_masked_provenance_without_internal_identifiers():
+    from app.api.v1.public_chat import _public_citation
+
+    source = {
+        "title": "Synthèse de démonstration",
+        "version": "Synthèse non officielle — private@example.com",
+        "authority": "Contact 0612345678",
+        "document_id": "internal-id",
+        "reference": "internal-reference",
+    }
+    result = _public_citation(source).model_dump()
+    assert "Synthèse non officielle" in result["version"]
+    assert "private@example.com" not in result["version"]
+    assert "0612345678" not in result["authority"]
+    assert "document_id" not in result
+    assert "reference" not in result
+
+
+def test_public_citation_provenance_is_optional_for_older_sources():
+    from app.api.v1.public_chat import _public_citation
+
+    result = _public_citation({"title": "Document"}).model_dump()
+    assert result["version"] is None
+    assert result["authority"] is None
+
+
 def test_public_citation_masks_identifiers_in_title_and_sections():
     from app.api.v1.public_chat import _public_citation
 

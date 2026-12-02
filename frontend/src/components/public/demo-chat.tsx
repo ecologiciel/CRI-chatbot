@@ -2,7 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
-type Source = { title?: string | null; url?: string | null; published_at?: string | null; section_path?: string[]; page_numbers?: number[]; language?: string | null };
+type Source = { title?: string | null; url?: string | null; version?: string | null; authority?: string | null; published_at?: string | null; section_path?: string[]; page_numbers?: number[]; language?: string | null };
 type ChatMessage = { role: "user" | "assistant"; content: string; sources?: Source[]; disclaimer?: string };
 
 function safeSourceUrl(value: string | null | undefined): string | null {
@@ -131,11 +131,16 @@ export function DemoChat({ tenantSlug }: { tenantSlug: string }) {
                   <ul className="mt-1 space-y-1">
                     {message.sources.map((source, sourceIndex) => (
                       <li key={`${source.url ?? source.title}-${sourceIndex}`}>
-                        {safeSourceUrl(source.url) ? <a className="text-emerald-700 underline" href={safeSourceUrl(source.url) ?? undefined} target="_blank" rel="noopener noreferrer">{source.title ?? "Document sans titre"}</a> : source.title ?? "Document sans titre"}
+                        <span className="font-medium">{source.title ?? "Document sans titre"}</span>
+                        {source.version && <span> — Version : {source.version}</span>}
+                        {source.authority && <span> — Autorité indiquée : {source.authority}</span>}
                         {source.published_at ? ` — ${source.published_at}` : ""}
                         {source.section_path?.length ? ` — ${source.section_path.join(" › ")}` : ""}
                         {source.page_numbers?.length ? ` — pages consultées : ${source.page_numbers.join(", ")}` : ""}
                         {source.language ? ` — ${source.language.toUpperCase()}` : ""}
+                        {safeSourceUrl(source.url) && (
+                          <>{" — "}<a className="text-emerald-700 underline" href={safeSourceUrl(source.url) ?? undefined} target="_blank" rel="noopener noreferrer" aria-label={`Voir la page source indiquée pour ${source.title ?? "Document sans titre"}`}>Voir la page source indiquée</a></>
+                        )}
                       </li>
                     ))}
                   </ul>

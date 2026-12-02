@@ -118,6 +118,7 @@ class TestIngestPipeline:
             patch(_GEMINI_PATCH, return_value=mock_gemini),
             patch(_QDRANT_PATCH, return_value=mock_qdrant),
             _make_db_session_patch(session),
+            patch("app.services.rag.ai_authorization.require_ingestion_authorization", return_value="a" * 64),
         ):
             service = IngestionService()
             service._publish_candidate = AsyncMock()
@@ -149,6 +150,7 @@ class TestDuplicateDetection:
             patch(_GEMINI_PATCH, return_value=mock_gemini),
             patch(_QDRANT_PATCH, return_value=mock_qdrant),
             _make_db_session_patch(session),
+            patch("app.services.rag.ai_authorization.require_ingestion_authorization", return_value="a" * 64),
         ):
             service = IngestionService()
             with pytest.raises(IngestionError, match="identique"):
@@ -384,6 +386,7 @@ class TestQdrantFailure:
             patch(_GEMINI_PATCH, return_value=mock_gemini),
             patch(_QDRANT_PATCH, return_value=mock_qdrant),
             _make_db_session_patch(session),
+            patch("app.services.rag.ai_authorization.require_ingestion_authorization", return_value="a" * 64),
         ):
             service = IngestionService()
             with pytest.raises(IngestionError, match="Ingestion failed"):
@@ -419,6 +422,7 @@ class TestMetadataEnrichment:
             patch(_GEMINI_PATCH, return_value=mock_gemini),
             patch(_QDRANT_PATCH, return_value=mock_qdrant),
             _make_db_session_patch(session),
+            patch("app.services.rag.ai_authorization.require_ingestion_authorization", return_value="a" * 64),
         ):
             service = IngestionService()
             service._publish_candidate = AsyncMock()

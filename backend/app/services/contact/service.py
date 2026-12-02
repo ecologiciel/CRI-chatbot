@@ -21,7 +21,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.exceptions import DuplicateResourceError, ResourceNotFoundError
 from app.core.tenant import TenantContext
-from app.models.audit import AuditLog
+from app.models.consent_audit_outbox import ConsentAuditOutbox
 from app.models.campaign import Campaign, CampaignRecipient
 from app.models.contact import Contact
 from app.models.conversation import Conversation, Message
@@ -458,16 +458,14 @@ class ContactService:
                 return contact, previous
 
             contact.opt_in_status = new_status
-            # A consent change and its audit must commit or roll back together.
-            # Keep this inside the tenant transaction; AuditLog names public
-            # explicitly and therefore does not depend on the search path.
-            session.add(AuditLog(
+            # Commit the new status and an audit intention together. The
+            # separate audit table can be unavailable without losing an opt-out.
+            session.add(ConsentAuditOutbox(
+                tenant_id=tenant.id,
                 tenant_slug=tenant.slug,
-                user_id=uuid.UUID(str(admin_id)) if admin_id else None,
+                actor_id=uuid.UUID(str(admin_id)) if admin_id else None,
                 user_type="admin" if admin_id else "system",
-                action="opt_in_change",
-                resource_type="contact",
-                resource_id=str(contact_id),
+                contact_id=contact_id,
                 details={"previous_status": previous, "new_status": new_status.value, "reason": reason},
             ))
             await session.flush()

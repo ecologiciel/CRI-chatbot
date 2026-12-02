@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.models.audit import AuditLog
+from app.models.consent_audit_outbox import ConsentAuditOutbox
 from app.models.enums import OptInStatus
 from app.services.contact.service import ContactService
 
@@ -33,9 +33,9 @@ async def test_admin_change_adds_audit_before_same_session_flush():
     )
     assert result is contact and previous == "pending"
     record = session.add.call_args.args[0]
-    assert isinstance(record, AuditLog)
-    assert record.tenant_slug == "fixture" and record.user_id == admin
-    assert record.resource_id == str(contact.id) and record.details["new_status"] == "opted_in"
+    assert isinstance(record, ConsentAuditOutbox)
+    assert record.tenant_slug == "fixture" and record.actor_id == admin
+    assert record.contact_id == contact.id and record.details["new_status"] == "opted_in"
     assert session.add.call_count == 1 and session.flush.await_count == 1
     assert session.execute.call_args.args[0]._for_update_arg is not None
 

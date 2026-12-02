@@ -10,12 +10,13 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.api.v1.tenant import update_demo_publication
+from app.api.v1.tenant import update_demo_publication, update_tenant
+from app.core.exceptions import TenantLifecycleBusyError
 from app.models.audit import AuditLog
 from app.models.enums import TenantStatus
 from app.models.tenant import Tenant
 from app.schemas.auth import AdminTokenPayload
-from app.schemas.tenant import DemoPublicationUpdate
+from app.schemas.tenant import DemoPublicationUpdate, TenantUpdate
 
 URL = os.getenv("TEST_PUBLICATION_DB_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="requires disposable PostgreSQL")
@@ -61,6 +62,14 @@ async def test_publication_waits_for_row_and_keeps_concurrent_configuration():
                 assert row.public_config == {"web_enabled": True, "disclaimer": "after"}
                 audits = (await session.execute(select(AuditLog).where(AuditLog.resource_id == str(tenant_id)))).scalars().all()
                 assert len(audits) == 1 and audits[0].details == {"fields": ["public_config.web_enabled"]}
+            # A stale generic configuration cannot undo publication.
+            with pytest.raises(TenantLifecycleBusyError):
+                await update_tenant(tenant_id, TenantUpdate(public_config={"web_enabled": False, "disclaimer": "stale"}), admin)
+            async with factory() as session:
+                row = await session.get(Tenant, tenant_id)
+                assert row.public_config == {"web_enabled": True, "disclaimer": "after"}
+            updated = await update_tenant(tenant_id, TenantUpdate(public_config={"disclaimer": "after"}), admin)
+            assert updated.public_config == {"web_enabled": True, "disclaimer": "after"}
             # A failed audit insert must roll back the publication change.
             async with factory.begin() as session:
                 await session.execute(text("ALTER TABLE public.audit_logs ADD CONSTRAINT reject_fixture_audit CHECK (resource_type <> 'tenant') NOT VALID"))

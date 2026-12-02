@@ -39,6 +39,7 @@ from app.schemas.contacts_extended import (
     TagsBatchUpdate,
 )
 from app.services.contact.import_export import get_import_export_service
+from app.services.audit.consent_reason import read_consent_reason
 from app.services.contact.segmentation import get_segmentation_service
 from app.services.contact.service import get_contact_service
 
@@ -334,6 +335,20 @@ async def get_contact_history(
 # ---------------------------------------------------------------------------
 # Change opt-in status (CNDP)
 # ---------------------------------------------------------------------------
+
+
+@router.get("/{contact_id}/consent-audits/{audit_id}/reason")
+async def get_consent_audit_reason(
+    contact_id: uuid.UUID,
+    audit_id: uuid.UUID,
+    response: Response,
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
+) -> dict[str, str]:
+    """Reveal an encrypted reason after tenant authorization and audit commit."""
+    reason = await read_consent_reason(tenant, contact_id, audit_id, uuid.UUID(admin.sub))
+    response.headers["Cache-Control"] = "no-store"
+    return {"reason": reason}
 
 
 @router.post("/{contact_id}/opt-in", response_model=OptInChangeLog)

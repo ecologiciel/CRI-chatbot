@@ -15,9 +15,10 @@ from sqlalchemy.orm import Session
 
 from app.core.tenant import TenantContext
 from app.core.config import get_settings
-from app.core.exceptions import CRIDecryptionError
+from app.core.exceptions import CRIDecryptionError, ResourceNotFoundError
 from app.models.enums import OptInStatus
 from app.services.audit.consent_outbox import REASON_PURPOSE, deliver_consent_audits, get_consent_reason_cipher
+from app.services.audit.consent_reason import read_consent_reason
 from app.services.contact.service import ContactService
 from app.services.crypto.versioned_envelope import VersionedEnvelope
 from app.workers.consent_audit import WorkerSettings, recover_consent_audits
@@ -83,6 +84,7 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
                                {"id": other_contact_id})
 
         tenant = TenantContext(tenant_id, "fixture_consent", "Fixture", "active", None)
+        other = TenantContext(other_tenant_id, "fixture_other", "Fixture Other", "active", None)
         with (patch("app.core.tenant.get_session_factory", return_value=factory),
               patch("app.services.audit.consent_outbox.get_session_factory", return_value=factory)):
             service = ContactService()
@@ -99,6 +101,17 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
             assert await cipher.decrypt(envelope, tenant_id=tenant_id, purpose=REASON_PURPOSE, record_id=stored.id) == b"fixture-approved"
             with pytest.raises(CRIDecryptionError):
                 await cipher.decrypt(envelope, tenant_id=other_tenant_id, purpose=REASON_PURPOSE, record_id=stored.id)
+            assert await read_consent_reason(tenant, contact_id, stored.id, admin_id) == "fixture-approved"
+            with pytest.raises(ResourceNotFoundError):
+                await read_consent_reason(other, other_contact_id, stored.id, admin_id)
+            with pytest.raises(ResourceNotFoundError):
+                await read_consent_reason(tenant, uuid.uuid4(), stored.id, admin_id)
+            async with engine.begin() as conn:
+                await conn.execute(text("ALTER TABLE public.audit_logs ADD CONSTRAINT fixture_reject_read CHECK (action <> 'consent_reason_read') NOT VALID"))
+            with pytest.raises(IntegrityError):
+                await read_consent_reason(tenant, contact_id, stored.id, admin_id)
+            async with engine.begin() as conn:
+                await conn.execute(text("ALTER TABLE public.audit_logs DROP CONSTRAINT fixture_reject_read"))
             _, before, _ = await service.change_opt_in_status(
                 tenant, contact_id, new_status=OptInStatus.opted_out, reason="fixture-force-audit-failure"
             )
@@ -107,7 +120,7 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
                 await deliver_consent_audits()
             async with engine.connect() as conn:
                 status = await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_consent.contacts WHERE id=:id"), {"id": contact_id})
-                count = await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE resource_id=:id"), {"id": str(contact_id)})
+                count = await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE action='opt_in_change' AND resource_id=:id"), {"id": str(contact_id)})
                 pending = await conn.scalar(text("SELECT count(*) FROM public.consent_audit_outbox"))
             assert status == "opted_out" and count == 1 and pending == 1
             async with engine.begin() as conn:
@@ -122,7 +135,6 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
                 )
             async with engine.begin() as conn:
                 await conn.execute(text("ALTER TABLE public.consent_audit_outbox DROP CONSTRAINT fixture_reject_queue"))
-            other = TenantContext(other_tenant_id, "fixture_other", "Fixture Other", "active", None)
             await service.change_opt_in_status(other, other_contact_id, new_status=OptInStatus.opted_out,
                                                reason="other-institution")
             await service.change_opt_in_status(tenant, contact_id, new_status=OptInStatus.opted_in,
@@ -184,7 +196,7 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
                     runner.cancel()
                     await asyncio.gather(runner, return_exceptions=True)
                 async with engine.connect() as conn:
-                    assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE resource_id=:id"), {"id": str(contact_id)}) == 6
+                    assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE action='opt_in_change' AND resource_id=:id"), {"id": str(contact_id)}) == 6
             async with engine.begin() as conn:
                 await conn.execute(text("UPDATE public.tenant_keys SET is_active=false WHERE tenant_id=:id"), {"id": other_tenant_id})
             _, previous, reason_state = await service.change_opt_in_status(
@@ -203,8 +215,9 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
             expected = "opted_out" if os.getenv("TEST_CONSENT_REAL_ARQ") == "1" else "opted_in"
             assert await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_consent.contacts WHERE id=:id"), {"id": contact_id}) == expected
             assert await conn.scalar(text("SELECT opt_in_status::text FROM tenant_fixture_other.contacts WHERE id=:id"), {"id": other_contact_id}) == "opted_out"
-            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_consent' AND resource_id=:id"), {"id": str(contact_id)}) == (6 if os.getenv("TEST_CONSENT_REAL_ARQ") == "1" else 5)
-            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE tenant_slug='fixture_other' AND resource_id=:id"), {"id": str(other_contact_id)}) == 3
-            assert await conn.scalar(text("SELECT count(DISTINCT id) FROM public.audit_logs")) == (9 if os.getenv("TEST_CONSENT_REAL_ARQ") == "1" else 8)
+            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE action='opt_in_change' AND tenant_slug='fixture_consent' AND resource_id=:id"), {"id": str(contact_id)}) == (6 if os.getenv("TEST_CONSENT_REAL_ARQ") == "1" else 5)
+            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE action='opt_in_change' AND tenant_slug='fixture_other' AND resource_id=:id"), {"id": str(other_contact_id)}) == 3
+            assert await conn.scalar(text("SELECT count(DISTINCT id) FROM public.audit_logs WHERE action='opt_in_change'")) == (9 if os.getenv("TEST_CONSENT_REAL_ARQ") == "1" else 8)
+            assert await conn.scalar(text("SELECT count(*) FROM public.audit_logs WHERE action='consent_reason_read'")) == 1
     finally:
         await engine.dispose()

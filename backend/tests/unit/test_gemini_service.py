@@ -67,8 +67,16 @@ class TestGenerate:
         with patch(_GENAI_PATCH), patch(_REDIS_PATCH, return_value=_make_redis()):
             service = GeminiService(_make_settings())
             service._client = client
+            service._logger = MagicMock()
             with pytest.raises(GeminiError, match="empty response"):
-                await service.generate(GeminiRequest(contents="Bonjour"), tenant_context)
+                await service.generate(GeminiRequest(contents="secret-fixture-question", trace_id="fixture-trace"), tenant_context)
+            event = service._logger.warning.call_args
+            assert event.args == ("gemini_empty",)
+            assert event.kwargs["trace_id"] == "fixture-trace"
+            assert event.kwargs["tenant"] == tenant_context.slug
+            assert event.kwargs["model"] == "gemini-2.5-flash"
+            assert isinstance(event.kwargs["latency_ms"], float)
+            assert "secret-fixture-question" not in str(event)
 
     @pytest.mark.asyncio
     async def test_generate_success(self, tenant_context):

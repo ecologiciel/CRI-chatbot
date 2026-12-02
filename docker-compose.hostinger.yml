@@ -264,8 +264,8 @@ services:
     # It remains private for data access while gaining outbound HTTPS through
     # the edge network for the configured embedding provider (Gemini).
     networks: [demo-data, demo-edge, demo-antivirus, demo-extractor]
-    healthcheck:
-      disable: true
+    # The ingestion image supplies its own worker-specific healthcheck.
+    # A rollback image carries HEALTHCHECK NONE, surviving future recreations.
     restart: unless-stopped
     mem_limit: 1g
 

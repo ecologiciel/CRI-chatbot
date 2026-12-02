@@ -32,6 +32,9 @@ if any(item.get("image")==tag for name,item in s.items() if name!="ingestion-wor
 print(tag)')
 mapfile -t worker_ids < <("${c[@]}" ps -q ingestion-worker)
 [[ ${#worker_ids[@]} == 1 && "$(docker inspect -f '{{.State.Running}}' "${worker_ids[0]}")" == true ]] || { echo 'Expected exactly one running ingestion worker' >&2; exit 1; }
+# This rollout's rollback image preserves the current absence of a probe.
+# Refuse unknown existing probes instead of silently changing their behavior.
+[[ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "${worker_ids[0]}")" == none ]] || { echo 'Existing worker healthcheck requires a different rollback procedure' >&2; exit 1; }
 old=$(docker inspect -f '{{.Image}}' "${worker_ids[0]}")
 candidate=$(docker image inspect -f '{{.Id}}' "$CANDIDATE_WORKER")
 [[ "$old" =~ ^sha256:[a-f0-9]{64}$ && "$candidate" =~ ^sha256:[a-f0-9]{64}$ && "$old" != "$candidate" ]] || exit 1
@@ -47,10 +50,26 @@ done
 [[ "$(docker inspect -f '{{.State.Health.Status}}' "${preserved[backend]}")" == healthy ]] || exit 1
 bundle=$(mktemp -d "$BACKUP_DIR/ingestion-worker-release.XXXXXXXX")
 rollback_tag="chatbot-ingestion:rollback-${bundle##*.}"
-if docker image inspect "$rollback_tag" >/dev/null 2>&1; then echo 'Rollback tag already exists' >&2; exit 1; fi
-docker tag "$old" "$rollback_tag"
+original_tag="chatbot-ingestion:original-${bundle##*.}"
+if docker image inspect "$rollback_tag" >/dev/null 2>&1 || docker image inspect "$original_tag" >/dev/null 2>&1; then echo 'Rollback tag already exists' >&2; exit 1; fi
+docker tag "$old" "$original_tag"
+printf 'FROM %s\nHEALTHCHECK NONE\n' "$original_tag" > "$bundle/Dockerfile"
+docker build -q -t "$rollback_tag" "$bundle" >/dev/null
+rollback_image=$(docker image inspect -f '{{.Id}}' "$rollback_tag")
+# Only the healthcheck may differ; compare image filesystem layers and all
+# other runtime configuration without printing any environment values.
+python3 - "$old" "$rollback_image" <<'PY'
+import json, subprocess, sys
+old, new = [json.loads(subprocess.check_output(["docker", "image", "inspect", image]))[0] for image in sys.argv[1:]]
+assert old["RootFS"]["Layers"] == new["RootFS"]["Layers"]
+left, right = dict(old["Config"]), dict(new["Config"])
+left.pop("Healthcheck", None)
+assert right.pop("Healthcheck", {}).get("Test") == ["NONE"]
+assert left == right
+PY
 printf '%s\n' "$old" > "$bundle/worker.image"
 printf '%s\n' "$rollback_tag" > "$bundle/worker.rollback-tag"
+printf '%s\n' "$original_tag" > "$bundle/worker.original-tag"
 printf '%s\n' prepared > "$bundle/state"
 echo "Recovery bundle: $bundle"
 changed=0
@@ -59,9 +78,9 @@ rollback(){
   trap - ERR INT TERM
   if (( changed )); then
     set +e
-    docker tag "$old" "$tag" && "${c[@]}" up -d --no-deps --no-build --force-recreate ingestion-worker
+    docker tag "$rollback_image" "$tag" && "${c[@]}" up -d --no-deps --no-build --force-recreate ingestion-worker
     id=$("${c[@]}" ps -q ingestion-worker)
-    if [[ -n "$id" && "$(docker inspect -f '{{.State.Running}}' "$id")" == true && "$(docker inspect -f '{{.Image}}' "$id")" == "$old" ]]; then
+    if [[ -n "$id" && "$(docker inspect -f '{{.State.Running}}' "$id")" == true && "$(docker inspect -f '{{.Image}}' "$id")" == "$rollback_image" && "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$id")" == none ]]; then
       printf '%s\n' rolled_back > "$bundle/state"; echo "Previous ingestion worker restored: $bundle" >&2
     else
       printf '%s\n' manual_recovery_required > "$bundle/state"; echo "Ingestion worker rollback needs attention: $bundle" >&2
@@ -85,6 +104,15 @@ for attempt in $(seq 1 45); do
   sleep 2
 done
 [[ "$ready" == 1 ]] || { echo 'Ingestion worker startup marker unavailable' >&2; false; }
+ready=0
+for attempt in $(seq 1 45); do
+  [[ "$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null)" == true ]] || break
+  health=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$id")
+  [[ "$health" == healthy ]] && { ready=1; break; }
+  [[ "$health" == unhealthy || "$health" == none ]] && break
+  sleep 2
+done
+[[ "$ready" == 1 ]] || { echo 'Ingestion worker heartbeat unavailable' >&2; false; }
 for service in "${!preserved[@]}"; do
   [[ "$("${c[@]}" ps -q "$service")" == "${preserved[$service]}" && "$(docker inspect -f '{{.State.Running}}' "${preserved[$service]}")" == true ]] || { echo "Service changed: $service" >&2; false; }
 done

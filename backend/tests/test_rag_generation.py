@@ -218,6 +218,35 @@ def _make_generation_service(
 
 
 class TestClaimScopeAbstention:
+    @pytest.mark.xfail(strict=True, reason="Exact text match does not detect contradictions between retrieved passages")
+    @pytest.mark.asyncio
+    async def test_verbatim_gratuity_conflicting_with_another_source_is_not_verified(self):
+        text = "La procédure A est gratuite."
+        chunks = [
+            replace(_make_chunks(2)[0], content=text),
+            replace(_make_chunks(2)[1], content="La procédure A est payante."),
+        ]
+        retrieval = MagicMock()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=chunks))
+        service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
+        gemini.generate = AsyncMock(return_value=_make_gemini_response(text))
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="La procédure A est-elle payante ?", language="fr"))
+        assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+
+    @pytest.mark.asyncio
+    async def test_prompt_contains_selected_evidence_with_personal_data_masked(self):
+        chunks = [
+            replace(_make_chunks(2)[0], content="La procédure A concerne les végétaux. Contact : example@example.org"),
+            replace(_make_chunks(2)[1], content="La procédure A est payante."),
+        ]
+        retrieval = MagicMock()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=chunks))
+        service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
+        await service.generate(TEST_TENANT, GenerationRequest(query="La procédure A est-elle payante ?", language="fr"))
+        prompt = gemini.generate.await_args.args[0].contents
+        assert "La procédure A concerne les végétaux." in prompt
+        assert "La procédure A est payante." in prompt
+        assert "example@example.org" not in prompt
     @pytest.mark.parametrize("answer", [
         "La procédure A ne coûte rien.",
         "الإجراء A مجاني.",

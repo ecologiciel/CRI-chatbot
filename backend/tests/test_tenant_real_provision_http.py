@@ -340,6 +340,25 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             async with context.db_session() as session:
                 source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
                 source.source_url = old_url
+            # A concurrent metadata update cannot commit after the final
+            # source check but before the delivery decision is complete.
+            from app.api.v1.public_chat import _public_source_guard
+            found = await retrieval.retrieve(context, "question", language="fr")
+            guarded_result = {"chunk_ids": [chunk.chunk_id for chunk in found.chunks],
+                              "sources": GenerationService._build_sources(found.chunks)}
+            async def change_metadata():
+                async with context.db_session() as session:
+                    row = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
+                    row.source_url = "https://example.com/locked-update"
+            async with _public_source_guard(context, guarded_result) as valid:
+                assert valid
+                update_source = asyncio.create_task(change_metadata())
+                await asyncio.sleep(0.2)
+                assert not update_source.done()
+            await asyncio.wait_for(update_source, timeout=10)
+            async with context.db_session() as session:
+                row = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
+                row.source_url = old_url
             generation_started.clear()
             finish_generation.clear()
             async with context.db_session() as session:

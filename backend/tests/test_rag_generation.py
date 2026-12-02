@@ -217,6 +217,20 @@ def _make_generation_service(
 
 
 class TestClaimScopeAbstention:
+    @pytest.mark.xfail(strict=True, reason="The lexical guard does not yet verify supporting evidence")
+    @pytest.mark.asyncio
+    async def test_supported_specific_negative_claim_should_remain_answerable(self):
+        # Synthetic institution and procedure: this is not a statement about ONSSA.
+        claim = "L'institution ne facture aucun frais pour la procédure A."
+        chunk = _make_chunks(1)[0].model_copy(update={"content": claim})
+        retrieval = MagicMock()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=[chunk]))
+        service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
+        gemini.generate = AsyncMock(return_value=_make_gemini_response(claim))
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="La procédure A coûte-t-elle quelque chose ?", language="fr"))
+        assert result.answer == claim
+        assert result.sources
+
     @pytest.mark.asyncio
     async def test_unscoped_absence_does_not_leak_as_answer_or_source(self):
         service, _, gemini, _ = _make_generation_service()

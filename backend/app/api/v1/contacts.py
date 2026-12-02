@@ -389,7 +389,7 @@ async def update_contact(
     tenant: TenantContext = Depends(get_current_tenant),
     admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
 ) -> ContactResponse:
-    """Update contact (tags, name, opt_in_status, etc.)."""
+    """Update contact fields; consent uses its dedicated endpoint."""
     service = get_contact_service()
     contact = await service.update_contact(tenant, contact_id, data)
     return ContactResponse.model_validate(contact)

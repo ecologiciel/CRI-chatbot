@@ -19,7 +19,9 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import selectinload
 
-from app.core.exceptions import CRIDecryptionError, CRIEncryptionError, DuplicateResourceError, ResourceNotFoundError
+from app.core.exceptions import (
+    CRIDecryptionError, CRIEncryptionError, DuplicateResourceError, ResourceNotFoundError, ValidationError,
+)
 from app.core.tenant import TenantContext
 from app.models.consent_audit_outbox import ConsentAuditOutbox
 from app.models.campaign import Campaign, CampaignRecipient
@@ -293,6 +295,8 @@ class ContactService:
         Raises:
             ResourceNotFoundError: If contact does not exist.
         """
+        if data.opt_in_status is not None:
+            raise ValidationError("Utilisez le parcours dédié au changement de consentement")
         async with tenant.db_session() as session:
             result = await session.execute(
                 select(Contact).where(Contact.id == contact_id),
@@ -311,8 +315,6 @@ class ContactService:
                 contact.language = data.language
             if data.cin is not None:
                 contact.cin = data.cin
-            if data.opt_in_status is not None:
-                contact.opt_in_status = data.opt_in_status
             if data.tags is not None:
                 contact.tags = data.tags
             if data.source is not None:

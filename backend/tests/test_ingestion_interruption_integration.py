@@ -118,6 +118,23 @@ async def test_cancelled_candidate_remains_unpublished_and_retry_works():
                 await service.reindex_document(tenant, doc_id, "Version malgré une panne de nettoyage.", "Guide")
             result = await RetrievalService().retrieve(tenant, "guide")
             assert result.chunks[0].content == "Version malgré une panne de nettoyage."
+            for interrupt_after_delete in (False, True):
+                content = f"Version publiée avant interruption {interrupt_after_delete}."
+                original_delete = qdrant.delete
+
+                async def interrupted_delete(*args, **kwargs):
+                    if interrupt_after_delete:
+                        await original_delete(*args, **kwargs)
+                    raise asyncio.CancelledError()
+
+                with patch.object(qdrant, "delete", side_effect=interrupted_delete):
+                    with pytest.raises(asyncio.CancelledError):
+                        await service.reindex_document(tenant, doc_id, content, "Guide")
+                visible = await RetrievalService().retrieve(tenant, "guide")
+                assert len(visible.chunks) == 1 and visible.chunks[0].content == content
+                await service.reindex_document(tenant, doc_id, content, "Guide")
+                retried = await RetrievalService().retrieve(tenant, "guide")
+                assert len(retried.chunks) == 1 and retried.chunks[0].content == content
     finally:
         await qdrant.close()
         await engine.dispose()

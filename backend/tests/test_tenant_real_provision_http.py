@@ -63,6 +63,7 @@ async def test_http_creates_isolated_institution_resources():
             stack.enter_context(patch("app.core.tenant.get_session_factory", return_value=factory))
             stack.enter_context(patch("app.api.v1.admins.get_session_factory", return_value=factory))
             stack.enter_context(patch("app.api.v1.tenant.get_session_factory", return_value=factory))
+            stack.enter_context(patch("app.api.v1.tenant.get_qdrant", return_value=qdrant))
             stack.enter_context(patch("app.api.v1.public_chat.get_session_factory", return_value=factory))
             stack.enter_context(patch("app.api.v1.public_chat.get_redis", return_value=redis))
             stack.enter_context(patch("app.services.auth.service.get_session_factory", return_value=factory))

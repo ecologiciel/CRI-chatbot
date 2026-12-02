@@ -441,6 +441,8 @@ def _get_redis_settings() -> RedisSettings:
 
 class WorkerSettings:
     """ARQ worker configuration for supervised learning reinjection."""
+    health_check_interval = 30
+    health_check_key = "platform:worker:learning:heartbeat-v1"
 
     functions = [reinject_learning_task]
     queue_name = LEARNING_QUEUE

@@ -147,6 +147,8 @@ async def recover_expired_notifications(ctx: dict) -> int:
 
 
 class WorkerSettings:
+    health_check_interval = 30
+    health_check_key = "platform:worker:dossier-outbox:heartbeat-v1"
     functions: list = []
     cron_jobs = [
         cron(drain_notifications, second={0, 10, 20, 30, 40, 50}),

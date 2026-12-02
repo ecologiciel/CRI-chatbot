@@ -19,9 +19,17 @@ async def _fake_turn_guard(*_args):
     yield
 
 
+@asynccontextmanager
+async def _fake_delivery_guard(*_args):
+    yield SimpleNamespace(public_config={})
+
+
 @pytest.fixture(autouse=True)
 def mock_turn_guard():
-    with patch("app.api.v1.public_chat._public_turn_guard", _fake_turn_guard):
+    with (
+        patch("app.api.v1.public_chat._public_turn_guard", _fake_turn_guard),
+        patch("app.api.v1.public_chat._public_delivery_guard", _fake_delivery_guard),
+    ):
         yield
 
 
@@ -219,3 +227,57 @@ async def test_session_creation_platform_limit_is_shared_across_institutions():
             await create_session("third", Response())
     assert exc.value.status_code == 429
     assert redis.setex.await_count == 2
+
+
+def test_public_citation_masks_identifiers_in_title_and_sections():
+    from app.api.v1.public_chat import _public_citation
+
+    source = {
+        "title": "Contact private@example.com",
+        "section_path": ["Téléphone 0612345678", "Conditions générales"],
+        "url": "https://example.com/source",
+        "page_numbers": [1],
+        "language": "fr",
+    }
+    result = _public_citation(source)
+    assert "private@example.com" not in result.title
+    assert "0612345678" not in result.section_path[0]
+    assert result.section_path[1] == "Conditions générales"
+    assert result.url == "https://example.com/source"
+    assert source["title"] == "Contact private@example.com"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/source?token=synthetic-secret",
+        "https://example.com/source?X-Amz-Signature=synthetic-secret",
+        "https://example.com/source?email=private%40example.com",
+        "https://example.com/source?info=private%2540example.com",
+        "https://example.com/source#private%40example.com",
+    ],
+)
+def test_public_citation_omits_urls_with_detected_secrets_or_identifiers(url):
+    from app.api.v1.public_chat import _public_citation
+
+    assert _public_citation({"title": "Source", "url": url}).url is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.onssa.gov.ma/plant-health/?lang=ar",
+        "https://www.onssa.gov.ma/wp-content/uploads/2023/01/LOI.76-17.FR_.pdf#page=13",
+    ],
+)
+def test_public_citation_retains_benign_official_urls(url):
+    from app.api.v1.public_chat import _public_citation
+
+    assert _public_citation({"title": "Source", "url": url}).url == url
+
+
+@pytest.mark.parametrize("url", ["https://%5B/source", "https://example.com/source?x=%0a"])
+def test_public_citation_omits_urls_invalid_after_decoding(url):
+    from app.api.v1.public_chat import _public_citation
+
+    assert _public_citation({"title": "Source", "url": url}).url is None

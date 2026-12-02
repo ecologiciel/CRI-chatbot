@@ -47,9 +47,17 @@ class KBDocumentValidationRequest(BaseModel):
     source_authority: str = Field(..., min_length=1, max_length=300)
     source_reference: str = Field(..., min_length=1, max_length=500)
     source_version: str = Field(..., min_length=1, max_length=100)
+    external_ai_authorized: bool = Field(..., strict=True)
     published_at: date | None = None
     source_url: str | None = Field(default=None, max_length=1000)
     expires_at: date | None = None
+
+    @field_validator("external_ai_authorized")
+    @classmethod
+    def require_external_ai_authorization(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError("L'autorisation de traitement par le fournisseur d'IA est requise.")
+        return value
 
     @field_validator("source_url", mode="before")
     @classmethod

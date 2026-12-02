@@ -30,7 +30,7 @@ from app.core.exceptions import EmbeddingError
 from app.core.redis import get_redis
 from app.core.tenant import TenantContext
 from app.schemas.ai import EmbeddingRequest, EmbeddingResponse
-from app.services.ai.gemini import _daily_request_quota_exhausted, _is_retryable
+from app.services.ai.provider_retry import _daily_request_quota_exhausted, _is_retryable
 from app.services.ai.usage_tracking import USAGE_TRACKING_TIMEOUT_SECONDS, UsageAccountingError
 
 logger = structlog.get_logger()
@@ -192,29 +192,31 @@ class EmbeddingService:
                     self._embed_batch_internal(batch, request.task_type),
                     timeout=EMBEDDING_BATCH_TIMEOUT_SECONDS,
                 )
+                # Record each completed provider batch before starting another.
+                # A later batch failure must not erase usage already incurred.
+                # Token metadata may be absent, in which case tokens is only
+                # an approximation; provider billing remains authoritative.
+                try:
+                    async with asyncio.timeout(USAGE_TRACKING_TIMEOUT_SECONDS):
+                        await self._track_cost(tenant, tokens)
+                except Exception as exc:
+                    self._logger.error(
+                        "ai_usage_tracking_failed",
+                        tenant=tenant.slug,
+                        operation="embedding",
+                        error_type=type(exc).__name__,
+                    )
+                    raise UsageAccountingError() from None
+                EMBEDDING_TOKENS.labels(tenant=tenant.slug, model=self._model).inc(tokens)
                 all_vectors.extend(vectors)
                 total_tokens += tokens
 
             latency_ms = (time.monotonic() - start_time) * 1000
 
             # Prometheus metrics
-            EMBEDDING_TOKENS.labels(tenant=tenant.slug, model=self._model).inc(total_tokens)
             EMBEDDING_LATENCY.labels(tenant=tenant.slug, model=self._model).observe(
                 latency_ms / 1000
             )
-
-            # Cost tracking per tenant in Redis
-            try:
-                async with asyncio.timeout(USAGE_TRACKING_TIMEOUT_SECONDS):
-                    await self._track_cost(tenant, total_tokens)
-            except Exception as exc:
-                self._logger.error(
-                    "ai_usage_tracking_failed",
-                    tenant=tenant.slug,
-                    operation="embedding",
-                    error_type=type(exc).__name__,
-                )
-                raise UsageAccountingError() from None
             EMBEDDING_REQUESTS.labels(tenant=tenant.slug, model=self._model, status="success").inc()
 
             self._logger.info(
@@ -297,7 +299,7 @@ class EmbeddingService:
         return response.embeddings
 
     async def _track_cost(self, tenant: TenantContext, tokens: int) -> None:
-        """Track embedding token usage per tenant per month in Redis."""
+        """Track one completed embedding provider batch for a tenant and month."""
         from datetime import UTC, datetime
 
         redis = get_redis()

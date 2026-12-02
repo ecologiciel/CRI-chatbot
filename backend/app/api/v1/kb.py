@@ -246,7 +246,7 @@ async def validate_document(
                 action="kb_validate",
                 resource_type="kb_document",
                 resource_id=str(document_id),
-                details={"decision": "approved"},
+                details={"decision": "approved", "external_ai_authorized": True},
             )
         )
         await session.flush()

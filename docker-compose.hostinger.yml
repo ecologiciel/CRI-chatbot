@@ -357,7 +357,7 @@ services:
   learning-worker:
     <<: *app-hardening
     stop_grace_period: 180s
-    image: chatbot-demo-backend:ed3192b5b1d5ff4e94522eb9de9a5ce1972c04af
+    image: chatbot-learning:hostinger-v1
     environment:
       <<: *backend-environment
       POSTGRES_HOST: postgres

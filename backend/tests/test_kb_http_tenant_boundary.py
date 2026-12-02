@@ -131,6 +131,7 @@ async def test_authenticated_http_cannot_cross_document_tenant_boundary():
                     "source_authority": "Fixture",
                     "source_reference": "Ref",
                     "source_version": "v1",
+                    "external_ai_authorized": True,
                 }
                 assert (
                     await client.post(

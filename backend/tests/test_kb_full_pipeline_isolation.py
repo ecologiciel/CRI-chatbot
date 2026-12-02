@@ -183,6 +183,7 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                     "source_authority": "Fixture",
                     "source_reference": "Ref",
                     "source_version": "v1",
+                    "external_ai_authorized": True,
                 }
                 assert (
                     await client.post(
@@ -242,6 +243,7 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                     "source_authority": "Fixture",
                     "source_reference": "Ref",
                     "source_version": "v1",
+                    "external_ai_authorized": True,
                 }
                 assert (
                     await client.post(
@@ -249,6 +251,22 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                     )
                 ).status_code == 404
                 assert await queue.queued_jobs() == []
+                for invalid_authorization in (None, False, "true"):
+                    invalid_evidence = dict(evidence)
+                    if invalid_authorization is None:
+                        del invalid_evidence["external_ai_authorized"]
+                    else:
+                        invalid_evidence["external_ai_authorized"] = invalid_authorization
+                    denied = await client.post(
+                        f"/api/v1/kb/documents/{new_id}/validate",
+                        headers=headers_a,
+                        json=invalid_evidence,
+                    )
+                    assert denied.status_code == 422
+                    assert await queue.queued_jobs() == []
+                assert (
+                    await client.get(f"/api/v1/kb/documents/{new_id}", headers=headers_a)
+                ).json()["status"] == "pending_validation"
                 accepted = await client.post(
                     f"/api/v1/kb/documents/{new_id}/validate", headers=headers_a, json=evidence
                 )
@@ -298,7 +316,7 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                     )
                 ).one()
                 assert audit.tenant_slug == a.slug and audit.user_id == admin_a
-                assert audit.details == {"decision": "approved"}
+                assert audit.details == {"decision": "approved", "external_ai_authorized": True}
             # Create the other institution's independent approved source.
             async with AsyncClient(
                 transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="http://test"

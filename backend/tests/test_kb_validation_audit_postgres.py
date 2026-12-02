@@ -36,7 +36,10 @@ async def test_approval_is_audited_atomically_serialized_and_tenant_scoped():
     document_id, actor = uuid.uuid4(), uuid.uuid4()
     admin = SimpleNamespace(sub=str(actor))
     evidence = KBDocumentValidationRequest(
-        source_authority="Fixture", source_reference="Guide", source_version="v1"
+        source_authority="Fixture",
+        source_reference="Guide",
+        source_version="v1",
+        external_ai_authorized=True,
     )
     queue = AsyncMock()
     try:
@@ -105,7 +108,7 @@ async def test_approval_is_audited_atomically_serialized_and_tenant_scoped():
                 "kb_validate",
                 str(document_id),
             )
-            assert audit.details == {"decision": "approved"}
+            assert audit.details == {"decision": "approved", "external_ai_authorized": True}
     finally:
         async with engine.begin() as conn:
             for current in (tenant, other):

@@ -276,6 +276,7 @@ async def test_http_creates_isolated_institution_resources():
                                 "source_authority": "Fixture",
                                 "source_reference": "Ref",
                                 "source_version": "v1",
+                                "external_ai_authorized": True,
                                 "source_url": f"https://example.com/fixture/{index}",
                             },
                         )
@@ -317,6 +318,7 @@ async def test_http_creates_isolated_institution_resources():
                                 document_ids[i]
                             ]
                             assert f"institution {i}" in found.chunks[0].content
+                        await _check_evaluation_eligibility(tenants[0], document_ids[0])
                         await _check_public_demos(
                             client, headers, tenant_headers, tenant_ids, slugs, retrieval
                         )
@@ -325,6 +327,35 @@ async def test_http_creates_isolated_institution_resources():
         await qdrant.close()
         await redis.aclose()
         await engine.dispose()
+
+
+async def _check_evaluation_eligibility(tenant, document_id):
+    """Evaluation must use the same published-corpus rules as retrieval."""
+    from app.models.enums import KBDocumentStatus
+    from app.services.rag.evaluation_documents import eligible_documents_query
+
+    doc_id = uuid.UUID(document_id)
+    async with tenant.db_session() as session:
+        source = await session.get(KBDocument, doc_id)
+        assert source and source.active_index_version is not None
+        original_reference = source.source_reference
+        original_status = source.status
+        original_version = source.active_index_version
+
+        async def eligible():
+            await session.flush()
+            return set((await session.execute(eligible_documents_query({doc_id}))).scalars())
+
+        assert doc_id in await eligible()
+        source.source_reference = " "
+        assert doc_id not in await eligible()
+        source.source_reference = original_reference
+        source.status = KBDocumentStatus.pending
+        assert doc_id in await eligible()  # A published old version remains searchable.
+        source.active_index_version = None
+        assert doc_id not in await eligible()
+        source.active_index_version = original_version
+        source.status = original_status
 
 
 async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs, retrieval):
@@ -357,6 +388,8 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
     provider = AsyncMock()
     provider.classify_intent.return_value = "faq"
     provider.generate_simple.return_value = "fr"
+    generation_started = asyncio.Event()
+    finish_generation = asyncio.Event()
 
     async def fake_generate(request, tenant):
         if "classificateur de pertinence" in (request.system_instruction or ""):
@@ -371,6 +404,9 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
         index = slugs.index(tenant.slug)
         assert f"institution {index}" in request.contents
         assert f"institution {1 - index}" not in request.contents
+        if "PAUSE_TEST" in request.contents:
+            generation_started.set()
+            await asyncio.wait_for(finish_generation.wait(), timeout=10)
         return GeminiResponse(
             text=f"Réponse fixture {index}",
             input_tokens=1,
@@ -428,9 +464,11 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
         async with AsyncClient(
             transport=ASGITransport(app=app, client=("127.0.0.1", 1234)), base_url="https://test"
         ) as public:
+            session_tokens = []
             for i, slug in enumerate(slugs):
                 session = await public.post(f"/api/v1/public/{slug}/session")
                 assert session.status_code == 200
+                session_tokens.append(session.cookies["demo_chat_session"])
                 reply = await public.post(
                     f"/api/v1/public/{slug}/messages",
                     json={"message": "Quelle est la source ?", "language": "fr"},
@@ -443,6 +481,229 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 assert [source["url"] for source in reply.json()["sources"]] == [
                     f"https://example.com/fixture/{i}"
                 ]
+            from app.core.tenant import TenantContext
+
+            context = TenantContext(tenant_ids[0], slugs[0], "Fixture", "active", None)
+            # A source title can accidentally contain contact information. It
+            # must not be exposed in public citations or recorded as such.
+            async with context.db_session() as session:
+                source = await session.scalar(
+                    select(KBDocument).where(KBDocument.title == "Source fixture 0")
+                )
+                source.title = "Source fixture 0 private@example.com"
+            private_title = await public.post(
+                f"/api/v1/public/{slugs[0]}/messages",
+                json={"message": "Quelle est la source ?", "language": "fr"},
+            )
+            assert private_title.status_code == 200
+            assert private_title.json()["answer"] == "Réponse fixture 0"
+            assert private_title.json()["sources"]
+            assert "private@example.com" not in str(private_title.json()["sources"])
+            async with context.db_session() as session:
+                source = await session.scalar(
+                    select(KBDocument).where(
+                        KBDocument.title == "Source fixture 0 private@example.com"
+                    )
+                )
+                source.title = "Source fixture 0"
+            async with context.db_session() as session:
+                source = await session.scalar(
+                    select(KBDocument).where(KBDocument.title == "Source fixture 0")
+                )
+                original_url = source.source_url
+                source.source_url = "https://example.com/fixture/0?token=synthetic-secret"
+            private_url = await public.post(
+                f"/api/v1/public/{slugs[0]}/messages",
+                json={"message": "Quelle est la source ?", "language": "fr"},
+            )
+            assert private_url.status_code == 200
+            assert private_url.json()["answer"] == "Réponse fixture 0"
+            assert private_url.json()["sources"][0]["url"] is None
+            assert "synthetic-secret" not in str(private_url.json())
+            async with context.db_session() as session:
+                source = await session.scalar(
+                    select(KBDocument).where(KBDocument.title == "Source fixture 0")
+                )
+                source.source_url = original_url
+            # Creating B's session must not overwrite A's path-scoped cookie.
+            again = await public.post(
+                f"/api/v1/public/{slugs[0]}/messages",
+                json={"message": "Quelle est la source ?", "language": "fr"},
+            )
+            assert again.status_code == 200 and again.json()["answer"] == "Réponse fixture 0"
+            # An explicitly transplanted session from A cannot access B even
+            # though both institutions are enabled and use the same origin.
+            calls = provider.generate.await_count
+            foreign = await public.post(
+                f"/api/v1/public/{slugs[1]}/messages",
+                headers={"Cookie": f"demo_chat_session={session_tokens[0]}"},
+                json={"message": "Quelle est la source ?", "language": "fr"},
+            )
+            assert foreign.status_code == 401
+            assert provider.generate.await_count == calls
+            # Disable A while a response is being generated. The provider has
+            # already received the synthetic request, but its result must not
+            # be published after the disabling update commits.
+            from sqlalchemy import func
+
+            from app.api.v1.public_chat import _public_delivery_guard
+            from app.models.conversation import Message
+            from app.models.enums import MessageDirection
+
+            # A configuration update cannot commit while a response is in its
+            # final guarded publication section; release both before testing
+            # the inverse order (disable while generation is in progress).
+            async with _public_delivery_guard(context):
+                update = asyncio.create_task(
+                    client.patch(
+                        f"/api/v1/tenants/{tenant_ids[0]}",
+                        headers=headers,
+                        json={"public_config": {"web_enabled": False}},
+                    )
+                )
+                await asyncio.sleep(0.2)
+                assert not update.done()
+            assert (await asyncio.wait_for(update, timeout=10)).status_code == 200
+            assert (
+                await client.patch(
+                    f"/api/v1/tenants/{tenant_ids[0]}",
+                    headers=headers,
+                    json={"public_config": {"web_enabled": True}},
+                )
+            ).status_code == 200
+            # A source that becomes ineligible while the provider is running
+            # must not support a delivered answer or appear as a citation.
+            from app.models.enums import KBDocumentStatus
+
+            source_turn = asyncio.create_task(
+                public.post(
+                    f"/api/v1/public/{slugs[0]}/messages",
+                    json={"message": "Quelle est la source ? PAUSE_TEST", "language": "fr"},
+                )
+            )
+            try:
+                await asyncio.wait_for(generation_started.wait(), timeout=10)
+                async with context.db_session() as session:
+                    source = await session.scalar(
+                        select(KBDocument).where(KBDocument.title == "Source fixture 0")
+                    )
+                    assert source is not None
+                    source.status = KBDocumentStatus.expired
+            finally:
+                finish_generation.set()
+            stale = await asyncio.wait_for(source_turn, timeout=10)
+            assert stale.status_code == 200
+            assert stale.json()["answer"] != "Réponse fixture 0"
+            assert stale.json()["sources"] == []
+            async with context.db_session() as session:
+                source = await session.scalar(
+                    select(KBDocument).where(KBDocument.title == "Source fixture 0")
+                )
+                source.status = KBDocumentStatus.indexed
+            generation_started.clear()
+            finish_generation.clear()
+            metadata_turn = asyncio.create_task(
+                public.post(
+                    f"/api/v1/public/{slugs[0]}/messages",
+                    json={"message": "Quelle est la source ? PAUSE_TEST", "language": "fr"},
+                )
+            )
+            try:
+                await asyncio.wait_for(generation_started.wait(), timeout=10)
+                async with context.db_session() as session:
+                    source = await session.scalar(
+                        select(KBDocument).where(KBDocument.title == "Source fixture 0")
+                    )
+                    old_url = source.source_url
+                    source.source_url = "https://example.com/updated-source"
+            finally:
+                finish_generation.set()
+            changed = await asyncio.wait_for(metadata_turn, timeout=10)
+            assert changed.status_code == 200
+            assert changed.json()["answer"] != "Réponse fixture 0"
+            assert changed.json()["sources"] == []
+            async with context.db_session() as session:
+                source = await session.scalar(
+                    select(KBDocument).where(KBDocument.title == "Source fixture 0")
+                )
+                source.source_url = old_url
+            # A concurrent metadata update cannot commit after the final
+            # source check but before the delivery decision is complete.
+            from app.api.v1.public_chat import _public_source_guard
+
+            found = await retrieval.retrieve(context, "question", language="fr")
+            guarded_result = {
+                "chunk_ids": [chunk.chunk_id for chunk in found.chunks],
+                "sources": GenerationService._build_sources(found.chunks),
+            }
+
+            async def change_metadata():
+                async with context.db_session() as session:
+                    row = await session.scalar(
+                        select(KBDocument).where(KBDocument.title == "Source fixture 0")
+                    )
+                    row.source_url = "https://example.com/locked-update"
+
+            async with _public_source_guard(context, guarded_result) as valid:
+                assert valid
+                update_source = asyncio.create_task(change_metadata())
+                await asyncio.sleep(0.2)
+                assert not update_source.done()
+            await asyncio.wait_for(update_source, timeout=10)
+            async with context.db_session() as session:
+                row = await session.scalar(
+                    select(KBDocument).where(KBDocument.title == "Source fixture 0")
+                )
+                row.source_url = old_url
+            generation_started.clear()
+            finish_generation.clear()
+            async with context.db_session() as session:
+                outbound_before = await session.scalar(
+                    select(func.count())
+                    .select_from(Message)
+                    .where(Message.direction == MessageDirection.outbound)
+                )
+            pending = asyncio.create_task(
+                public.post(
+                    f"/api/v1/public/{slugs[0]}/messages",
+                    json={"message": "Quelle est la source ? PAUSE_TEST", "language": "fr"},
+                )
+            )
+            try:
+                await asyncio.wait_for(generation_started.wait(), timeout=10)
+                disabled = await client.patch(
+                    f"/api/v1/tenants/{tenant_ids[0]}",
+                    headers=headers,
+                    json={"public_config": {"web_enabled": False}},
+                )
+                assert disabled.status_code == 200
+            finally:
+                finish_generation.set()
+            inflight = await asyncio.wait_for(pending, timeout=10)
+            assert inflight.status_code == 404
+            async with context.db_session() as session:
+                outbound_after = await session.scalar(
+                    select(func.count())
+                    .select_from(Message)
+                    .where(Message.direction == MessageDirection.outbound)
+                )
+            assert outbound_after == outbound_before
+            calls = provider.generate.await_count
+            assert (await public.post(f"/api/v1/public/{slugs[0]}/session")).status_code == 404
+            assert (
+                await public.post(
+                    f"/api/v1/public/{slugs[0]}/messages",
+                    json={"message": "Quelle est la source ?", "language": "fr"},
+                )
+            ).status_code == 404
+            assert provider.generate.await_count == calls
+            unaffected = await public.post(
+                f"/api/v1/public/{slugs[1]}/messages",
+                json={"message": "Quelle est la source ?", "language": "fr"},
+            )
+            assert (
+                unaffected.status_code == 200 and unaffected.json()["answer"] == "Réponse fixture 1"
+            )
     sender.send_buttons.assert_not_awaited()
     unused_agent.handle.assert_not_awaited()
 

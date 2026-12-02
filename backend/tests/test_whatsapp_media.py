@@ -28,6 +28,13 @@ from app.services.whatsapp.media import (
     WhatsAppMediaHandler,
 )
 
+
+@pytest.fixture(autouse=True)
+def enable_dormant_media_path_for_legacy_unit_tests(monkeypatch):
+    """Exercise dormant processing internals without enabling them in production."""
+    monkeypatch.setattr("app.services.whatsapp.media.EXTERNAL_MEDIA_ANALYSIS_ENABLED", True)
+
+
 # ---------------------------------------------------------------------------
 # Test helpers
 # ---------------------------------------------------------------------------

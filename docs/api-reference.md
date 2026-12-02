@@ -458,6 +458,14 @@ Details d'un document avec ses chunks.
 
 ---
 
+### POST `/kb/documents/{document_id}/validate`
+
+Valider les metadonnees de provenance et autoriser l’envoi du document au fournisseur d’IA pour son indexation. Requiert un role habilite a valider les documents et le contexte de l’institution.
+
+Le corps doit inclure `source_authority`, `source_reference`, `source_version` et `external_ai_authorized: true` (booleen strict). Sans accord explicite, la requete est rejetee (422) et aucun travail d’indexation n’est lance. La decision est journalisee avec l’identite du validateur. La confirmation ne prouve pas que le document ne contient aucune donnee personnelle.
+
+---
+
 ### DELETE `/kb/documents/{document_id}`
 
 Supprimer un document, ses chunks (DB + Qdrant) et le fichier MinIO.

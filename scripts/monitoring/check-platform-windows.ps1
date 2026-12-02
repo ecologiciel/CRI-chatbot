@@ -1,6 +1,8 @@
 ﻿[CmdletBinding()]
 param(
     [string]$HealthUrl = 'https://2-25-21-84.sslip.io/api/v1/health',
+    [string]$AdminUrl = 'https://2-25-21-84.sslip.io/admin/login',
+    [string]$DemoUrl = 'https://2-25-21-84.sslip.io/onssa',
     [string]$StateDirectory = (Join-Path $env:LOCALAPPDATA 'ChatbotDemoMonitor'),
     [switch]$NoNotification
 )
@@ -8,41 +10,56 @@ $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $StateDirectory | Out-Null
 $stateFile = Join-Path $StateDirectory 'state.json'
 $logFile = Join-Path $StateDirectory 'events.log'
-$failures = 0
-$wasAlerting = $false
+$previous = $null
 if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
-    try {
-        $previous = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json
-        $failures = [Math]::Max(0, [int]$previous.failures)
-        $wasAlerting = [bool]$previous.alerting
-    } catch {
-        # A damaged state file must not stop the next health check.
-    }
+    try { $previous = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json } catch {}
 }
-$healthy = $false
-try {
-    $response = Invoke-RestMethod -Uri $HealthUrl -Method Get -TimeoutSec 15
-    $healthy = $response.status -eq 'healthy'
-} catch {
-    # This may be a local Internet problem, not necessarily a server outage.
-}
-if ($healthy) {
+$targets = @(
+    @{ key = 'api'; label = 'API'; url = $HealthUrl },
+    @{ key = 'admin'; label = 'Administration'; url = $AdminUrl },
+    @{ key = 'demo'; label = 'Démo ONSSA'; url = $DemoUrl }
+)
+$checks = [ordered]@{}
+$messages = @()
+$anyFailure = $false
+$anyAlert = $false
+$maxFailures = 0
+foreach ($target in $targets) {
+    $prior = $null
+    if ($previous -and $previous.checks) { $prior = $previous.checks.($target.key) }
+    # Preserve the existing API alert counter during the one-time state upgrade.
+    if (-not $prior -and $target.key -eq 'api' -and $previous -and -not $previous.checks) { $prior = $previous }
     $failures = 0
-    $alerting = $false
-} else {
-    $failures = [Math]::Min($failures + 1, 1000)
-    $alerting = $failures -ge 2
-}
-$state = [ordered]@{ checked_utc = [DateTime]::UtcNow.ToString('o'); failures = $failures; alerting = $alerting; healthy = $healthy }
-$tempFile = Join-Path $StateDirectory ('state-' + [guid]::NewGuid().ToString('N') + '.tmp')
-$state | ConvertTo-Json -Compress | Set-Content -LiteralPath $tempFile -Encoding UTF8
-Move-Item -LiteralPath $tempFile -Destination $stateFile -Force
-if ($alerting -ne $wasAlerting) {
-    $message = if ($alerting) {
-        'La plateforme ne répond pas correctement depuis ce PC. Vérifiez aussi votre connexion Internet.'
-    } else {
-        'La plateforme répond de nouveau depuis ce PC.'
+    $wasAlerting = $false
+    if ($prior) {
+        try { $failures = [Math]::Max(0, [int]$prior.failures); $wasAlerting = [bool]$prior.alerting } catch {}
     }
+    $healthy = $false
+    try {
+        if ($target.key -eq 'api') {
+            $response = Invoke-RestMethod -Uri $target.url -Method Get -TimeoutSec 15
+            $healthy = $response.status -eq 'healthy'
+        } else {
+            $response = Invoke-WebRequest -Uri $target.url -Method Get -TimeoutSec 15 -UseBasicParsing
+            $healthy = $response.StatusCode -eq 200
+        }
+    } catch { # A local network failure may affect every target.
+    }
+    if ($healthy) { $failures = 0; $alerting = $false }
+    else { $failures = [Math]::Min($failures + 1, 1000); $alerting = $failures -ge 2; $anyFailure = $true }
+    if ($alerting) { $anyAlert = $true }
+    $maxFailures = [Math]::Max($maxFailures, $failures)
+    $checks[$target.key] = [ordered]@{ healthy = $healthy; failures = $failures; alerting = $alerting }
+    if ($alerting -ne $wasAlerting) {
+        if ($alerting) { $messages += "$($target.label) : deux échecs depuis ce PC. Vérifiez aussi votre connexion Internet." }
+        else { $messages += "$($target.label) : le contrôle répond de nouveau depuis ce PC." }
+    }
+}
+$state = [ordered]@{ checked_utc = [DateTime]::UtcNow.ToString('o'); failures = $maxFailures; alerting = $anyAlert; healthy = -not $anyFailure; checks = $checks }
+$tempFile = Join-Path $StateDirectory ('state-' + [guid]::NewGuid().ToString('N') + '.tmp')
+$state | ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath $tempFile -Encoding UTF8
+Move-Item -LiteralPath $tempFile -Destination $stateFile -Force
+foreach ($message in $messages) {
     Add-Content -LiteralPath $logFile -Encoding UTF8 -Value ("{0} {1}" -f [DateTime]::UtcNow.ToString('o'), $message)
     if (-not $NoNotification) {
         try {
@@ -59,6 +76,6 @@ if ($alerting -ne $wasAlerting) {
         }
     }
 }
-if ($healthy) { Write-Output 'HEALTH_OK'; exit 0 }
-Write-Output ("HEALTH_FAILED consecutive={0} alerting={1}" -f $failures, $alerting)
+if (-not $anyFailure) { Write-Output 'HEALTH_OK'; exit 0 }
+Write-Output ("HEALTH_FAILED consecutive={0} alerting={1}" -f $maxFailures, $anyAlert)
 exit 1

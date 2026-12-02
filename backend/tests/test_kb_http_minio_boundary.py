@@ -156,6 +156,7 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                     "source_authority": "Fixture",
                     "source_reference": "Ref",
                     "source_version": "v1",
+                    "external_ai_authorized": True,
                 }
                 assert (
                     await client.post(
@@ -215,6 +216,7 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                     "source_authority": "Fixture",
                     "source_reference": "Ref",
                     "source_version": "v1",
+                    "external_ai_authorized": True,
                 }
                 assert (
                     await client.post(
@@ -271,7 +273,7 @@ async def test_authenticated_document_lifecycle_and_tenant_bucket_isolation():
                     )
                 ).one()
                 assert audit.tenant_slug == a.slug and audit.user_id == admin_a
-                assert audit.details == {"decision": "approved"}
+                assert audit.details == {"decision": "approved", "external_ai_authorized": True}
     finally:
         await queue.aclose()
         await redis.aclose()

@@ -7,14 +7,16 @@ import hashlib
 import json
 import secrets
 from contextlib import asynccontextmanager
+from datetime import date
 
 from fastapi import APIRouter, Cookie, HTTPException, Response, status
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 
 from app.core.database import get_session_factory
 from app.core.redis import get_redis
 from app.core.tenant import TenantContext, TenantResolver
-from app.models.enums import AgentType, Language, MessageDirection, MessageType, TenantStatus
+from app.models.enums import AgentType, KBDocumentStatus, Language, MessageDirection, MessageType, TenantStatus
+from app.models.kb import KBChunk, KBDocument
 from app.models.tenant import Tenant
 from app.schemas.public_chat import (
     PublicChatRequest,
@@ -26,6 +28,7 @@ from app.services.contact.service import get_contact_service
 from app.services.conversation.service import get_conversation_service
 from app.services.guardrails.pii_masker import get_pii_masker
 from app.services.orchestrator.graph import run_conversation
+from app.services.rag.retrieval import _complete_provenance
 
 router = APIRouter(prefix="/public", tags=["public-chat"])
 
@@ -102,6 +105,47 @@ async def _public_delivery_guard(tenant: TenantContext):
         ):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Démo introuvable")
         yield current
+
+
+@asynccontextmanager
+async def _public_source_guard(tenant: TenantContext, result: dict):
+    """Keep the cited passages eligible until the delivery decision commits."""
+    point_ids = result.get("chunk_ids") or []
+    sources = result.get("sources") or []
+    if not point_ids and not sources:
+        yield True
+        return
+    if (not isinstance(point_ids, list) or not point_ids or
+        any(not isinstance(item, str) or not item for item in point_ids) or
+        not isinstance(sources, list) or not sources or
+        any(not isinstance(item, dict) or not isinstance(item.get("document_id"), str)
+            for item in sources)):
+        yield False
+        return
+    async with tenant.db_session() as session:
+        rows = (await session.execute(
+            select(KBChunk.qdrant_point_id, KBDocument.id)
+            .join(KBDocument, KBDocument.id == KBChunk.document_id)
+            .where(
+                KBChunk.qdrant_point_id.in_(point_ids),
+                KBChunk.index_version == KBDocument.active_index_version,
+                KBDocument.validated_at.is_not(None),
+                KBDocument.validated_by.is_not(None),
+                *_complete_provenance(),
+                KBDocument.status.not_in([
+                    KBDocumentStatus.pending_validation, KBDocumentStatus.rejected,
+                    KBDocumentStatus.expired,
+                ]),
+                or_(KBDocument.expires_at.is_(None), KBDocument.expires_at >= date.today()),
+            )
+            .order_by(KBDocument.id, KBChunk.id)
+            .with_for_update(read=True, of=(KBDocument, KBChunk))
+        )).all()
+        current_ids = {str(row.qdrant_point_id) for row in rows}
+        current_documents = {str(row.id) for row in rows}
+        yield current_ids == set(point_ids) and all(
+            source["document_id"] in current_documents for source in sources
+        )
 
 
 async def _resolve_public_tenant(slug: str) -> tuple[TenantContext, Tenant]:
@@ -232,44 +276,55 @@ async def _process_public_message(tenant: TenantContext, tenant_record: Tenant, 
     )
 
     async with _public_delivery_guard(tenant) as current_record:
-        suppressed = result.get("suppress_auto_response", False)
-        answer = (
-            "Cette conversation n’est plus disponible. Veuillez démarrer une nouvelle session."
-            if suppressed
-            else result.get("response")
-            or "Je ne dispose pas d’une information fiable pour répondre à cette question."
-        )
-        raw_sources = [] if suppressed else result.get("sources", [])
-        sources = [
-            PublicSource.model_validate(source)
-            for source in raw_sources[:3]
-            if isinstance(source, dict)
-        ]
-        await conversations.add_message(
-            tenant,
-            conversation.id,
-            MessageDirection.outbound,
-            MessageType.text,
-            answer,
-            chunk_ids=[] if suppressed else result.get("chunk_ids", []),
-            metadata={
-                "intent": result.get("intent"),
-                "language": result.get("language"),
-                "confidence": result.get("confidence"),
-                "sources": [source.model_dump() for source in sources],
-                "channel": "web",
-            },
-        )
-        await conversations.update_metadata(
-            tenant,
-            conversation.id,
-            {"incentive_state": result.get("incentive_state", {}), "channel": "web"},
-        )
+        async with _public_source_guard(tenant, result) as evidence_current:
+            if not evidence_current:
+                result = dict(result)
+                result.update(
+                    response={
+                        "fr": "Les sources ont changé pendant la préparation de la réponse. Veuillez réessayer.",
+                        "ar": "تغيرت المصادر أثناء إعداد الإجابة. يُرجى إعادة المحاولة.",
+                        "en": "The sources changed while preparing the answer. Please try again.",
+                    }.get(result.get("language", language.value), "Les sources ont changé. Veuillez réessayer."),
+                    sources=[], chunk_ids=[], confidence=0.0,
+                )
+            suppressed = result.get("suppress_auto_response", False)
+            answer = (
+                "Cette conversation n’est plus disponible. Veuillez démarrer une nouvelle session."
+                if suppressed
+                else result.get("response")
+                or "Je ne dispose pas d’une information fiable pour répondre à cette question."
+            )
+            raw_sources = [] if suppressed else result.get("sources", [])
+            sources = [
+                PublicSource.model_validate(source)
+                for source in raw_sources[:3]
+                if isinstance(source, dict)
+            ]
+            await conversations.add_message(
+                tenant,
+                conversation.id,
+                MessageDirection.outbound,
+                MessageType.text,
+                answer,
+                chunk_ids=[] if suppressed else result.get("chunk_ids", []),
+                metadata={
+                    "intent": result.get("intent"),
+                    "language": result.get("language"),
+                    "confidence": result.get("confidence"),
+                    "sources": [source.model_dump() for source in sources],
+                    "channel": "web",
+                },
+            )
+            await conversations.update_metadata(
+                tenant,
+                conversation.id,
+                {"incentive_state": result.get("incentive_state", {}), "channel": "web"},
+            )
 
-        disclaimer = current_record.public_config.get("disclaimer", DEFAULT_DISCLAIMER)
-        return PublicChatResponse(
-            answer=answer,
-            language=result.get("language", language.value),
-            sources=sources,
-            disclaimer=disclaimer,
-        )
+            disclaimer = current_record.public_config.get("disclaimer", DEFAULT_DISCLAIMER)
+            return PublicChatResponse(
+                answer=answer,
+                language=result.get("language", language.value),
+                sources=sources,
+                disclaimer=disclaimer,
+            )

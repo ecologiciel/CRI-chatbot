@@ -8,20 +8,53 @@ import pytest
 from app.scripts.worker_heartbeat import check, heartbeat_key, main
 
 
+@pytest.fixture(autouse=True)
+def isolated_identity_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.scripts.worker_heartbeat.tempfile.gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr("app.scripts.worker_heartbeat._process_start_identity", lambda: "100")
+
+
 @pytest.mark.parametrize(("ttl", "expected"), [(31, True), (1, True), (0, False), (-1, False), (-2, False), (32, False), (True, False)])
 def test_only_recent_expiring_heartbeat_is_accepted(ttl, expected):
     redis = MagicMock()
     redis.ttl.return_value = ttl
+    expected_key = heartbeat_key("ingestion")
     assert check(redis, "ingestion") is expected
-    redis.ttl.assert_called_once_with(heartbeat_key("ingestion"))
+    redis.ttl.assert_called_once_with(expected_key)
 
 
-def test_worker_instances_have_distinct_heartbeat_keys():
-    with patch("app.scripts.worker_heartbeat.socket.gethostname", return_value="worker-a"):
-        first = heartbeat_key("ingestion")
-    with patch("app.scripts.worker_heartbeat.socket.gethostname", return_value="worker-b"):
-        second = heartbeat_key("ingestion")
+def test_worker_instances_have_distinct_heartbeat_keys(tmp_path, monkeypatch):
+    first_dir, second_dir = tmp_path / "a", tmp_path / "b"
+    first_dir.mkdir()
+    second_dir.mkdir()
+    monkeypatch.setattr("app.scripts.worker_heartbeat.tempfile.gettempdir", lambda: str(first_dir))
+    first = heartbeat_key("ingestion")
+    assert heartbeat_key("ingestion", create=False) == first
+    monkeypatch.setattr("app.scripts.worker_heartbeat.tempfile.gettempdir", lambda: str(second_dir))
+    second = heartbeat_key("ingestion")
     assert first != second
+
+
+def test_probe_cannot_create_missing_identity(monkeypatch):
+    monkeypatch.setenv("REDIS_PASSWORD", "fixture")
+    with patch("app.scripts.worker_heartbeat.redis.Redis") as client:
+        assert main(["ingestion"]) == 1
+        client.return_value.ttl.assert_not_called()
+
+
+def test_new_container_process_does_not_reuse_old_identity(monkeypatch):
+    first = heartbeat_key("ingestion")
+    monkeypatch.setattr("app.scripts.worker_heartbeat._process_start_identity", lambda: "101")
+    with pytest.raises(FileNotFoundError):
+        heartbeat_key("ingestion", create=False)
+    second = heartbeat_key("ingestion")
+    assert first != second
+
+
+def test_invalid_identity_is_rejected(tmp_path):
+    (tmp_path / "cri-worker-ingestion-100.id").write_text("invalid", encoding="ascii")
+    with pytest.raises(ValueError):
+        heartbeat_key("ingestion", create=False)
 
 
 def test_unknown_worker_is_rejected_without_connecting():
@@ -42,6 +75,7 @@ def test_failure_does_not_print_secret(monkeypatch, capsys):
 
 def test_main_closes_connection(monkeypatch):
     monkeypatch.setenv("REDIS_PASSWORD", "fixture")
+    heartbeat_key("purge")
     client = MagicMock()
     client.ttl.return_value = 10
     with patch("app.scripts.worker_heartbeat.redis.Redis", return_value=client):

@@ -42,7 +42,10 @@ import {
   useDocuments,
   useDocumentCategories,
   useDocumentAiEvidence,
+  useDocumentAiReview,
   useDeleteDocument,
+  useReviewDocumentAi,
+  useRevokeDocumentAi,
   useReindexDocument,
   useValidateDocument,
 } from "@/hooks/use-documents";
@@ -150,6 +153,7 @@ export function DocumentTable() {
   const [page, setPage] = useState(1);
   const [selectedDocument, setSelectedDocument] = useState<KBDocument | null>(null);
   const aiEvidence = useDocumentAiEvidence(canValidate && selectedDocument?.validated_at ? selectedDocument.id : null);
+  const aiReview = useDocumentAiReview(canValidate && selectedDocument?.validated_at ? selectedDocument.id : null);
   const [authorizedDocumentId, setAuthorizedDocumentId] = useState<string | null>(null);
   const [reviewedFile, setReviewedFile] = useState<{ id: string; sha256: string } | null>(null);
   const reviewEpoch = useRef(0);
@@ -173,6 +177,8 @@ export function DocumentTable() {
   const deleteDoc = useDeleteDocument();
   const reindexDoc = useReindexDocument();
   const validateDoc = useValidateDocument();
+  const reviewAi = useReviewDocumentAi();
+  const revokeAi = useRevokeDocumentAi();
 
   const documents = data?.items ?? [];
   const total = data?.total ?? 0;
@@ -222,7 +228,7 @@ export function DocumentTable() {
     try {
       const file = await api.download(`/kb/documents/${doc.id}/file`);
       let sha256: string | null = null;
-      if (canValidate && doc.status === "pending_validation") {
+      if (canValidate && (doc.status === "pending_validation" || doc.validated_at)) {
         const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
         sha256 = Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join("");
       }
@@ -241,6 +247,25 @@ export function DocumentTable() {
     } finally {
       setDownloading(false);
     }
+  }
+
+  function handleAiReview(doc: KBDocument) {
+    if (reviewedFile?.id !== doc.id || authorizedDocumentId !== doc.id) return;
+    reviewAi.mutate({ id: doc.id, sha256: reviewedFile.sha256 }, {
+      onSuccess: () => {
+        setAuthorizedDocumentId(null);
+        setReviewedFile(null);
+        toast.success("Décision enregistrée", { description: "Réindexez le document pour lier son index au fichier examiné." });
+      },
+      onError: () => toast.error("Réexamen impossible", { description: "Le fichier a pu changer. Téléchargez-le de nouveau et réessayez." }),
+    });
+  }
+
+  function handleAiRevocation(doc: KBDocument) {
+    revokeAi.mutate(doc.id, {
+      onSuccess: () => toast.success("Retrait enregistré", { description: "Un envoi déjà commencé peut se terminer." }),
+      onError: () => toast.error("Retrait impossible. Réessayez."),
+    });
   }
 
   function updateEvidence(
@@ -509,6 +534,31 @@ export function DocumentTable() {
                     aiEvidence.data?.audit_event_found ?
                       "Une validation avec autorisation d’envoi à l’IA figure dans le journal. Cette trace ne garantit pas qu’elle couvre la version actuelle du document." :
                       "Aucune validation avec autorisation d’envoi à l’IA trouvée dans le journal. Vérifiez l’autorisation avant toute utilisation."}
+                </div>
+              )}
+              {canValidate && selectedDocument.validated_at && (
+                <div className="space-y-2 rounded border p-3">
+                  <p className="font-medium">Décision d’utilisation par l’IA</p>
+                  {aiReview.isLoading ? <p>Vérification de la décision…</p> : aiReview.isError ?
+                    <p>Impossible de vérifier la décision. Réessayez.</p> : aiReview.data && <>
+                      <p>{aiReview.data.state === "missing" ? "Aucune décision liée au fichier n’est enregistrée." :
+                        aiReview.data.state === "revoked" ? "La décision a été retirée." : "Une décision liée au fichier est enregistrée. Une indexation est nécessaire après chaque réexamen."}</p>
+                      {!aiReview.data.enforcement_active && <p>La protection complète n’est pas encore active : enregistrer ou retirer cette décision ne garantit pas encore l’arrêt des utilisations par l’IA.</p>}
+                      <label className="flex items-start gap-2">
+                        <input type="checkbox" checked={authorizedDocumentId === selectedDocument.id}
+                          onChange={(event) => setAuthorizedDocumentId(event.target.checked ? selectedDocument.id : null)} />
+                        <span>Après téléchargement et examen, j’autorise l’utilisation de ce fichier par Gemini pour l’indexation et les réponses.</span>
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        <Button onClick={() => handleAiReview(selectedDocument)} disabled={reviewAi.isPending || authorizedDocumentId !== selectedDocument.id || reviewedFile?.id !== selectedDocument.id}>
+                          {reviewAi.isPending ? "Enregistrement…" : "Enregistrer le réexamen"}
+                        </Button>
+                        {aiReview.data.state === "recorded" && <Button variant="outline" onClick={() => handleAiRevocation(selectedDocument)} disabled={revokeAi.isPending}>
+                          {revokeAi.isPending ? "Retrait…" : "Retirer la décision"}
+                        </Button>}
+                      </div>
+                      <p>Un envoi déjà commencé peut se terminer après une demande de retrait.</p>
+                    </>}
                 </div>
               )}
               {canValidate && selectedDocument.status === "pending_validation" && <DocumentAiNotice />}

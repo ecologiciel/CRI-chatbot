@@ -53,7 +53,7 @@ async def test_http_creates_isolated_institution_resources(tmp_path):
     try:
         from app.services.auth.service import AuthService
         async with factory() as session:
-            session.add(Admin(id=admin_id, email=f"{admin_id}@example.invalid", password_hash=AuthService.hash_password("Fixture-Super-Password-42!"),
+            session.add(Admin(id=admin_id, email=f"{admin_id}@example.com", password_hash=AuthService.hash_password("Fixture-Super-Password-42!"),
                               full_name="Fixture", role=AdminRole.super_admin, tenant_id=None,
                               is_active=True))
             await session.commit()
@@ -238,8 +238,8 @@ async def _check_real_bootstrap(tmp_path, admin_id, queue):
         "title": "Source initialisation fictive", "slug": "fixture", "category": "test", "language": "fr",
         "url": "https://example.invalid/source"}]}), encoding="utf-8")
     environment = {"DEMO_API_URL": "http://test", "DEMO_CORPUS_DIR": str(tmp_path),
-                   "DEMO_ADMIN_EMAIL": f"{admin_id}@example.invalid", "DEMO_ADMIN_PASSWORD": "Fixture-Super-Password-42!",
-                   "DEMO_TENANT_ADMIN_EMAIL": f"tenant-{admin_id}@example.invalid",
+                   "DEMO_ADMIN_EMAIL": f"{admin_id}@example.com", "DEMO_ADMIN_PASSWORD": "Fixture-Super-Password-42!",
+                   "DEMO_TENANT_ADMIN_EMAIL": f"tenant-{admin_id}@example.com",
                    "DEMO_TENANT_ADMIN_PASSWORD": "Fixture-Tenant-Password-42!", "DEMO_IMPORT_ONSSA_CORPUS": "true",
                    "DEMO_AUTHORIZE_EXTERNAL_AI": "true"}
     original_client = AsyncClient

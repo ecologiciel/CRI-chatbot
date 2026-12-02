@@ -40,7 +40,7 @@ backup_file="$BACKUP_DIR/pre-update-$(date +%Y%m%d-%H%M%S)-$$.dump"
 echo "PostgreSQL backup catalog verified: $backup_file"
 
 # Builds happen while the existing services remain available.
-"${COMPOSE[@]}" build backend frontend-demo frontend-admin
+"${COMPOSE[@]}" build backend demo-bootstrap frontend-demo frontend-admin
 ensure_no_durable_workers
 
 # The old ingestion worker must not publish old-format chunks during migration.

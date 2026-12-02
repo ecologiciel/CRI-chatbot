@@ -4,9 +4,11 @@ import os
 import uuid
 from datetime import UTC, datetime
 from unittest.mock import patch
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select, text
+from qdrant_client import AsyncQdrantClient, models
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -32,6 +34,9 @@ async def test_publication_waits_for_row_and_keeps_concurrent_configuration():
         raise RuntimeError("Refusing non-fixture database")
     engine = create_async_engine(URL)
     factory = async_sessionmaker(engine, expire_on_commit=False)
+    qdrant = AsyncQdrantClient(url="http://fixture-qdrant:6333")
+    await qdrant.create_collection("kb_fixture", vectors_config=models.VectorParams(size=3, distance=models.Distance.COSINE))
+    await qdrant.create_collection("kb_other", vectors_config=models.VectorParams(size=3, distance=models.Distance.COSINE))
     actor_id, tenant_id = uuid.uuid4(), uuid.uuid4()
     try:
         async with engine.begin() as conn:
@@ -48,7 +53,9 @@ async def test_publication_waits_for_row_and_keeps_concurrent_configuration():
                                status=TenantStatus.active, public_config={"web_enabled": False, "disclaimer": "before"}))
         admin = AdminTokenPayload(sub=str(actor_id), role="super_admin", tenant_id=None,
                                   exp=9999999999, iat=1700000000, jti=str(uuid.uuid4()), type="access")
-        with patch("app.api.v1.tenant.get_session_factory", return_value=factory):
+        with patch("app.api.v1.tenant.get_session_factory", return_value=factory), \
+             patch("app.api.v1.tenant.get_qdrant", return_value=qdrant), \
+             patch("app.api.v1.tenant.get_settings", return_value=SimpleNamespace(embedding_dimension=3)):
             # A source in another institution must not make this demo eligible.
             async with factory.begin() as session:
                 await set_tenant_search_path(session, "tenant_other")
@@ -64,12 +71,18 @@ async def test_publication_waits_for_row_and_keeps_concurrent_configuration():
             async with factory.begin() as session:
                 await set_tenant_search_path(session, "tenant_fixture")
                 doc_id = uuid.uuid4()
+                point_id = str(uuid.uuid4())
                 session.add(KBDocument(id=doc_id, title="Fixture", status=KBDocumentStatus.indexed,
                     validated_at=datetime.now(UTC), validated_by=actor_id, source_authority="Fixture",
                     source_reference="Ref", source_version="v1", active_index_version=1))
                 await session.flush()
                 session.add(KBChunk(document_id=doc_id, content="Fixture", chunk_index=0,
-                                    index_version=1, qdrant_point_id="fixture-point"))
+                                    index_version=1, qdrant_point_id=point_id))
+            # SQL metadata alone is insufficient, even if the vector exists in another tenant collection.
+            await qdrant.upsert("kb_other", points=[models.PointStruct(id=point_id, vector=[0.1, 0.2, 0.3])], wait=True)
+            with pytest.raises(TenantLifecycleBusyError):
+                await update_demo_publication(tenant_id, DemoPublicationUpdate(enabled=True), admin)
+            await qdrant.upsert("kb_fixture", points=[models.PointStruct(id=point_id, vector=[0.1, 0.2, 0.3])], wait=True)
             async with factory() as held:
                 row = (await held.execute(select(Tenant).where(Tenant.id == tenant_id).with_for_update())).scalar_one()
                 row.public_config = {"web_enabled": False, "disclaimer": "after"}
@@ -112,4 +125,5 @@ async def test_publication_waits_for_row_and_keeps_concurrent_configuration():
             result = await update_demo_publication(tenant_id, DemoPublicationUpdate(enabled=False), admin)
             assert result.public_config == {"web_enabled": False, "disclaimer": "after"}
     finally:
+        await qdrant.close()
         await engine.dispose()

@@ -11,7 +11,7 @@ import asyncio
 import uuid
 
 import structlog
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
@@ -312,11 +312,19 @@ async def update_demo_publication(
             # Use the same tenant-local eligibility rules as evaluation and
             # retrieval, with no fallback to similarly named public tables.
             # This is a point-in-time readiness check, not AI authorization.
-            from app.services.rag.evaluation_documents import eligible_documents_query
+            from app.services.rag.publication_readiness import has_retrievable_vector
 
             await set_tenant_search_path(session, tenant.db_schema)
-            document_id = await session.scalar(eligible_documents_query().limit(1))
-            if document_id is None:
+            try:
+                async with asyncio.timeout(5):
+                    ready = await has_retrievable_vector(
+                        session, get_qdrant(), tenant.qdrant_collection,
+                        get_settings().embedding_dimension,
+                    )
+            except Exception as exc:
+                logger.warning("publication_readiness_unavailable", error_type=type(exc).__name__)
+                raise HTTPException(status_code=503, detail="Vérification des sources indisponible ; réessayez.") from None
+            if not ready:
                 raise TenantLifecycleBusyError(
                     "Validez et indexez au moins un document avec ses sources avant publication."
                 )

@@ -11,6 +11,7 @@ from arq import cron
 
 from app.core.config import get_settings
 from app.core.database import get_session_factory
+from app.scripts.worker_heartbeat import heartbeat_key
 from app.services.crypto.versioned_envelope import VersionedEnvelopeService
 from app.services.notification.delivery import deliver_notification
 from app.services.notification.leases import (
@@ -148,7 +149,7 @@ async def recover_expired_notifications(ctx: dict) -> int:
 
 class WorkerSettings:
     health_check_interval = 30
-    health_check_key = "platform:worker:dossier-outbox:heartbeat-v1"
+    health_check_key = heartbeat_key("dossier-outbox")
     functions: list = []
     cron_jobs = [
         cron(drain_notifications, second={0, 10, 20, 30, 40, 50}),

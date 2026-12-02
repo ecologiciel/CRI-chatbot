@@ -26,6 +26,7 @@ from arq.cron import cron
 from sqlalchemy import and_, case, delete, func, or_, select, text
 
 from app.core.config import get_settings
+from app.scripts.worker_heartbeat import heartbeat_key
 from app.services.escalation.reply_retention import redact_expired_agent_replies
 from app.services.whatsapp.inbox_retention import redact_expired_inbox
 
@@ -319,7 +320,7 @@ async def task_purge_expired_data(ctx: dict) -> dict[str, Any]:
 class WorkerSettings:
     """ARQ worker configuration for CNDP data purge."""
     health_check_interval = 30
-    health_check_key = "platform:worker:purge:heartbeat-v1"
+    health_check_key = heartbeat_key("purge")
 
     # A worker consumes every job from its queue, even functions it does not
     # implement. Keep purge cron jobs away from the default ingestion queue.

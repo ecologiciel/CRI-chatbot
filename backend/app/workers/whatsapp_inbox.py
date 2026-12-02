@@ -15,6 +15,7 @@ from arq import cron
 
 from app.core.config import get_settings
 from app.core.database import get_session_factory
+from app.scripts.worker_heartbeat import heartbeat_key
 from app.services.crypto.versioned_envelope import VersionedEnvelopeService
 from app.services.whatsapp.inbox_execution import execute_claim
 from app.services.whatsapp.inbox_leases import claim_next, quarantine_expired
@@ -93,7 +94,7 @@ async def poll_statuses(ctx: dict) -> dict[str, int]:
 class WorkerSettings:
     """Separate queue and conservative shutdown for in-flight provider calls."""
     health_check_interval = 30
-    health_check_key = "platform:worker:whatsapp-inbox:heartbeat-v1"
+    health_check_key = heartbeat_key("whatsapp-inbox")
 
     functions: list = []
     cron_jobs = [

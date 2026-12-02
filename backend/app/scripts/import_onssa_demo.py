@@ -18,7 +18,7 @@ from pathlib import Path
 import httpx
 
 DEFAULT_DISCLAIMER = (
-    "Environnement de présentation alimenté par des sources ONSSA validées. "
+    "Démonstration fondée sur des sources publiques ONSSA, sans validation par l'ONSSA. "
     "Vérifiez toujours les informations importantes auprès des canaux officiels."
 )
 

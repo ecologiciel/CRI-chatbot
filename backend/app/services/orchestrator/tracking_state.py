@@ -120,9 +120,8 @@ class TrackingStateManager:
         except (json.JSONDecodeError, ValueError) as exc:
             self._logger.warning(
                 "tracking_state_deserialize_error",
-                phone_last4=phone[-4:],
                 tenant=tenant.slug,
-                error=str(exc),
+                error_type=type(exc).__name__,
             )
             return TrackingUserState()
 

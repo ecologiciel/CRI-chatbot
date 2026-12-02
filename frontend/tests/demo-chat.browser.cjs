@@ -20,7 +20,7 @@ test('public chat shows the disclaimer and makes only safe source URLs clickable
     if (request.url.endsWith('/session')) return response.end(JSON.stringify({tenant_name:'Fixture'}));
     if (request.url.endsWith('/messages')) return response.end(JSON.stringify({
       answer: 'Réponse de test', disclaimer: 'Vérifiez auprès de la source.', sources: [
-        {title:'Source valide',url:'https://example.org/source'},
+        {title:'Source valide',url:'https://example.org/source',version:'Synthèse de test non officielle',authority:'Institution de test'},
         {title:'Lien dangereux',url:'javascript:alert(1)'},
         {url:null},
       ],
@@ -36,8 +36,10 @@ test('public chat shows the disclaimer and makes only safe source URLs clickable
     await page.getByLabel('Votre question').fill('Question de test');
     await page.getByRole('button', {name:'Envoyer'}).click();
     await page.getByText('Vérifiez auprès de la source.').waitFor();
-    assert.equal(await page.getByRole('link', {name:'Source valide'}).count(), 1);
-    assert.equal(await page.getByRole('link', {name:'Lien dangereux'}).count(), 0);
+    assert.equal(await page.getByRole('link', {name:'Voir la page source indiquée pour Source valide'}).count(), 1);
+    assert.equal(await page.getByText('Version : Synthèse de test non officielle', {exact:false}).count(), 1);
+    assert.equal(await page.getByText('Autorité indiquée : Institution de test', {exact:false}).count(), 1);
+    assert.equal(await page.getByRole('link', {name:'Voir la page source indiquée pour Lien dangereux'}).count(), 0);
     assert.equal(await page.getByText('Document sans titre').count(), 1);
   } finally {
     if (browser) await browser.close();
@@ -139,7 +141,7 @@ test('two institutions keep separate browser sessions, answers and sources', asy
     for(const [page,slug,question,index] of [[a,'alpha','Question A',0],[b,'alphaextra','Question B',0],[a,'alpha','Encore A',1]]){
       await page.getByLabel('Votre question').fill(question); await page.getByRole('button',{name:'Envoyer'}).click();
       await page.getByText(`Réponse ${slug}`,{exact:true}).nth(index).waitFor();
-      await page.getByRole('link',{name:`Source ${slug}`}).nth(index).waitFor();
+      await page.getByRole('link',{name:`Voir la page source indiquée pour Source ${slug}`}).nth(index).waitFor();
     }
     assert.equal(await a.getByText('Réponse alphaextra',{exact:true}).count(),0);
     assert.equal(await b.getByText('Réponse alpha',{exact:true}).count(),0);

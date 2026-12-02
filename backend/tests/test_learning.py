@@ -148,8 +148,8 @@ class TestGenerateProposal:
             await svc.generate_ai_proposal(tenant, question.id)
 
     @pytest.mark.asyncio
-    async def test_generate_proposal_empty_chunks_still_generates(self):
-        """Aucun chunk RAG -> genere quand meme une proposition."""
+    async def test_generate_proposal_empty_chunks_abstains(self):
+        """Sans document, aucune génération externe n'est nécessaire."""
         svc = _make_learning_service()
         question = _make_question_mock()
 
@@ -168,7 +168,8 @@ class TestGenerateProposal:
         tenant = _make_tenant_mock(session)
         result = await svc.generate_ai_proposal(tenant, question.id)
         assert result is not None
-        svc._gemini.generate_simple.assert_called_once()
+        svc._gemini.generate_simple.assert_not_called()
+        assert "documents disponibles" in result.proposed_answer
 
 
 # =====================================================================

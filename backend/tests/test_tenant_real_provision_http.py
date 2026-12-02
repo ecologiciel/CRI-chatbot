@@ -250,7 +250,11 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
     provider.generate_simple.return_value = "fr"
     generation_started = asyncio.Event()
     finish_generation = asyncio.Event()
+    load_started = asyncio.Event()
+    finish_load = asyncio.Event()
+    concurrent_load_calls = 0
     async def fake_generate(request, tenant):
+        nonlocal concurrent_load_calls
         if "classificateur de pertinence" in (request.system_instruction or ""):
             return GeminiResponse(text="oui", input_tokens=1, output_tokens=1,
                                   total_tokens=2, model="fixture", latency_ms=1)
@@ -260,6 +264,11 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
         if "PAUSE_TEST" in request.contents:
             generation_started.set()
             await asyncio.wait_for(finish_generation.wait(), timeout=10)
+        if "PAUSE_LOAD" in request.contents:
+            concurrent_load_calls += 1
+            if concurrent_load_calls == 5:
+                load_started.set()
+            await asyncio.wait_for(finish_load.wait(), timeout=20)
         return GeminiResponse(text=f"Réponse fixture {index}", input_tokens=1,
                               output_tokens=1, total_tokens=2, model="fixture", latency_ms=1)
     provider.generate.side_effect = fake_generate
@@ -337,6 +346,32 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
                 json={"message": "Quelle est la source ?", "language": "fr"})
             assert foreign.status_code == 401
             assert provider.generate.await_count == calls
+            # Five distinct sessions can occupy this API process. A sixth is
+            # rejected promptly without entering the provider. No real AI call.
+            import time
+            load_tokens = []
+            for _ in range(6):
+                session = await public.post(f"/api/v1/public/{slugs[0]}/session")
+                assert session.status_code == 200
+                load_tokens.append(session.cookies["demo_chat_session"])
+            async def load_turn(token):
+                start = time.monotonic()
+                response = await public.post(f"/api/v1/public/{slugs[0]}/messages",
+                    headers={"Cookie": f"demo_chat_session={token}"},
+                    json={"message": "Quelle est la source ? PAUSE_LOAD", "language": "fr"})
+                return response, time.monotonic() - start
+            running = [asyncio.create_task(load_turn(token)) for token in load_tokens[:5]]
+            try:
+                await asyncio.wait_for(load_started.wait(), timeout=15)
+                rejected, reject_seconds = await asyncio.wait_for(load_turn(load_tokens[5]), timeout=5)
+                assert rejected.status_code == 503
+                assert concurrent_load_calls == 5
+            finally:
+                finish_load.set()
+            results = await asyncio.wait_for(asyncio.gather(*running), timeout=20)
+            assert all(response.status_code == 200 for response, _ in results)
+            print("CAPACITY_FIXTURE five_completed=5 sixth_status=503 "
+                  f"rejected_seconds={reject_seconds:.3f} max_seconds={max(t for _, t in results):.3f}")
             # Disable A while a response is being generated. The provider has
             # already received the synthetic request, but its result must not
             # be published after the disabling update commits.

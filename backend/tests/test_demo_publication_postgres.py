@@ -3,11 +3,11 @@ import asyncio
 import os
 import uuid
 from datetime import UTC, datetime
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from qdrant_client import AsyncQdrantClient, models
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
@@ -210,6 +210,22 @@ async def test_publication_waits_for_row_and_keeps_concurrent_configuration():
                 await session.execute(text("ALTER TABLE public.audit_logs DROP CONSTRAINT reject_fixture_audit"))
             result = await update_demo_publication(tenant_id, DemoPublicationUpdate(enabled=False), admin)
             assert result.public_config == {"web_enabled": False, "disclaimer": "after"}
+            # More than one SQL batch: only the last point is present.
+            await qdrant.delete("kb_fixture", points_selector=[point_id], wait=True)
+            final_point = str(uuid.UUID(int=(1 << 128) - 1))
+            async with factory.begin() as session:
+                await set_tenant_search_path(session, "tenant_fixture")
+                await session.execute(delete(KBChunk).where(KBChunk.document_id == doc_id))
+                session.add_all([KBChunk(document_id=doc_id, content="Fixture", chunk_index=i,
+                    index_version=1, qdrant_point_id=str(uuid.UUID(int=i + 1))) for i in range(128)])
+                session.add(KBChunk(document_id=doc_id, content="Last", chunk_index=128,
+                                    index_version=1, qdrant_point_id=final_point))
+            await qdrant.upsert("kb_fixture", points=[models.PointStruct(id=final_point, vector=[0.1, 0.2, 0.3])], wait=True)
+            proxy = SimpleNamespace(retrieve=AsyncMock(wraps=qdrant.retrieve))
+            with patch("app.api.v1.tenant.get_qdrant", return_value=proxy):
+                result = await update_demo_publication(tenant_id, DemoPublicationUpdate(enabled=True), admin)
+            assert result.public_config["web_enabled"] is True
+            assert proxy.retrieve.await_count == 2
     finally:
         await qdrant.close()
         await engine.dispose()

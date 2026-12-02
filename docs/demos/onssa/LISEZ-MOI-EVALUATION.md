@@ -39,3 +39,12 @@ Pour les nouvelles évaluations, le « taux de cas avec au moins une source atte
 La « part moyenne des sources attendues retrouvées @5 » est calculée par question : nombre de documents attendus distincts retrouvés parmi les cinq premiers passages, divisé par le nombre de documents attendus, puis moyenne de ces proportions sur les questions évaluables. Plusieurs passages du même document ne comptent qu'une fois. Les cas négatifs, les étiquettes invalides et les recherches échouées ou non tentées ne figurent pas dans ce dénominateur ; leurs nombres sont rapportés séparément. Cette seconde mesure n'est pas recalculée pour les anciennes séries.
 
 Ces chiffres ne prouvent ni qu'une réponse a été générée, ni qu'elle est exacte ou complète, ni que les sources la justifient. Ils dépendent de la qualité des documents étiquetés et de leur pertinence ; une relecture humaine reste indispensable.
+
+Pour résumer une série expérimentale JSON sans recopier les réponses ni les
+messages d'erreur, utiliser `python scripts/analysis/summarize-response-evaluation.py chemin-vers-resultats.json`.
+L'outil sépare erreurs techniques, cas non tentés, résultats incomplets et cas
+sans erreur signalée ; ces derniers ne sont pas des réponses validées. Les
+durées manquantes sont comptées séparément et ne sont pas traitées comme zéro.
+Une comparaison entre séries suppose de vérifier les mêmes questions, corpus,
+conditions et périodes ; l'outil ne démontre pas leur comparabilité ni la
+correction des réponses.

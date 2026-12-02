@@ -313,6 +313,19 @@ async def _check_public_demos(client, headers, tenant_headers, tenant_ids, slugs
             async with context.db_session() as session:
                 source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0 private@example.com"))
                 source.title = "Source fixture 0"
+            async with context.db_session() as session:
+                source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
+                original_url = source.source_url
+                source.source_url = "https://example.com/fixture/0?token=synthetic-secret"
+            private_url = await public.post(f"/api/v1/public/{slugs[0]}/messages",
+                json={"message": "Quelle est la source ?", "language": "fr"})
+            assert private_url.status_code == 200
+            assert private_url.json()["answer"] == "Réponse fixture 0"
+            assert private_url.json()["sources"][0]["url"] is None
+            assert "synthetic-secret" not in str(private_url.json())
+            async with context.db_session() as session:
+                source = await session.scalar(select(KBDocument).where(KBDocument.title == "Source fixture 0"))
+                source.source_url = original_url
             # Creating B's session must not overwrite A's path-scoped cookie.
             again = await public.post(f"/api/v1/public/{slugs[0]}/messages", json={"message": "Quelle est la source ?", "language": "fr"})
             assert again.status_code == 200 and again.json()["answer"] == "Réponse fixture 0"

@@ -6,7 +6,11 @@ import socket
 import httpx
 import pytest
 
-from app.core.contact_upload_limit import CONTACT_IMPORT_PATH, MAX_CONTACT_IMPORT_BODY_BYTES, MAX_CONTACT_IMPORT_BYTES
+from app.core.contact_upload_limit import (
+    CONTACT_IMPORT_PATH,
+    MAX_CONTACT_IMPORT_BODY_BYTES,
+    MAX_CONTACT_IMPORT_BYTES,
+)
 
 pytestmark = pytest.mark.skipif(os.getenv("TEST_CONTACT_PROXY") != "1", reason="requires isolated proxy fixture")
 

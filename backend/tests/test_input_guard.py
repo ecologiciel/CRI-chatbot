@@ -119,6 +119,20 @@ class TestInputGuardTopic:
     """Tests for Gemini-based topic classification."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("verdict", "allowed"), [
+        ("oui, et non une question étrangère", True),
+        ("information non déterminée", True),
+        ("non, hors sujet", False),
+        ("Non.", False),
+        ("oui", True),
+    ])
+    async def test_topic_verdict_is_first_token_not_a_substring(self, verdict, allowed):
+        with patch("app.services.guardrails.input_guard.get_gemini_service",
+                   return_value=_make_mock_gemini(verdict)):
+            result = await InputGuardService().check("Une question de test", TEST_TENANT)
+        assert result.is_safe is allowed
+
+    @pytest.mark.asyncio
     async def test_topic_classifier_uses_current_institution(self):
         tenant = TenantContext(
             id=uuid.uuid4(), slug="onssa", name="ONSSA", status="active", whatsapp_config=None

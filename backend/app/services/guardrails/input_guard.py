@@ -18,6 +18,7 @@ from app.core.metrics import INJECTION_DETECTED
 from app.core.tenant import TenantContext
 from app.schemas.ai import GeminiRequest
 from app.services.ai.gemini import get_gemini_service
+from app.services.guardrails.topic_verdict import is_explicitly_off_topic
 
 logger = structlog.get_logger()
 
@@ -303,7 +304,9 @@ class InputGuardService:
             response = await self._gemini.generate(request, tenant)
             answer = response.text.strip().lower()
 
-            if "non" in answer:
+            # Classifier output must start with its verdict. A later "non"
+            # in an explanation must not overturn an initial "oui".
+            if is_explicitly_off_topic(answer):
                 return InputGuardResult(
                     is_safe=False,
                     action="warn",

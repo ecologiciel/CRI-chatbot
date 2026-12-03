@@ -93,9 +93,11 @@ async def execute(cases: list[dict[str, str]], slug: str, condition: str) -> dic
 
     install()
     from app.core.config import get_settings
+    from app.core.evaluation_outbound_guard import block_whatsapp_sender, guard_graph
     from app.core.qdrant import close_qdrant, get_qdrant, init_qdrant
     from app.core.redis import close_redis, init_redis
     from app.core.tenant import TenantResolver
+    from app.services.orchestrator.graph import run_conversation
     from app.services.rag.evaluation_context_snapshot import capture_retrieval_context
     from app.services.rag.guarded_web_evaluation import run_guarded_web_evaluation
     from app.services.rag.retrieval import RetrievalService
@@ -113,7 +115,11 @@ async def execute(cases: list[dict[str, str]], slug: str, condition: str) -> dic
                 result["implementation_sha256"] = implementation_fingerprint(Path(__file__).resolve().parents[1])
                 return result
 
-            result = await run_guarded_web_evaluation(cases, tenant, capture, condition=condition)
+            with block_whatsapp_sender() as blocked_attempts:
+                result = await run_guarded_web_evaluation(
+                    cases, tenant, capture, condition=condition,
+                    graph=guard_graph(run_conversation, blocked_attempts),
+                )
             result["tenant"] = slug
             result["condition"] = condition
             result["warning"] = "Context checked at boundaries only; no human validation."

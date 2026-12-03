@@ -137,10 +137,12 @@ def _wrap_tenant_node(
                     "is_safe": False,
                     "guard_message": message,
                     "response": message,
+                    "sources": [], "chunk_ids": [], "retrieved_chunks": [], "confidence": 0.0,
                 }
             return {  # type: ignore[return-value]
                 "error": f"{node_name}: execution failed",
-                "response": PromptTemplates.get_message("no_answer", language),
+                "response": PromptTemplates.get_message("error_generic", language),
+                "sources": [], "chunk_ids": [], "retrieved_chunks": [], "confidence": 0.0,
             }
 
     wrapper.__name__ = node_name
@@ -168,7 +170,8 @@ def _wrap_simple_node(
             language = state.get("language", "fr")
             return {  # type: ignore[return-value]
                 "error": f"{node_name}: execution failed",
-                "response": PromptTemplates.get_message("no_answer", language),
+                "response": PromptTemplates.get_message("error_generic", language),
+                "sources": [], "chunk_ids": [], "retrieved_chunks": [], "confidence": 0.0,
             }
 
     wrapper.__name__ = node_name
@@ -481,10 +484,18 @@ async def run_conversation(
             tenant=tenant.slug,
             phone=phone[:6] + "***",
         )
+        language = "fr"
+        try:
+            from app.services.ai.language import get_language_service
+
+            detected = await get_language_service().detect(query, tenant, local_only=True)
+            language = detected.language.value
+        except Exception:
+            pass
         return {
-            "response": PromptTemplates.get_message("no_answer", "fr"),
+            "response": PromptTemplates.get_message("error_generic", language),
             "intent": "error",
-            "language": "fr",
+            "language": language,
             "chunk_ids": [],
             "sources": [],
             "confidence": 0.0,

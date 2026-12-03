@@ -111,6 +111,22 @@ async def test_node_error_does_not_disclose_sensitive_exception(tenant_node):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tenant_node", [True, False])
+@pytest.mark.parametrize("language", ["fr", "ar", "en"])
+async def test_failed_node_reports_error_and_clears_prior_evidence(tenant_node, language):
+    async def failed(*args):
+        raise RuntimeError("synthetic backend outage")
+
+    wrapper = _wrap_tenant_node(failed, "fixture") if tenant_node else _wrap_simple_node(failed, "fixture")
+    state = _make_state(language=language, confidence=0.95, chunk_ids=["stale"],
+                        sources=[{"title": "stale"}], retrieved_chunks=[{"content": "stale"}])
+    result = await wrapper(state)
+    assert result["response"] == PromptTemplates.get_message("error_generic", language)
+    assert result["confidence"] == 0.0
+    assert result["chunk_ids"] == result["sources"] == result["retrieved_chunks"] == []
+
+
+@pytest.mark.asyncio
 async def test_failed_intent_detection_blocks_faq_and_preserves_arabic():
     from app.services.orchestrator.router import Router
     from app.services.orchestrator.simple_nodes import BlockedResponseNode
@@ -139,6 +155,29 @@ async def test_graph_error_does_not_disclose_sensitive_exception():
     assert secret not in repr(result)
     assert secret not in repr(log.error.call_args)
     assert log.error.call_args.kwargs["error_type"] == "ValueError"
+
+
+@pytest.mark.asyncio
+async def test_graph_failure_reports_localized_technical_error_without_evidence():
+    graph = AsyncMock()
+    graph.ainvoke.side_effect = RuntimeError("synthetic backend outage")
+    with patch("app.services.orchestrator.graph.get_conversation_graph", return_value=graph):
+        result = await run_conversation(TEST_TENANT, "+212600000000", "ما هي مدة صلاحية الشهادة؟")
+    assert result["language"] == "ar"
+    assert result["response"] == PromptTemplates.get_message("error_generic", "ar")
+    assert result["sources"] == result["chunk_ids"] == []
+    assert result["confidence"] == 0.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tenant_node", [True, False])
+async def test_cancelled_node_is_not_turned_into_a_technical_response(tenant_node):
+    async def cancelled(*args):
+        raise asyncio.CancelledError()
+
+    wrapper = _wrap_tenant_node(cancelled, "fixture") if tenant_node else _wrap_simple_node(cancelled, "fixture")
+    with pytest.raises(asyncio.CancelledError):
+        await wrapper(_make_state())
 
 
 def _make_state(**overrides) -> ConversationState:
@@ -617,7 +656,7 @@ class TestConversationGraph:
         # Node wrapper catches the error and returns a fallback response
         assert result["error"] is not None
         assert result["error"] == "faq_agent: execution failed"
-        expected_fallback = PromptTemplates.get_message("no_answer", "fr")
+        expected_fallback = PromptTemplates.get_message("error_generic", "fr")
         assert result["response"] == expected_fallback
 
     @pytest.mark.asyncio

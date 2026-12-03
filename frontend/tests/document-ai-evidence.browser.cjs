@@ -39,10 +39,12 @@ test('document evidence presents unknown, recorded and unavailable states withou
         await review.click();
         assert.equal(await page.evaluate(()=>window.review.id),'doc-a');
         assert.match(await page.evaluate(()=>window.review.sha256),/^[0-9a-f]{64}$/);
+        assert.equal(await page.evaluate(()=>window.review.contextIsCurrent()),true);
       }
       if (state==='recorded') {
         await dialog.getByRole('button',{name:'Retirer la décision'}).click();
-        assert.equal(await page.evaluate(()=>window.revoked),'doc-a');
+        assert.equal(await page.evaluate(()=>window.revoked.id),'doc-a');
+        assert.equal(await page.evaluate(()=>window.revoked.contextIsCurrent()),true);
       }
     }
   } finally { if(browser) await browser.close(); await new Promise(resolve=>server.close(resolve)); }

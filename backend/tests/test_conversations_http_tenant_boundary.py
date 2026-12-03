@@ -38,7 +38,7 @@ async def test_authenticated_conversation_reads_respect_tenant_and_role():
     suffix = uuid.uuid4().hex[:12]
     a = TenantContext(uuid.uuid4(), f"a{suffix}", "Institution A", "active", None)
     b = TenantContext(uuid.uuid4(), f"b{suffix}", "Institution B", "active", None)
-    shared_id, only_a = uuid.uuid4(), uuid.uuid4()
+    shared_id, only_a, shared_contact, contact_only_a = (uuid.uuid4() for _ in range(4))
     admins = [(uuid.uuid4(), a, AdminRole.admin_tenant), (uuid.uuid4(), b, AdminRole.admin_tenant),
               (uuid.uuid4(), a, AdminRole.viewer)]
     try:
@@ -48,10 +48,14 @@ async def test_authenticated_conversation_reads_respect_tenant_and_role():
                 for table in ("contacts", "conversations", "messages"):
                     await conn.execute(text(f"CREATE TABLE {tenant.db_schema}.{table} "
                                             f"(LIKE tenant_template.{table} INCLUDING ALL)"))
-                contact_id = uuid.uuid4()
+                contact_id = shared_contact
                 await conn.execute(text(f"INSERT INTO {tenant.db_schema}.contacts (id,phone,name,source) "
                                         "VALUES (:id,:phone,:name,'web')"),
                                    {"id": contact_id, "phone": f"fixture-{tenant.slug[0]}", "name": tenant.name})
+                if tenant is a:
+                    await conn.execute(text(f"INSERT INTO {tenant.db_schema}.contacts (id,phone,name,source) "
+                                            "VALUES (:id,'fixture-only-a','Unique A','web')"),
+                                       {"id": contact_only_a})
                 for conversation in (shared_id, only_a) if tenant is a else (shared_id,):
                     await conn.execute(text(f"INSERT INTO {tenant.db_schema}.conversations (id,contact_id) "
                                             "VALUES (:id,:contact)"), {"id": conversation, "contact": contact_id})
@@ -91,6 +95,24 @@ async def test_authenticated_conversation_reads_respect_tenant_and_role():
                     assert f"marker-{other.slug}" not in messages.text
                 assert (await client.get(f"/api/v1/conversations/{only_a}", headers=hb)).status_code == 404
                 assert (await client.get(f"/api/v1/conversations/{only_a}/messages", headers=hb)).status_code == 404
+                for tenant, h, other in ((a, ha, b), (b, hb, a)):
+                    listing = await client.get("/api/v1/contacts", headers=h)
+                    assert listing.status_code == 200 and other.name not in listing.text
+                    detail = await client.get(f"/api/v1/contacts/{shared_contact}", headers=h)
+                    assert detail.status_code == 200 and detail.json()["name"] == tenant.name
+                    exported = await client.get("/api/v1/contacts/export?format=csv", headers=h)
+                    assert exported.status_code == 200 and tenant.name in exported.text and other.name not in exported.text
+                assert (await client.get(f"/api/v1/contacts/{contact_only_a}", headers=hb)).status_code == 404
+                assert (await client.patch(f"/api/v1/contacts/{contact_only_a}", headers=hb, json={"name": "wrong-tenant"})).status_code == 404
+                assert (await client.delete(f"/api/v1/contacts/{contact_only_a}", headers=hb)).status_code == 404
+                batch = await client.post("/api/v1/contacts/tags/batch", headers=hb,
+                                          json={"contact_ids": [str(contact_only_a)], "add_tags": ["wrong-tenant"]})
+                assert batch.status_code == 200 and batch.json()["updated"] == 0
+                assert (await client.get(f"/api/v1/contacts/{contact_only_a}", headers=ha)).json()["name"] == "Unique A"
+                edited = await client.patch(f"/api/v1/contacts/{shared_contact}", headers=hb, json={"name": "B updated"})
+                assert edited.status_code == 200 and edited.json()["name"] == "B updated"
+                assert (await client.get(f"/api/v1/contacts/{shared_contact}", headers=ha)).json()["name"] == a.name
+                assert (await client.get("/api/v1/contacts", headers=viewer)).status_code == 403
                 assert (await client.get("/api/v1/conversations", headers={**ha, "X-Tenant-ID": str(b.id)})).status_code == 403
                 assert (await client.get("/api/v1/conversations", headers=viewer)).status_code == 403
                 assert (await client.get("/api/v1/conversations", headers={"X-Tenant-ID": str(a.id)})).status_code == 401

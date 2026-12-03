@@ -104,7 +104,8 @@ export function useImportContacts() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (file: File) => {
+    mutationFn: ({ file, contextIsCurrent }: { file: File; contextIsCurrent: () => boolean }) => {
+      if (!contextIsCurrent()) throw new Error("La session ou l'institution a changé");
       const formData = new FormData();
       formData.append("file", file);
       return api.upload<ImportResult>("/contacts/import", formData);

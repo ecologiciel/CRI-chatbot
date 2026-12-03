@@ -1,0 +1,11 @@
+http:
+  routers:
+    fixture:
+      rule: "PathPrefix(`/api/v1/contacts`)"
+      entryPoints: [web]
+      service: fixture-api
+  services:
+    fixture-api:
+      loadBalancer:
+        servers:
+          - url: "http://fixture-api:8000"

@@ -60,6 +60,24 @@ def test_allowed_boundary_file_survives_proxy():
         pass
     with httpx.Client(trust_env=False, timeout=30) as client:
         response = client.post("http://fixture-proxy:8080" + CONTACT_IMPORT_PATH,
+                               headers={"Host": "fixture.invalid", "X-Internal-Client-IP-Proof": "forged"},
                                files={"file": ("fixture.csv", b"x" * MAX_CONTACT_IMPORT_BYTES, "text/csv")})
     assert response.status_code == 200
     assert response.json()["size"] == MAX_CONTACT_IMPORT_BYTES
+    assert response.json()["proxy_proof"] == "fixture-proof"
+
+
+def test_other_api_route_retains_security_header_and_is_not_subject_to_import_limit():
+    with httpx.Client(trust_env=False, timeout=30) as client:
+        response = client.post("http://fixture-proxy:8080/api/fixture-other",
+                               headers={"Host": "fixture.invalid", "X-Internal-Client-IP-Proof": "forged"},
+                               content=b"x" * (MAX_CONTACT_IMPORT_BODY_BYTES + 1))
+    assert response.status_code == 200
+    assert response.json() == {"size": MAX_CONTACT_IMPORT_BODY_BYTES + 1, "proxy_proof": "fixture-proof"}
+
+
+def test_wrong_host_does_not_match_either_route():
+    with httpx.Client(trust_env=False, timeout=10) as client:
+        response = client.post("http://fixture-proxy:8080" + CONTACT_IMPORT_PATH,
+                               headers={"Host": "other.invalid"}, content=b"")
+    assert response.status_code == 404

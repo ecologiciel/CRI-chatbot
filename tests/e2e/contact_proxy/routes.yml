@@ -1,11 +1,22 @@
 http:
   routers:
-    fixture:
-      rule: "PathPrefix(`/api/v1/contacts`)"
+    fixture-api:
+      rule: "Host(`fixture.invalid`) && PathPrefix(`/api`)"
       entryPoints: [web]
-      middlewares: [upload-limit]
+      priority: 30
+      middlewares: [proxy-proof]
+      service: fixture-api
+    fixture-import:
+      rule: "Host(`fixture.invalid`) && Path(`/api/v1/contacts/import`)"
+      entryPoints: [web]
+      priority: 40
+      middlewares: [proxy-proof, upload-limit]
       service: fixture-api
   middlewares:
+    proxy-proof:
+      headers:
+        customRequestHeaders:
+          X-Internal-Client-IP-Proof: fixture-proof
     upload-limit:
       buffering:
         maxRequestBodyBytes: 10551296

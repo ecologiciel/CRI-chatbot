@@ -34,7 +34,7 @@ done
 [[ "$ready" == 1 ]]
 ready=0
 for i in $(seq 1 40); do
-  if docker exec "$api" python -c 'import http.client;c=http.client.HTTPConnection("fixture-proxy",8080,timeout=2);c.request("GET","/api/v1/contacts/import");assert c.getresponse().status==405' >/dev/null 2>&1; then ready=1; break; fi
+  if docker exec "$api" python -c 'import http.client;c=http.client.HTTPConnection("fixture-proxy",8080,timeout=2);c.request("GET","/api/v1/contacts/import",headers={"Host":"fixture.invalid"});assert c.getresponse().status==405' >/dev/null 2>&1; then ready=1; break; fi
   sleep 1
 done
 [[ "$ready" == 1 ]]

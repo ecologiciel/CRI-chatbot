@@ -24,8 +24,14 @@ def fixture_app():
     app.add_middleware(CORSMiddleware, allow_origins=["https://fixture.invalid"])
 
     @app.post(CONTACT_IMPORT_PATH)
-    async def upload(file: UploadFile):
-        return {"size": len(await file.read(MAX_CONTACT_IMPORT_BYTES + 1))}
+    async def upload(file: UploadFile, request: Request):
+        return {"size": len(await file.read(MAX_CONTACT_IMPORT_BYTES + 1)),
+                "proxy_proof": request.headers.get("X-Internal-Client-IP-Proof")}
+
+    @app.post("/api/fixture-other")
+    async def other_api(request: Request):
+        return {"size": len(await request.body()),
+                "proxy_proof": request.headers.get("X-Internal-Client-IP-Proof")}
 
     @app.post("/other")
     async def other(request: Request):

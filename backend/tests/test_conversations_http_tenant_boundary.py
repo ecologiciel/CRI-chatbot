@@ -119,6 +119,19 @@ async def test_authenticated_conversation_reads_respect_tenant_and_role():
                 assert edited.status_code == 200 and edited.json()["name"] == "B updated"
                 assert (await client.get(f"/api/v1/contacts/{shared_contact}", headers=ha)).json()["name"] == a.name
                 assert (await client.get("/api/v1/contacts", headers=viewer)).status_code == 403
+                from app.services.contact.import_export import ImportResult
+
+                importer = AsyncMock(return_value=ImportResult(created=0, skipped=0, errors=[]))
+                with patch("app.api.v1.contacts.get_import_export_service") as get_importer:
+                    get_importer.return_value.import_contacts = importer
+                    too_large = await client.post("/api/v1/contacts/import", headers=ha,
+                                                  files={"file": ("fixture.csv", b"x" * (10 * 1024 * 1024 + 1), "text/csv")})
+                    assert too_large.status_code == 422
+                    importer.assert_not_awaited()
+                    valid = await client.post("/api/v1/contacts/import", headers=ha,
+                                              files={"file": ("fixture.csv", b"phone\n", "text/csv")})
+                    assert valid.status_code == 200
+                    importer.assert_awaited_once()
                 assert (await client.get("/api/v1/conversations", headers={**ha, "X-Tenant-ID": str(b.id)})).status_code == 403
                 assert (await client.get("/api/v1/conversations", headers=viewer)).status_code == 403
                 assert (await client.get("/api/v1/conversations", headers={"X-Tenant-ID": str(a.id)})).status_code == 401

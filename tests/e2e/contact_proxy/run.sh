@@ -19,7 +19,7 @@ cleanup() {
   rmdir "$work/proxy-tmp" "$work"
 }
 trap cleanup EXIT
-docker run -d --name "$api" --network "$net" --network-alias fixture-api \
+docker run -d --name "$api" --network "$net" --network-alias fixture-api --no-healthcheck \
   --label "codex.fixture=$net" \
   --label traefik.enable=true \
   --label 'traefik.http.routers.fixture-api.rule=Host(`fixture.invalid`) && PathPrefix(`/api`)' \

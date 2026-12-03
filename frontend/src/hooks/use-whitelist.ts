@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useApiClient } from "@/hooks/use-auth";
+import { inTenant } from "../lib/tenant-query";
 import type {
   WhitelistEntry,
   WhitelistCreatePayload,
@@ -24,10 +25,11 @@ interface WhitelistParams {
 
 export function useWhitelistEntries(params?: WhitelistParams) {
   const api = useApiClient();
+  const tenant = api.getTenantId();
   return useQuery({
-    queryKey: ["whitelist", params] as const,
+    queryKey: ["whitelist", params, tenant] as const,
     queryFn: () =>
-      api.get<PaginatedResponse<WhitelistEntry>>("/whitelist", {
+      inTenant(api, tenant, () => api.get<PaginatedResponse<WhitelistEntry>>("/whitelist", {
         page: params?.page,
         page_size: params?.page_size,
         search: params?.search || undefined,
@@ -35,7 +37,8 @@ export function useWhitelistEntries(params?: WhitelistParams) {
           params?.is_active !== undefined
             ? String(params.is_active)
             : undefined,
-      }),
+      })),
+    enabled: !!tenant,
   });
 }
 

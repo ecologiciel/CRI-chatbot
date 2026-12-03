@@ -1,12 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useApiClient } from "@/hooks/use-auth";
+import { inTenant } from "../lib/tenant-query";
 import type { RAGEvaluationCase, RAGEvaluationRun } from "@/types/kb";
 
 export function useRAGEvaluationCases() {
   const api = useApiClient();
+  const tenant = api.getTenantId();
   return useQuery({
-    queryKey: ["rag-evaluation-cases"],
-    queryFn: () => api.get<RAGEvaluationCase[]>("/kb/evaluations/cases"),
+    queryKey: ["rag-evaluation-cases", tenant],
+    queryFn: () => inTenant(api, tenant, () => api.get<RAGEvaluationCase[]>("/kb/evaluations/cases")),
+    enabled: !!tenant,
   });
 }
 
@@ -31,9 +34,11 @@ export function useDeleteRAGEvaluationCase() {
 
 export function useRAGEvaluationRuns() {
   const api = useApiClient();
+  const tenant = api.getTenantId();
   return useQuery({
-    queryKey: ["rag-evaluation-runs"],
-    queryFn: () => api.get<RAGEvaluationRun[]>("/kb/evaluations/runs"),
+    queryKey: ["rag-evaluation-runs", tenant],
+    queryFn: () => inTenant(api, tenant, () => api.get<RAGEvaluationRun[]>("/kb/evaluations/runs")),
+    enabled: !!tenant,
   });
 }
 

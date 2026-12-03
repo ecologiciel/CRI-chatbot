@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useApiClient } from "@/hooks/use-auth";
+import { inTenant } from "../lib/tenant-query";
 import type { UnansweredQuestion, UnansweredQuestionStatus } from "@/types/kb";
 import type { PaginatedResponse } from "@/types/api";
 
@@ -17,9 +18,11 @@ interface FeedbackStats {
 
 export function useFeedbackStats() {
   const api = useApiClient();
+  const tenant = api.getTenantId();
   return useQuery({
-    queryKey: ["feedback-stats"] as const,
-    queryFn: () => api.get<FeedbackStats>("/feedback/stats"),
+    queryKey: ["feedback-stats", tenant] as const,
+    queryFn: () => inTenant(api, tenant, () => api.get<FeedbackStats>("/feedback/stats")),
+    enabled: !!tenant,
   });
 }
 
@@ -35,14 +38,16 @@ interface UnansweredParams {
 
 export function useUnansweredQuestions(params?: UnansweredParams) {
   const api = useApiClient();
+  const tenant = api.getTenantId();
   return useQuery({
-    queryKey: ["unanswered", params] as const,
+    queryKey: ["unanswered", params, tenant] as const,
     queryFn: () =>
-      api.get<PaginatedResponse<UnansweredQuestion>>("/feedback/unanswered", {
+      inTenant(api, tenant, () => api.get<PaginatedResponse<UnansweredQuestion>>("/feedback/unanswered", {
         page: params?.page,
         page_size: params?.page_size,
         status: params?.status,
-      }),
+      })),
+    enabled: !!tenant,
   });
 }
 

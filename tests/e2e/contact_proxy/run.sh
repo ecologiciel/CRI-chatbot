@@ -103,4 +103,54 @@ rm "$work/sender.log"
 docker run --rm --network "$net" -e PYTHONPATH=/app -e TEST_CONTACT_PROXY=1 \
   -v "$root/backend/tests:/app/tests:ro" -v "$root/backend/pyproject.toml:/app/pyproject.toml:ro" \
   --entrypoint python "$api_image" -m pytest -q -p no:cacheprovider tests/test_contact_upload_proxy.py
+senders=()
+for i in 1 2 3 4; do
+  docker exec "$api" python -c '
+import socket, time
+s = socket.create_connection(("fixture-proxy", 8080), timeout=10)
+s.sendall(b"POST /api/v1/contacts/import HTTP/1.1\r\nHost: fixture.invalid\r\nContent-Length: 8388608\r\nContent-Type: application/octet-stream\r\n\r\n")
+s.sendall(b"x" * (4 * 1024 * 1024))
+print("SENT", flush=True)
+time.sleep(12)
+s.close()
+' >"$work/sender-$i.log" 2>&1 &
+  senders+=("$!")
+done
+buffer_count() {
+  local fd target size count=0
+  for fd in /proc/"$proxy_pid"/fd/*; do
+    target=$(readlink "$fd" 2>/dev/null || true)
+    case "$target" in
+      *temp-multibuf-*' (deleted)')
+        size=$(stat -Lc '%s' "$fd" 2>/dev/null || echo 0)
+        if [[ "$size" =~ ^[0-9]+$ ]] && (( size > 0 )); then count=$((count + 1)); fi
+        ;;
+    esac
+  done
+  echo "$count"
+}
+count=0
+for i in $(seq 1 10); do
+  count=$(buffer_count)
+  sent=0
+  for n in 1 2 3 4; do if grep -qx SENT "$work/sender-$n.log"; then sent=$((sent + 1)); fi; done
+  (( count >= 4 && sent == 4 )) && break
+  sleep 1
+done
+echo "CONCURRENT_OPEN_BUFFERS=$count"
+(( count >= 4 && sent == 4 )) || { echo 'Four concurrent buffers and completed sends were not observed' >&2; exit 1; }
+case "$proxy" in contact-proxy-*-proxy) ;; *) echo 'Unexpected proxy name' >&2; exit 1;; esac
+docker kill --signal KILL "$proxy" >/dev/null
+[[ "$(docker inspect -f '{{.State.Running}}' "$proxy")" == false ]]
+[[ "$(buffer_count)" == 0 ]] || { echo 'Buffer remained after proxy termination' >&2; exit 1; }
+for i in 1 2 3 4; do
+  wait "${senders[$((i-1))]}" || { cat "$work/sender-$i.log"; exit 1; }
+  grep -qx SENT "$work/sender-$i.log"
+  rm "$work/sender-$i.log"
+done
+if find "$work/proxy-tmp" -mindepth 1 -print -quit | grep -q .; then
+  echo 'Temporary proxy data remained after termination' >&2
+  exit 1
+fi
+echo PROXY_TERMINATION_CLOSED_FOUR_BUFFERS
 echo CONTACT_PROXY_LIMIT_FIXTURE_OK

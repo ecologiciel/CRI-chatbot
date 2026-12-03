@@ -369,6 +369,7 @@ async def get_consent_audit_reason(
 async def change_opt_in_status(
     contact_id: uuid.UUID,
     data: OptInChangeRequest,
+    response: Response,
     tenant: TenantContext = Depends(get_current_tenant),
     admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
 ) -> OptInChangeLog:
@@ -381,6 +382,7 @@ async def change_opt_in_status(
         reason=data.reason,
         admin_id=admin.sub,
     )
+    response.headers["Cache-Control"] = "no-store"
     return OptInChangeLog(
         previous_status=previous,
         new_status=contact.opt_in_status,

@@ -57,7 +57,9 @@ export function ConsentAuditPanel({ contactId, tenantId }: { contactId: string; 
         ? "Opposition enregistrée, mais le motif n’a pas été conservé : le chiffrement est indisponible."
         : result.audit_reason_status === "not_recorded_no_change"
           ? "Le statut n’a pas changé ; aucun motif n’a été enregistré."
-          : "Changement enregistré. L’historique peut prendre quelques instants à apparaître.");
+          : result.audit_reason_status === "encrypted"
+            ? "Changement enregistré. L’historique peut prendre quelques instants à apparaître."
+            : "Résultat inattendu. Actualisez le contact et son historique avant de réessayer.");
     } catch {
       if (mounted.current && api.getTenantId() === tenantId)
         setNotice("Impossible de confirmer le changement. Actualisez le contact et son historique avant de réessayer.");

@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.enums import (
     AgentType,
@@ -55,6 +55,11 @@ class OptInChangeRequest(BaseModel):
 
     new_status: OptInStatus
     reason: str = Field(..., min_length=1, max_length=500)
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def _trim_reason(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 class OptInChangeLog(BaseModel):

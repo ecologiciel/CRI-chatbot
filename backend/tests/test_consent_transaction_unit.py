@@ -100,6 +100,7 @@ async def test_key_failure_prevents_opt_in():
 
 @pytest.mark.asyncio
 async def test_api_reports_when_opt_out_reason_was_not_retained():
+    from fastapi.responses import Response
     from app.api.v1.contacts import change_opt_in_status
     from app.schemas.contacts_extended import OptInChangeRequest
 
@@ -107,7 +108,18 @@ async def test_api_reports_when_opt_out_reason_was_not_retained():
     service = MagicMock()
     service.change_opt_in_status = AsyncMock(return_value=(contact, "opted_in", "key_unavailable"))
     request = OptInChangeRequest(new_status=OptInStatus.opted_out, reason="fixture")
+    http_response = Response()
     with patch("app.api.v1.contacts.get_contact_service", return_value=service):
-        response = await change_opt_in_status(uuid.uuid4(), request, SimpleNamespace(), SimpleNamespace(sub=str(uuid.uuid4())))
+        response = await change_opt_in_status(uuid.uuid4(), request, http_response, SimpleNamespace(), SimpleNamespace(sub=str(uuid.uuid4())))
     assert response.new_status == OptInStatus.opted_out
     assert response.audit_reason_status == "key_unavailable"
+    assert http_response.headers["cache-control"] == "no-store"
+
+
+def test_reason_cannot_be_only_whitespace():
+    from pydantic import ValidationError
+    from app.schemas.contacts_extended import OptInChangeRequest
+
+    with pytest.raises(ValidationError):
+        OptInChangeRequest(new_status="opted_out", reason="  \n  ")
+    assert OptInChangeRequest(new_status="opted_out", reason="  demande  ").reason == "demande"

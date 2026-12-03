@@ -38,6 +38,7 @@ def summarize(lines):
     events = Counter()
     errors = Counter()
     fallback_reasons = Counter()
+    daily_quota_fallbacks = 0
     latency = Counter()
     parse_failures = 0
     for line in lines:
@@ -57,7 +58,10 @@ def summarize(lines):
         if event == "gemini_error":
             errors[_failure_category(value, "error_type")] += 1
         elif event == "gemini_fallback":
-            fallback_reasons[_failure_category(value, "cause")] += 1
+            category = _failure_category(value, "cause")
+            fallback_reasons[category] += 1
+            if category == "provider_429" and value.get("quota_scope") == "daily_requests":
+                daily_quota_fallbacks += 1
         duration = value.get("latency_ms")
         if event in {"gemini_generate", "gemini_error", "gemini_empty", "gemini_fallback"} and type(duration) in (int, float) and 0 <= duration <= 3_600_000 and math.isfinite(duration):
             upper = next((str(limit) for limit in LATENCY_LIMITS_MS if duration <= limit), "over_30000")
@@ -67,6 +71,7 @@ def summarize(lines):
         "events": dict(sorted(events.items())),
         "terminal_error_categories": dict(sorted(errors.items())),
         "fallback_trigger_categories": dict(sorted(fallback_reasons.items())),
+        "daily_request_quota_fallbacks": daily_quota_fallbacks,
         "latency_ms_non_cumulative_buckets": dict(sorted(latency.items())),
         "unparsed_lines": parse_failures,
     }

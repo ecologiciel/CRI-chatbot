@@ -469,6 +469,7 @@ async def test_primary_daily_limit_can_still_use_available_fallback(gemini_servi
     service, client = gemini_service
     service._fallback_model = "fallback"
     service._track_cost = AsyncMock()
+    service._logger = MagicMock()
     client.aio.models.generate_content = AsyncMock(side_effect=[
         _quota_error("GenerateRequestsPerDayPerProjectPerModel-FreeTier"),
         _make_mock_response("fallback response"),
@@ -477,6 +478,8 @@ async def test_primary_daily_limit_can_still_use_available_fallback(gemini_servi
     assert result.text == "fallback response"
     models = [call.kwargs["model"] for call in client.aio.models.generate_content.await_args_list]
     assert models == [service._model, "fallback"]
+    assert service._logger.warning.call_args.kwargs["quota_scope"] == "daily_requests"
+    assert service._logger.warning.call_args.kwargs["provider_status"] == 429
 
 
 @pytest.mark.asyncio

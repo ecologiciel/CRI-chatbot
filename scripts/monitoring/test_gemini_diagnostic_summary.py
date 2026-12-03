@@ -45,8 +45,8 @@ def test_fallbacks_are_separate_from_terminal_failures_and_never_copy_details():
          "error": "private-query-and-secret", "tenant": "private-tenant"},
         {"event": "gemini_fallback", "cause": "ServiceUnavailable", "latency_ms": 1001},
         {"event": "gemini_fallback", "cause": "ConnectError", "latency_ms": 3001},
-        {"event": "gemini_fallback", "cause": "ResourceExhausted", "latency_ms": 50},
-        {"event": "gemini_fallback", "provider_status": True, "cause": ["429"]},
+        {"event": "gemini_fallback", "cause": "ResourceExhausted", "latency_ms": 50, "quota_scope": "daily_requests"},
+        {"event": "gemini_fallback", "provider_status": True, "cause": ["429"], "quota_scope": "daily_requests"},
         {"event": "gemini_error", "error_type": "DeadlineExceeded"},
     ]
     result = subprocess.run([sys.executable, str(SCRIPT)], input="\n".join(map(json.dumps, lines)),
@@ -58,6 +58,7 @@ def test_fallbacks_are_separate_from_terminal_failures_and_never_copy_details():
         "network_error": 1, "other_or_unknown": 1, "provider_429": 2, "provider_503": 1,
     }
     assert summary["terminal_error_categories"] == {"timeout": 1}
+    assert summary["daily_request_quota_fallbacks"] == 1
     assert summary["latency_ms_non_cumulative_buckets"] == {
         "gemini_fallback:500": 2, "gemini_fallback:2000": 1, "gemini_fallback:5000": 1,
     }

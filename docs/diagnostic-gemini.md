@@ -2,7 +2,7 @@
 
 Le script `scripts/monitoring/gemini_diagnostic_summary.py` lit des lignes de journal JSON sur son entrée standard et produit uniquement des compteurs de catégories et des tranches de durée. Il n'écrit pas les questions, réponses, identifiants de trace, noms d'institution ni messages d'erreur. Exemple depuis le VPS :
 
-La version 2 du résumé distingue les causes observées au déclenchement d'un modèle de secours (`fallback_trigger_categories`) des erreurs finales (`terminal_error_categories`). Une bascule peut se terminer par un succès : ne pas additionner ces deux compteurs pour estimer les échecs. Les tranches `gemini_fallback` mesurent le temps écoulé jusqu'au déclenchement du secours, pas le temps total de la requête. Les anciens événements sans code ou type connu sont classés comme inconnus ; l'absence de code ne prouve pas l'absence d'erreur fournisseur.
+La version 2 du résumé distingue les causes observées au déclenchement d'un modèle de secours (`fallback_trigger_categories`) des erreurs finales (`terminal_error_categories`). `daily_request_quota_fallbacks` compte seulement les bascules dont la réponse structurée indique explicitement un quota quotidien de requêtes ; zéro ne prouve pas que le quota quotidien était disponible. Une bascule peut se terminer par un succès : ne pas additionner ces compteurs pour estimer les échecs. Les tranches `gemini_fallback` mesurent le temps écoulé jusqu'au déclenchement du secours, pas le temps total de la requête. Les anciens événements sans code ou type connu sont classés comme inconnus ; l'absence de code ne prouve pas l'absence d'erreur fournisseur.
 
 ```bash
 set -o pipefail

@@ -370,12 +370,16 @@ class TestClaimScopeAbstention:
         chunk = RetrievedChunk(chunk_id="x", document_id="doc", content="La procédure coûte 100 dirhams.",
                                score=0.9, metadata={"title": "Tarif", "language": "fr"})
         service, retrieval, model, _ = _make_generation_service()
+        log = MagicMock()
+        log.bind.return_value = log
+        service._logger = log
         retrieval.retrieve.return_value = _make_retrieval_result(chunks=[chunk])
         model.generate.return_value = _make_gemini_response("Cette démarche est gratuite.")
         result = await service.generate(TEST_TENANT, GenerationRequest(query="Quel tarif ?", language="fr"))
         assert result.answer == PromptTemplates.get_message("no_answer", "fr")
         assert result.sources == [] and result.confidence == 0.0
         assert "100 dirhams" not in str(model.generate.await_args)
+        log.info.assert_any_call("generation_masked_amount_abstention")
 
     @pytest.mark.asyncio
     async def test_unscoped_absence_does_not_leak_as_answer_or_source(self):

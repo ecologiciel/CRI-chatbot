@@ -282,8 +282,11 @@ class GenerationService:
                     )
                 log.info("generation_language_repair_succeeded")
 
-            if (unscoped_global_absence(gemini_response.text)
-                    or free_claim_with_masked_amount(gemini_response.text, [c.content for c in anonymized_chunks])):
+            scope_conflict = unscoped_global_absence(gemini_response.text)
+            amount_conflict = free_claim_with_masked_amount(
+                gemini_response.text, [c.content for c in anonymized_chunks],
+            )
+            if scope_conflict or amount_conflict:
                 # A narrow safety heuristic, not a finding that the claim is
                 # false. Do not present this generalization as a verified fact.
                 latency_ms = (time.monotonic() - start_time) * 1000
@@ -291,6 +294,8 @@ class GenerationService:
                     tenant=tenant.slug, status="claim_scope_abstention", language=language
                 ).inc()
                 GENERATION_LATENCY.labels(tenant=tenant.slug).observe(latency_ms / 1000)
+                if amount_conflict:
+                    log.info("generation_masked_amount_abstention")
                 log.info("generation_claim_scope_abstention", latency_ms=round(latency_ms, 1))
                 return GenerationResponse(
                     answer=PromptTemplates.get_message("no_answer", language),

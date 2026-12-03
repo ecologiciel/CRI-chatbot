@@ -20,7 +20,11 @@ spec.loader.exec_module(module)
     ("Non, le sujet est différent.", True),
     (" non. ", True),
     ("nonobstant", False),
-    ("**non**", False),  # Malformed output keeps legacy fail-open behavior.
+    ("**non**", True),
+    ('"non", hors sujet', True),
+    ("« non »", True),
+    ("**oui** : réponse non applicable", False),
+    ("**non", False),  # Still malformed; retains legacy fail-open policy.
     ("", False),
 ])
 def test_verdict_parser(response, blocked):

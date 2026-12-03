@@ -48,7 +48,9 @@ def guard(monkeypatch):
     ("oui, et non une demande hors sujet", True),
     ("non, hors périmètre", False),
     ("information non disponible", True),
-    ("**non**", True),
+    ("**non**", False),
+    ('"non"', False),
+    ("**oui** : non pertinent pour une autre institution", True),
 ])
 def test_topic_service_uses_first_verdict_with_provider_mock(guard, answer, allowed):
     service, client = guard

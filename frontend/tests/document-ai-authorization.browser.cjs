@@ -66,7 +66,7 @@ test('document approval requires a new explicit authorization', async () => {
       await page.getByRole('row').filter({hasText:'Document A'}).getByRole('button').click();
       await page.evaluate(()=>{window.fixture.changeDuringDispatch=true});
       await page.getByRole('menuitem',{name}).click();
-      assert.equal(await page.evaluate(()=>window.fixture.prevented),true);
+      assert.equal(await page.evaluate(()=>window.fixture.prevented),true, JSON.stringify(await page.evaluate(()=>({tenant:window.fixture.tenant,mutations:window.fixture.mutations,errors:window.fixture.errors}))));
       assert.equal(await page.evaluate(()=>window.fixture.mutations),0);
     }
   } finally { if(browser) await browser.close(); await new Promise(resolve=>server.close(resolve)); }

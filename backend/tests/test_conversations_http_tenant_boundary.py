@@ -1,5 +1,6 @@
 """Authenticated conversation isolation against disposable PostgreSQL and Redis."""
 import os
+import tempfile
 import uuid
 import warnings
 from datetime import datetime
@@ -132,6 +133,30 @@ async def test_authenticated_conversation_reads_respect_tenant_and_role():
                                               files={"file": ("fixture.csv", b"phone\n", "text/csv")})
                     assert valid.status_code == 200
                     importer.assert_awaited_once()
+                    importer.reset_mock()
+                    created_files = []
+                    sent_chunks = 0
+
+                    def spool(*args, **kwargs):
+                        file = tempfile.SpooledTemporaryFile(*args, **kwargs)  # noqa: SIM115 - parser owns it
+                        created_files.append(file)
+                        return file
+
+                    async def chunks():
+                        nonlocal sent_chunks
+                        yield b'--fixture\r\nContent-Disposition: form-data; name="file"; filename="fixture.csv"\r\n\r\n'
+                        for _ in range(20):
+                            sent_chunks += 1
+                            yield b"x" * (1024 * 1024)
+                        yield b"\r\n--fixture--\r\n"
+
+                    with patch("starlette.formparsers.SpooledTemporaryFile", side_effect=spool):
+                        streamed = await client.post("/api/v1/contacts/import", content=chunks(),
+                                                     headers={**ha, "Content-Type": "multipart/form-data; boundary=fixture"})
+                    assert streamed.status_code == 413
+                    assert 1 < sent_chunks < 20
+                    assert created_files and all(file.closed for file in created_files)
+                    importer.assert_not_awaited()
                 assert (await client.get("/api/v1/conversations", headers={**ha, "X-Tenant-ID": str(b.id)})).status_code == 403
                 assert (await client.get("/api/v1/conversations", headers=viewer)).status_code == 403
                 assert (await client.get("/api/v1/conversations", headers={"X-Tenant-ID": str(a.id)})).status_code == 401

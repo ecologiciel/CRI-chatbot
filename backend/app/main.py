@@ -39,6 +39,7 @@ from app.api.ws.escalation_ws import escalation_ws_endpoint
 from app.core.arq import close_arq_pool, init_arq_pool
 from app.core.audit_middleware import AuditMiddleware
 from app.core.config import get_settings
+from app.core.contact_upload_limit import ContactUploadLimitMiddleware
 from app.core.database import close_engine, get_engine
 from app.core.exceptions import (
     AccountLockedError,
@@ -130,6 +131,9 @@ def create_app() -> FastAPI:
         redoc_url="/redoc" if not settings.is_production else None,
         lifespan=lifespan,
     )
+
+    # Bound this upload before multipart parsing; CORS wraps early rejections.
+    app.add_middleware(ContactUploadLimitMiddleware)
 
     # --- CORS ---
     app.add_middleware(

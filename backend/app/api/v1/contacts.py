@@ -17,6 +17,7 @@ import structlog
 from fastapi import APIRouter, Depends, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
+from app.core.contact_upload_limit import MAX_CONTACT_IMPORT_BYTES
 from app.core.exceptions import ValidationError
 from app.core.rbac import require_role
 from app.core.tenant import TenantContext, get_current_tenant
@@ -48,7 +49,6 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/contacts", tags=["contacts"])
 
 ALLOWED_IMPORT_EXTENSIONS: set[str] = {".csv", ".xlsx", ".xls"}
-MAX_CONTACT_IMPORT_BYTES = 10 * 1024 * 1024
 
 
 # ---------------------------------------------------------------------------

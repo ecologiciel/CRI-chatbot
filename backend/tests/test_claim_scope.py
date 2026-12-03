@@ -1,6 +1,22 @@
 """Narrow scope detector: conservative, not a general factuality check."""
 import pytest
-from app.services.rag.claim_scope import unscoped_global_absence
+from app.services.rag.claim_scope import mentions_gratuity, unscoped_global_absence
+
+
+@pytest.mark.parametrize("text", [
+    "La prestation est offerte.", "La démarche est offerte.", "الخدمة بدون مقابل.",
+])
+def test_experimental_gratuity_trigger_covers_selected_variants(text):
+    assert mentions_gratuity(text)
+
+
+@pytest.mark.parametrize("text", [
+    "La possibilité est offerte de consulter le dossier.",
+    "Les documents présentent les services offerts.",
+    "Les conditions tarifaires sont inconnues.",
+])
+def test_experimental_gratuity_trigger_avoids_selected_offer_contexts(text):
+    assert not mentions_gratuity(text)
 
 
 @pytest.mark.parametrize('text', [

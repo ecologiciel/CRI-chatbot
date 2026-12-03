@@ -261,7 +261,6 @@ class TestClaimScopeAbstention:
         result = await service.generate(TEST_TENANT, GenerationRequest(query="La procédure A est-elle payante ?", language="fr"))
         assert result.answer == PromptTemplates.get_message("no_answer", "fr")
 
-    @pytest.mark.xfail(strict=True, reason="Lexical detector misses other expressions of gratuity")
     @pytest.mark.parametrize("answer", ["La prestation est offerte.", "الخدمة بدون مقابل."])
     @pytest.mark.asyncio
     async def test_other_gratuity_formulations_are_not_proven_safe(self, answer):

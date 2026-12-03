@@ -16,7 +16,11 @@ def _fold(value: str) -> str:
 _SENTENCE = re.compile(r"[.!?؟؛\n]+")
 _FR_GRATUITY = re.compile(r"\bgratuit(?:e|s|es|ement)?\b")
 _FR_COSTS_NOTHING = re.compile(r"\bne\s+coute(?:nt)?\s+rien\b")
+_FR_SERVICE_OFFERED = re.compile(
+    r"\b(?:prestation|demarche|procedure|service)\s+(?:est|sont)\s+offert(?:e|s|es)?\b"
+)
 _AR_GRATUITY = re.compile(r"\bمجان(?:ي(?:ة|ا)?|ا)\b")
+_AR_WITHOUT_PAYMENT = re.compile(r"\bبدون\s+مقابل\b")
 
 
 def mentions_gratuity(answer: str) -> bool:
@@ -27,7 +31,8 @@ def mentions_gratuity(answer: str) -> bool:
     """
     folded = _fold(answer)
     return bool(_FR_GRATUITY.search(folded) or _FR_COSTS_NOTHING.search(folded)
-                or _AR_GRATUITY.search(folded))
+                or _FR_SERVICE_OFFERED.search(folded) or _AR_GRATUITY.search(folded)
+                or _AR_WITHOUT_PAYMENT.search(folded))
 _FR_TERMS = re.compile(r"\b(?:tarifs?|delais?|frais|prix|couts?|redevances?|paiements?)\b")
 _FR_LOCAL = re.compile(r"\b(?:extraits?|passages?|documents?|fiches?|informations?|contexte)\s+(?:(?:qui\s+ont\s+ete\s+)?(?:fournis?|consultes?|transmis?|disponibles?|presentes?|fournies?|consultees?)|a\s+notre\s+disposition)\b")
 _FR_ACTOR = re.compile(r"\b(?:onssa|ompic|l['’]institution|l['’]office|l['’]organisme|le\s+ministere)\b")

@@ -3,7 +3,13 @@ http:
     fixture:
       rule: "PathPrefix(`/api/v1/contacts`)"
       entryPoints: [web]
+      middlewares: [upload-limit]
       service: fixture-api
+  middlewares:
+    upload-limit:
+      buffering:
+        maxRequestBodyBytes: 10551296
+        memRequestBodyBytes: 1048576
   services:
     fixture-api:
       loadBalancer:

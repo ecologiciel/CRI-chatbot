@@ -218,7 +218,6 @@ def _make_generation_service(
 
 
 class TestClaimScopeAbstention:
-    @pytest.mark.xfail(strict=True, reason="Exact text match does not detect contradictions between retrieved passages")
     @pytest.mark.asyncio
     async def test_verbatim_gratuity_conflicting_with_another_source_is_not_verified(self):
         text = "La procédure A est gratuite."
@@ -232,6 +231,58 @@ class TestClaimScopeAbstention:
         gemini.generate = AsyncMock(return_value=_make_gemini_response(text))
         result = await service.generate(TEST_TENANT, GenerationRequest(query="La procédure A est-elle payante ?", language="fr"))
         assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+
+    @pytest.mark.asyncio
+    async def test_possible_conflict_guard_also_abstains_for_unrelated_service(self):
+        # Known false abstention: the guard does not understand that the
+        # second passage refers to a different procedure.
+        text = "La procédure A est gratuite."
+        chunks = [replace(_make_chunks(2)[0], content=text),
+                  replace(_make_chunks(2)[1], content="La procédure B est payante.")]
+        retrieval = MagicMock()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=chunks))
+        service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
+        gemini.generate = AsyncMock(return_value=_make_gemini_response(text))
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="La procédure A est-elle gratuite ?", language="fr"))
+        assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+
+    @pytest.mark.asyncio
+    async def test_selected_arabic_paid_phrase_triggers_possible_conflict(self):
+        text = "الإجراء مجاني."
+        chunks = [replace(_make_chunks(2)[0], content=text),
+                  replace(_make_chunks(2)[1], content="تستوجب هذه الخدمة دفع الرسوم.")]
+        retrieval = MagicMock()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=chunks))
+        service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
+        gemini.generate = AsyncMock(return_value=_make_gemini_response(text))
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="هل الإجراء مجاني؟", language="ar"))
+        assert result.answer == PromptTemplates.get_message("no_answer", "ar")
+
+    @pytest.mark.xfail(strict=True, reason="The experimental conflict guard does not understand all fee phrases")
+    @pytest.mark.asyncio
+    async def test_fee_conflict_expressed_as_cost_is_not_yet_covered(self):
+        text = "La procédure A est gratuite."
+        chunks = [replace(_make_chunks(2)[0], content=text),
+                  replace(_make_chunks(2)[1], content="La procédure A coûte 100 dirhams.")]
+        retrieval = MagicMock()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=chunks))
+        service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
+        gemini.generate = AsyncMock(return_value=_make_gemini_response(text))
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="Combien coûte la procédure A ?", language="fr"))
+        assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+
+    @pytest.mark.asyncio
+    async def test_public_tariff_is_masked_in_generation_context(self):
+        # A synthetic public tariff, not a person's financial information.
+        # This documents a limitation; it does not authorize sending amounts.
+        chunk = replace(_make_chunks(1)[0], content="Le tarif public de la prestation A est de 100 dirhams.")
+        retrieval = MagicMock()
+        retrieval.retrieve = AsyncMock(return_value=_make_retrieval_result(chunks=[chunk]))
+        service, _, gemini, _ = _make_generation_service(mock_retrieval=retrieval)
+        await service.generate(TEST_TENANT, GenerationRequest(query="Quel est le tarif public ?", language="fr"))
+        prompt = gemini.generate.await_args.args[0].contents
+        assert "100 dirhams" not in prompt
+        assert "[AMOUNT_1]" in prompt
 
     @pytest.mark.asyncio
     async def test_prompt_contains_selected_evidence_with_personal_data_masked(self):

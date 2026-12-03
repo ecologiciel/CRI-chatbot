@@ -21,6 +21,8 @@ _FR_SERVICE_OFFERED = re.compile(
 )
 _AR_GRATUITY = re.compile(r"\bمجان(?:ي(?:ة|ا)?|ا)\b")
 _AR_WITHOUT_PAYMENT = re.compile(r"\bبدون\s+مقابل\b")
+_FR_CHARGEABLE = re.compile(r"\b(?:payant(?:e|s|es)?|factur(?:e|ee|es|ees)|redevance(?:s)?)\b")
+_AR_CHARGEABLE = re.compile(r"دفع\s+(?:ال)?رسوم|(?:بمقابل|مدفوع(?:ة)?)")
 
 
 def mentions_gratuity(answer: str) -> bool:
@@ -33,6 +35,18 @@ def mentions_gratuity(answer: str) -> bool:
     return bool(_FR_GRATUITY.search(folded) or _FR_COSTS_NOTHING.search(folded)
                 or _FR_SERVICE_OFFERED.search(folded) or _AR_GRATUITY.search(folded)
                 or _AR_WITHOUT_PAYMENT.search(folded))
+
+
+def gratuity_with_possible_fee_conflict(answer: str, passages: list[str]) -> bool:
+    """Flag a narrow possible conflict, without claiming semantic equivalence.
+
+    Different services, dates, conditions, and negations may cause false
+    positives. Arabic and other fee formulations are not fully covered.
+    This guard requires evaluation before use in production.
+    """
+    return mentions_gratuity(answer) and any(
+        _FR_CHARGEABLE.search(_fold(p)) or _AR_CHARGEABLE.search(_fold(p)) for p in passages
+    )
 _FR_TERMS = re.compile(r"\b(?:tarifs?|delais?|frais|prix|couts?|redevances?|paiements?)\b")
 _FR_LOCAL = re.compile(r"\b(?:extraits?|passages?|documents?|fiches?|informations?|contexte)\s+(?:(?:qui\s+ont\s+ete\s+)?(?:fournis?|consultes?|transmis?|disponibles?|presentes?|fournies?|consultees?)|a\s+notre\s+disposition)\b")
 _FR_ACTOR = re.compile(r"\b(?:onssa|ompic|l['’]institution|l['’]office|l['’]organisme|le\s+ministere)\b")

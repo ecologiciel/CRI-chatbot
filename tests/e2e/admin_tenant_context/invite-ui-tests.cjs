@@ -76,6 +76,11 @@ async function main() {
   await waitFor(() => assert.equal(global.fixture.errors.length, 1));
   assert.equal(global.fixture.mutations.length, 0);
   tenant = "tenant-a";
+  actor = "actor-b";
+  fireEvent.click(screen.getByRole("button", { name: "Inviter" }));
+  await waitFor(() => assert.equal(global.fixture.errors.length, 2));
+  assert.equal(global.fixture.mutations.length, 0);
+  actor = "actor-a";
   fireEvent.click(screen.getByRole("button", { name: "Inviter" }));
   await waitFor(() => assert.equal(global.fixture.mutations.length, 1));
   assert.equal(global.fixture.mutations[0].v.context.tenantId, "tenant-a");

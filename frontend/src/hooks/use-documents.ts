@@ -79,6 +79,7 @@ export function useDocumentAiEvidence(documentId: string | null) {
 interface UploadDocumentParams {
   file: File;
   title: string;
+  contextIsCurrent: () => boolean;
   category?: string;
   language?: string;
   source_url?: string;
@@ -94,7 +95,8 @@ export function useUploadDocument() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ file, title, category, language, source_url, source_authority, source_reference, source_version, published_at, expires_at }: UploadDocumentParams) => {
+    mutationFn: ({ file, title, contextIsCurrent, category, language, source_url, source_authority, source_reference, source_version, published_at, expires_at }: UploadDocumentParams) => {
+      if (!contextIsCurrent()) throw new Error("La session ou l'institution a changé");
       const formData = new FormData();
       formData.append("file", file);
       formData.append("title", title);

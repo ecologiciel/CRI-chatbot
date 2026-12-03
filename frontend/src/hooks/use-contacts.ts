@@ -24,32 +24,50 @@ interface ContactsParams {
   tags?: string;
 }
 
+async function inTenant<T>(
+  api: ReturnType<typeof useApiClient>,
+  tenantId: string | null,
+  request: () => Promise<T>,
+): Promise<T> {
+  if (!tenantId || api.getTenantId() !== tenantId) {
+    throw new Error("Le contexte de l’institution a changé");
+  }
+  const result = await request();
+  if (api.getTenantId() !== tenantId) {
+    throw new Error("Le contexte de l’institution a changé");
+  }
+  return result;
+}
+
 // ---------------------------------------------------------------------------
 // Queries
 // ---------------------------------------------------------------------------
 
 export function useContacts(params?: ContactsParams) {
   const api = useApiClient();
+  const tenantId = api.getTenantId();
   return useQuery({
-    queryKey: ["contacts", params] as const,
+    queryKey: ["contacts", "list", tenantId, params] as const,
     queryFn: () =>
-      api.get<PaginatedResponse<Contact>>("/contacts", {
+      inTenant(api, tenantId, () => api.get<PaginatedResponse<Contact>>("/contacts", {
         page: params?.page,
         page_size: params?.page_size,
         search: params?.search || undefined,
         opt_in_status: params?.opt_in_status,
         language: params?.language,
         tags: params?.tags || undefined,
-      }),
+      })),
+    enabled: !!tenantId,
   });
 }
 
 export function useContact(contactId: string | null) {
   const api = useApiClient();
+  const tenantId = api.getTenantId();
   return useQuery({
-    queryKey: ["contacts", "detail", contactId] as const,
-    queryFn: () => api.get<ContactDetail>(`/contacts/${contactId}`),
-    enabled: !!contactId,
+    queryKey: ["contacts", "detail", tenantId, contactId] as const,
+    queryFn: () => inTenant(api, tenantId, () => api.get<ContactDetail>(`/contacts/${contactId}`)),
+    enabled: !!contactId && !!tenantId,
   });
 }
 

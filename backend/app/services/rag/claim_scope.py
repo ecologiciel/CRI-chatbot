@@ -36,13 +36,13 @@ def unscoped_global_absence(answer: str) -> bool:
     the same sentence also makes an institution-level negative claim.
     """
     for sentence in _SENTENCE.split(_fold(answer)):
-        if _FR_TERMS.search(sentence) and (_FR_NEGATIVE.search(sentence) or _FR_NONE_FIXED.search(sentence)):
-            if not _FR_LOCAL.search(sentence) or _FR_ACTOR.search(sentence):
-                return True
-        if _AR_TERMS.search(sentence) and _AR_NEGATIVE.search(sentence):
-            if not _AR_LOCAL.search(sentence) or _AR_ACTOR.search(sentence):
-                return True
-        if _EN_TERMS.search(sentence) and _EN_NEGATIVE.search(sentence):
-            if not _EN_LOCAL.search(sentence) or _EN_ACTOR.search(sentence):
-                return True
+        if (_FR_TERMS.search(sentence) and (_FR_NEGATIVE.search(sentence) or _FR_NONE_FIXED.search(sentence))
+                and (not _FR_LOCAL.search(sentence) or _FR_ACTOR.search(sentence))):
+            return True
+        if (_AR_TERMS.search(sentence) and _AR_NEGATIVE.search(sentence)
+                and (not _AR_LOCAL.search(sentence) or _AR_ACTOR.search(sentence))):
+            return True
+        if (_EN_TERMS.search(sentence) and _EN_NEGATIVE.search(sentence)
+                and (not _EN_LOCAL.search(sentence) or _EN_ACTOR.search(sentence))):
+            return True
     return False

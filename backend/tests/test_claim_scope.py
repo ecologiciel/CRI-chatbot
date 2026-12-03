@@ -1,5 +1,6 @@
 """Narrow scope detector: conservative, not a general factuality check."""
 import pytest
+
 from app.services.rag.claim_scope import unscoped_global_absence
 
 

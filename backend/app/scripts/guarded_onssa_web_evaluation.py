@@ -48,7 +48,7 @@ def select_cases(path: Path, ids: list[str]) -> list[dict[str, str]]:
 def runtime_fingerprint(settings: Any) -> str:
     """Hash a documented subset only; never serialize keys or credentials."""
     fields = ("gemini_model", "gemini_fallback_model", "gemini_max_output_tokens",
-              "gemini_temperature", "gemini_timeout", "embedding_model", "embedding_dimension",
+              "gemini_temperature", "gemini_timeout", "embedding_model", "embedding_dimension", "embedding_batch_size",
               "rag_hybrid_search_enabled")
     values = {name: getattr(settings, name) for name in fields}
     encoded = json.dumps(values, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()

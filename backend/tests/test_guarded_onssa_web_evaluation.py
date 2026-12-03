@@ -86,12 +86,15 @@ def test_duplicate_cases_rejected(case_file):
 def test_fingerprint_tracks_settings_without_secret():
     settings = SimpleNamespace(gemini_model="model", gemini_fallback_model="backup",
                                gemini_max_output_tokens=100, gemini_temperature=0.3,
-                               gemini_timeout=15, embedding_model="embed", embedding_dimension=768,
+                               gemini_timeout=15, embedding_model="embed", embedding_dimension=768, embedding_batch_size=100,
                                rag_hybrid_search_enabled=True, gemini_api_key="secret fixture key")
     initial = module.runtime_fingerprint(settings)
     settings.gemini_api_key = "different secret"
     assert module.runtime_fingerprint(settings) == initial
     settings.gemini_model = "different-model"
+    assert module.runtime_fingerprint(settings) != initial
+    settings.gemini_model = "model"
+    settings.embedding_batch_size = 42
     assert module.runtime_fingerprint(settings) != initial
 
 

@@ -31,11 +31,12 @@ def _validate_snapshot(snapshot: Any) -> dict[str, Any]:
         if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
             raise ValueError("Invalid retrieval snapshot")
     keys = ["schema_version", "point_count", "chunks_sha256", "points_sha256"]
-    if "runtime_sha256" in snapshot:
-        value = snapshot["runtime_sha256"]
-        if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
-            raise ValueError("Invalid retrieval snapshot")
-        keys.append("runtime_sha256")
+    for name in ("runtime_sha256", "implementation_sha256"):
+        if name in snapshot:
+            value = snapshot[name]
+            if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
+                raise ValueError("Invalid retrieval snapshot")
+            keys.append(name)
     return {key: snapshot[key] for key in keys}
 
 

@@ -1,4 +1,4 @@
-"""Explicit baseline evaluation with guarded inputs and private output.
+"""Explicit evaluation with guarded inputs and private output.
 
 Default is a dry run. --execute may call AI and trigger conversation side
 effects, so run only against approved data in an isolated evaluation tenant.
@@ -55,7 +55,40 @@ def runtime_fingerprint(settings: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-async def execute(cases: list[dict[str, str]], slug: str) -> dict[str, Any]:
+def implementation_fingerprint(root: Path) -> str:
+    """Fingerprint bounded Python source files, not loaded bytecode or images."""
+    if not root.is_dir() or root.is_symlink():
+        raise ValueError("Invalid source root")
+    entries = []
+    total = 0
+
+    def onerror(error):
+        raise error
+
+    for directory, dirs, files in os.walk(root, followlinks=False, onerror=onerror):
+        for name in dirs:
+            if (Path(directory) / name).is_symlink():
+                raise ValueError("Source tree contains a symlink")
+        for name in files:
+            if not name.endswith(".py"):
+                continue
+            path = Path(directory) / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("Invalid source file")
+            file_hash = hashlib.sha256()
+            with path.open("rb") as stream:
+                while block := stream.read(65536):
+                    total += len(block)
+                    if total > 64 * 1024 * 1024:
+                        raise ValueError("Source tree too large")
+                    file_hash.update(block)
+            entries.append((path.relative_to(root).as_posix(), file_hash.hexdigest()))
+    if not entries:
+        raise ValueError("Empty source tree")
+    return hashlib.sha256(json.dumps(sorted(entries), separators=(",", ":")).encode()).hexdigest()
+
+
+async def execute(cases: list[dict[str, str]], slug: str, condition: str) -> dict[str, Any]:
     from app.core.config import get_settings
     from app.core.qdrant import close_qdrant, get_qdrant, init_qdrant
     from app.core.redis import close_redis, init_redis
@@ -74,10 +107,12 @@ async def execute(cases: list[dict[str, str]], slug: str) -> dict[str, Any]:
             async def capture():
                 result = await capture_retrieval_context(retrieval, tenant, qdrant)
                 result["runtime_sha256"] = runtime_fingerprint(get_settings())
+                result["implementation_sha256"] = implementation_fingerprint(Path(__file__).resolve().parents[1])
                 return result
 
-            result = await run_guarded_web_evaluation(cases, tenant, capture, condition="baseline")
+            result = await run_guarded_web_evaluation(cases, tenant, capture, condition=condition)
             result["tenant"] = slug
+            result["condition"] = condition
             result["warning"] = "Context checked at boundaries only; no human validation."
             return result
         finally:
@@ -91,6 +126,7 @@ def main() -> int:
     parser.add_argument("--cases", type=Path, required=True)
     parser.add_argument("--case-id", action="append", required=True)
     parser.add_argument("--tenant", required=True)
+    parser.add_argument("--condition", choices=("baseline", "candidate"), default="baseline")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
@@ -106,7 +142,7 @@ def main() -> int:
         fd = os.open(args.output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as output, open(os.devnull, "w") as quiet:
             with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
-                result = asyncio.run(execute(cases, args.tenant))
+                result = asyncio.run(execute(cases, args.tenant, args.condition))
             encoded = json.dumps(result, ensure_ascii=False, allow_nan=False)
             output.write(encoded + "\n")
         print("Evaluation output saved privately; human review is still required.")

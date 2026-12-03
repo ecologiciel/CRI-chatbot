@@ -48,9 +48,9 @@ def test_existing_output_refuses_to_run(case_file, tmp_path, monkeypatch):
 def test_explicit_run_saves_output_and_suppresses_sensitive_logs(case_file, tmp_path, monkeypatch, capsys):
     target = tmp_path / "result.json"
 
-    async def fake(cases, slug):
+    async def fake(cases, slug, condition):
         print("secret provider detail")
-        return {"results": [{"response": "private answer"}], "tenant": slug}
+        return {"results": [{"response": "private answer"}], "tenant": slug, "condition": condition}
 
     monkeypatch.setattr(module, "execute", fake)
     monkeypatch.setattr("sys.argv", ["runner", "--cases", str(case_file), "--tenant", "fixture",
@@ -60,6 +60,20 @@ def test_explicit_run_saves_output_and_suppresses_sensitive_logs(case_file, tmp_
     assert "secret provider detail" not in captured.out + captured.err
     assert "private answer" not in captured.out + captured.err
     assert json.loads(target.read_text(encoding="utf-8"))["results"][0]["response"] == "private answer"
+
+
+def test_candidate_label_does_not_install_candidate(case_file, tmp_path, monkeypatch):
+    target = tmp_path / "candidate.json"
+
+    async def fake(cases, slug, condition):
+        return {"condition": condition}
+
+    monkeypatch.setattr(module, "execute", fake)
+    monkeypatch.setattr("sys.argv", ["runner", "--cases", str(case_file), "--tenant", "fixture",
+                                     "--case-id", "a", "--execute", "--condition", "candidate",
+                                     "--output", str(target)])
+    assert module.main() == 0
+    assert json.loads(target.read_text(encoding="utf-8"))["condition"] == "candidate"
 
 
 def test_duplicate_cases_rejected(case_file):
@@ -79,3 +93,18 @@ def test_fingerprint_tracks_settings_without_secret():
     assert module.runtime_fingerprint(settings) == initial
     settings.gemini_model = "different-model"
     assert module.runtime_fingerprint(settings) != initial
+
+
+def test_source_tree_fingerprint_changes_with_python_code(tmp_path):
+    (tmp_path / "first.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "ignored.txt").write_text("ignore", encoding="utf-8")
+    first = module.implementation_fingerprint(tmp_path)
+    (tmp_path / "ignored.txt").write_text("different", encoding="utf-8")
+    assert module.implementation_fingerprint(tmp_path) == first
+    (tmp_path / "first.py").write_text("x = 2\n", encoding="utf-8")
+    assert module.implementation_fingerprint(tmp_path) != first
+
+
+def test_empty_source_tree_rejected(tmp_path):
+    with pytest.raises(ValueError, match="Empty source tree"):
+        module.implementation_fingerprint(tmp_path)

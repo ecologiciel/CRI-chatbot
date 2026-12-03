@@ -32,11 +32,13 @@ docker run --rm --network "$net" --no-healthcheck \
   -e TEST_SNAPSHOT_QDRANT=1 -e TEST_SNAPSHOT_DATABASE=1 -e PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
   -e POSTGRES_PASSWORD=fixture -e REDIS_PASSWORD=fixture -e MINIO_ROOT_PASSWORD=fixture \
   -v "$root/backend/tests:/app/tests:ro" \
+  -v "$root/scripts/analysis:/fixture-analysis:ro" \
   -v "$root/backend/app/services/rag/evaluation_context_snapshot.py:/app/app/services/rag/evaluation_context_snapshot.py:ro" \
   -v "$root/backend/app/services/rag/guarded_evaluation_runner.py:/app/app/services/rag/guarded_evaluation_runner.py:ro" \
   -v "$root/backend/app/services/rag/guarded_web_evaluation.py:/app/app/services/rag/guarded_web_evaluation.py:ro" \
   -v "$root/backend/app/scripts/guarded_onssa_web_evaluation.py:/app/app/scripts/guarded_onssa_web_evaluation.py:ro" \
   --entrypoint python "$image" -m pytest --noconftest -q \
   /app/tests/test_evaluation_context_snapshot_unit.py /app/tests/test_guarded_evaluation_runner.py \
-  /app/tests/test_guarded_web_evaluation.py /app/tests/test_guarded_onssa_web_evaluation.py
+  /app/tests/test_guarded_web_evaluation.py /app/tests/test_guarded_onssa_web_evaluation.py \
+  /fixture-analysis/test_compare_guarded_evaluations.py
 echo EVALUATION_SNAPSHOT_QDRANT_FIXTURE_OK

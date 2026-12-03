@@ -89,3 +89,32 @@ l'ordre des appels, les temps, les réponses ou les sources. Un changement de
 code ou de prompt est parfois l'objet même de la comparaison et doit être
 documenté séparément. Ne conserver aucun secret dans les manifestes et les
 protéger comme les données d'évaluation. La relecture humaine demeure requise.
+
+### Comparaison expérimentale de deux exécutions protégées
+
+Le lanceur expérimental `app.scripts.guarded_onssa_web_evaluation` fonctionne
+à blanc par défaut et ne lance des conversations qu'avec `--execute`. Il
+calcule des empreintes des cas, des passages publiés et vecteurs, de certains
+paramètres et des fichiers Python présents dans l'application. Il arrête le
+lot si un changement est observé entre deux questions ou après une erreur
+technique. Le résultat créé est sensible et doit rester privé.
+
+Le paramètre `--condition candidate` est une étiquette : il n'installe ni
+n'active aucune correction. Il faut préparer et identifier séparément l'image
+candidate et limiter les essais à des données autorisées. Les fichiers sources
+relevés ne prouvent pas le code déjà chargé en mémoire ou l'image réellement
+exécutée. Ces contrôles ne figent pas l'index et peuvent manquer un changement
+transitoire entre deux lectures.
+
+Sur deux fichiers de résultats protégés issus du lanceur :
+
+```bash
+python scripts/analysis/compare-guarded-evaluations.py reference.json variante.json
+```
+
+La comparaison refuse les questions, institutions, passages, vecteurs ou
+paramètres relevés différents ou manquants ; elle signale séparément si les
+fichiers sources correspondent. Les paramètres capturés ne sont pas exhaustifs
+et le modèle du fournisseur peut varier. Les erreurs et cas non tentés restent
+distincts des réponses sans erreur signalée, lesquelles ne sont pas pour autant
+correctes ni validées par l'ONSSA.

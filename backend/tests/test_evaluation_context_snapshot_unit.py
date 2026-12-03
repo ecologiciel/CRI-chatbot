@@ -190,7 +190,7 @@ def test_snapshot_with_real_published_postgres_rows_and_qdrant():
             factory = async_sessionmaker(engine, expire_on_commit=False)
 
             class FixtureTenant:
-                qdrant_collection = "kb_fixture"
+                qdrant_collection = "kb_fixture_db"
 
                 @asynccontextmanager
                 async def db_session(self):
@@ -198,9 +198,9 @@ def test_snapshot_with_real_published_postgres_rows_and_qdrant():
                         await session.execute(text("SET LOCAL search_path TO tenant_fixture, public"))
                         yield session
 
-            await client.create_collection("kb_fixture", vectors_config=models.VectorParams(
+            await client.create_collection("kb_fixture_db", vectors_config=models.VectorParams(
                 size=2, distance=models.Distance.COSINE))
-            await client.upsert("kb_fixture", points=[models.PointStruct(
+            await client.upsert("kb_fixture_db", points=[models.PointStruct(
                 id=point_id, vector=[1.0, 0.0], payload={"label": "synthetic"})], wait=True)
             tenant = FixtureTenant()
             retrieval = RetrievalService.__new__(RetrievalService)

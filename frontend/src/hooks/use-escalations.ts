@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useApiClient, useAuth } from "@/hooks/use-auth";
+import { inTenant } from "../lib/tenant-query";
 import type {
   Escalation,
   EscalationStatus,
@@ -35,15 +36,17 @@ interface EscalationsParams {
 
 export function useEscalations(params?: EscalationsParams) {
   const api = useApiClient();
+  const tenant = api.getTenantId();
   return useQuery({
-    queryKey: ["escalations", params] as const,
+    queryKey: ["escalations", params, tenant] as const,
     queryFn: () =>
-      api.get<PaginatedResponse<Escalation>>("/escalations", {
+      inTenant(api, tenant, () => api.get<PaginatedResponse<Escalation>>("/escalations", {
         page: params?.page,
         page_size: params?.page_size,
         status: params?.status || undefined,
         priority: params?.priority || undefined,
-      }),
+      })),
+    enabled: !!tenant,
     // Redis/WebSocket notifications are best-effort; refresh even if one is lost.
     refetchInterval: 30_000,
     refetchOnWindowFocus: "always",
@@ -52,10 +55,11 @@ export function useEscalations(params?: EscalationsParams) {
 
 export function useEscalation(escalationId: string | null) {
   const api = useApiClient();
+  const tenant = api.getTenantId();
   return useQuery({
-    queryKey: ["escalations", "detail", escalationId] as const,
-    queryFn: () => api.get<Escalation>(`/escalations/${escalationId}`),
-    enabled: !!escalationId,
+    queryKey: ["escalations", "detail", escalationId, tenant] as const,
+    queryFn: () => inTenant(api, tenant, () => api.get<Escalation>(`/escalations/${escalationId}`)),
+    enabled: !!escalationId && !!tenant,
     // Keep the case status current after a missed event.
     refetchInterval: 15_000,
     refetchOnWindowFocus: "always",
@@ -64,9 +68,11 @@ export function useEscalation(escalationId: string | null) {
 
 export function useEscalationStats() {
   const api = useApiClient();
+  const tenant = api.getTenantId();
   return useQuery({
-    queryKey: ["escalation-stats"] as const,
-    queryFn: () => api.get<EscalationStatsData>("/escalations/stats"),
+    queryKey: ["escalation-stats", tenant] as const,
+    queryFn: () => inTenant(api, tenant, () => api.get<EscalationStatsData>("/escalations/stats")),
+    enabled: !!tenant,
     refetchInterval: 30_000,
     refetchOnWindowFocus: "always",
   });
@@ -74,15 +80,16 @@ export function useEscalationStats() {
 
 export function useEscalationConversation(escalationId: string | null) {
   const api = useApiClient();
+  const tenant = api.getTenantId();
   return useInfiniteQuery({
-    queryKey: ["escalations", escalationId, "conversation"] as const,
+    queryKey: ["escalations", escalationId, "conversation", tenant] as const,
     initialPageParam: null as string | null,
     queryFn: ({ pageParam }) =>
-      api.get<EscalationMessage[]>(`/escalations/${escalationId}/conversation`, {
+      inTenant(api, tenant, () => api.get<EscalationMessage[]>(`/escalations/${escalationId}/conversation`, {
         before_id: pageParam ?? undefined,
-      }),
+      })),
     getNextPageParam: (page) => page.length === 50 ? page[0].id : undefined,
-    enabled: !!escalationId,
+    enabled: !!escalationId && !!tenant,
     // Redis/WebSocket delivery is not durable; poll while the conversation is open.
     refetchInterval: 15_000,
     refetchOnWindowFocus: "always",

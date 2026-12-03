@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useApiClient, useAuth } from "@/hooks/use-auth";
+import { inTenant } from "../lib/tenant-query";
 import type { KBDocument, KBDocumentStatus } from "@/types/kb";
 import type { PaginatedResponse } from "@/types/api";
 
@@ -21,16 +22,18 @@ interface DocumentsParams {
 
 export function useDocuments(params?: DocumentsParams) {
   const api = useApiClient();
+  const tenantId = api.getTenantId();
   return useQuery({
-    queryKey: ["documents", params] as const,
+    queryKey: ["documents", params, tenantId] as const,
     queryFn: () =>
-      api.get<PaginatedResponse<KBDocument>>("/kb/documents", {
+      inTenant(api, tenantId, () => api.get<PaginatedResponse<KBDocument>>("/kb/documents", {
         page: params?.page,
         page_size: params?.page_size,
         status: params?.status,
         category: params?.category,
         search: params?.search,
-      }),
+      })),
+    enabled: !!tenantId,
     refetchInterval: (query) => query.state.data?.items.some(
       (document) => document.status === "pending" || document.status === "indexing",
     ) ? 15_000 : false,
@@ -39,30 +42,32 @@ export function useDocuments(params?: DocumentsParams) {
 
 export function useDocumentCategories() {
   const api = useApiClient();
+  const tenantId = api.getTenantId();
   return useQuery({
-    queryKey: ["documents", "categories"] as const,
-    queryFn: () => api.get<string[]>("/kb/documents/categories"),
+    queryKey: ["documents", "categories", tenantId] as const,
+    queryFn: () => inTenant(api, tenantId, () => api.get<string[]>("/kb/documents/categories")),
+    enabled: !!tenantId,
   });
 }
 
 export function useDocument(documentId: string | null) {
   const api = useApiClient();
+  const tenantId = api.getTenantId();
   return useQuery({
-    queryKey: ["documents", documentId] as const,
-    queryFn: () => api.get<KBDocument>(`/kb/documents/${documentId}`),
-    enabled: !!documentId,
+    queryKey: ["documents", documentId, tenantId] as const,
+    queryFn: () => inTenant(api, tenantId, () => api.get<KBDocument>(`/kb/documents/${documentId}`)),
+    enabled: !!documentId && !!tenantId,
   });
 }
 
 export function useDocumentAiEvidence(documentId: string | null) {
   const api = useApiClient();
   const { admin } = useAuth();
-  const tenant = admin?.role === "super_admin" && typeof window !== "undefined"
-    ? sessionStorage.getItem("cri_selected_tenant_id") : admin?.tenant_id;
+  const tenant = api.getTenantId();
   return useQuery({
     queryKey: ["documents", "ai-evidence", admin?.id, tenant, documentId] as const,
-    queryFn: () => api.get<{ audit_event_found: boolean }>(`/kb/documents/${documentId}/ai-authorization-evidence`),
-    enabled: !!documentId,
+    queryFn: () => inTenant(api, tenant, () => api.get<{ audit_event_found: boolean }>(`/kb/documents/${documentId}/ai-authorization-evidence`)),
+    enabled: !!documentId && !!tenant && !!admin,
     staleTime: 0,
   });
 }

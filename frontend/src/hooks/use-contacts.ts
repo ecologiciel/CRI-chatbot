@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useApiClient } from "@/hooks/use-auth";
+import { inTenant } from "../lib/tenant-query";
 import type {
   Contact,
   ContactDetail,
@@ -22,21 +23,6 @@ interface ContactsParams {
   opt_in_status?: OptInStatus;
   language?: ContactLanguage;
   tags?: string;
-}
-
-async function inTenant<T>(
-  api: ReturnType<typeof useApiClient>,
-  tenantId: string | null,
-  request: () => Promise<T>,
-): Promise<T> {
-  if (!tenantId || api.getTenantId() !== tenantId) {
-    throw new Error("Le contexte de l’institution a changé");
-  }
-  const result = await request();
-  if (api.getTenantId() !== tenantId) {
-    throw new Error("Le contexte de l’institution a changé");
-  }
-  return result;
 }
 
 // ---------------------------------------------------------------------------

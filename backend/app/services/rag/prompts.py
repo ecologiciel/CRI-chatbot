@@ -52,7 +52,10 @@ class PromptTemplates:
             "une possibilité n'est pas une obligation et une contribution n'est pas une garantie.\n"
             "10. Réponds explicitement à chaque partie de la question lorsque les extraits le permettent ; "
             "si un nom est demandé et figure dans les extraits, indique-le. Signale séparément les éléments "
-            "non précisés dans ces extraits, sans conclure qu'ils n'existent pas ailleurs."
+            "non précisés dans ces extraits, sans conclure qu'ils n'existent pas ailleurs.\n"
+            "11. Ne suppose pas le produit, le type de certificat, la destination ou la procédure de l'usager "
+            "si sa question ne les précise pas. Si ces précisions changent la réponse, demande-les sans "
+            "solliciter de numéro de dossier ni d'autres données personnelles."
         ),
         "ar": (
             "أنت مساعد وثائقي مؤسساتي. دورك مساعدة المستعملين اعتماداً على وثائق المؤسسة.\n\n"
@@ -72,7 +75,9 @@ class PromptTemplates:
             "تجنب أفعال الضمان إذا لم يذكر المصدر ضماناً صريحاً.\n"
             "10. أجب صراحة عن كل جزء من السؤال عندما تسمح المقتطفات بذلك؛ "
             "وإذا طُلب اسم وكان مذكوراً فيها فاذكره. بيّن على حدة ما لم توضحه هذه المقتطفات، "
-            "دون استنتاج أنه غير موجود في مصادر أخرى."
+            "دون استنتاج أنه غير موجود في مصادر أخرى.\n"
+            "11. لا تفترض نوع المنتج أو الشهادة أو الوجهة أو الإجراء إذا لم يحددها السؤال. "
+            "إذا كانت هذه التفاصيل تغير الإجابة، فاطلب توضيحها دون طلب رقم ملف أو بيانات شخصية أخرى."
         ),
         "en": (
             "You are an institutional document assistant. Help users using the institution's documents.\n\n"
@@ -93,7 +98,10 @@ class PromptTemplates:
             "possibility is not an obligation and contribution is not a guarantee.\n"
             "10. Answer each part of the question explicitly when the excerpts support it; "
             "if a name is requested and present in the excerpts, provide it. Separately identify "
-            "what these excerpts do not specify without claiming it does not exist elsewhere."
+            "what these excerpts do not specify without claiming it does not exist elsewhere.\n"
+            "11. Do not assume the user's product, certificate type, destination or procedure if unspecified. "
+            "If these details affect the answer, ask for clarification without requesting a file number "
+            "or other personal data."
         ),
     }
 

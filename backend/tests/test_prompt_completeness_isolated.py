@@ -38,3 +38,15 @@ def test_prompt_instructions_do_not_replace_existing_confidentiality_rules(promp
     for language in ("fr", "ar", "en"):
         text = prompts.get_system_prompt(language)
         assert "[EMAIL_1]" in text and "10." in text
+
+
+@pytest.mark.parametrize(("language", "avoid_assumption", "sensitive_data"), [
+    ("fr", "Ne suppose pas", "données personnelles"),
+    ("ar", "لا تفترض", "بيانات شخصية"),
+    ("en", "Do not assume", "personal data"),
+])
+def test_prompt_does_not_assume_unspecified_context_or_request_personal_data(
+    prompts, language, avoid_assumption, sensitive_data,
+):
+    prompt = prompts.get_system_prompt(language)
+    assert avoid_assumption in prompt and sensitive_data in prompt

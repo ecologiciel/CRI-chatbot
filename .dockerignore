@@ -1,0 +1,6 @@
+# Prevent environment files from entering the root Docker build context.
+# Example files are also excluded: application images do not need them.
+.env
+.env.*
+**/.env
+**/.env.*

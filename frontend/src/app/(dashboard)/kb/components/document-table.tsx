@@ -231,8 +231,22 @@ export function DocumentTable() {
     }
     validateDoc.mutate({document: doc, externalAiAuthorized: true, contextIsCurrent: () =>
       selectedContextRef.current === context && selectionIsCurrent(doc)}, {
-      onSuccess: () => { toast.success(`Document "${doc.title}" validé et envoyé à l'indexation`); setAuthorizedDocumentId(null); setSelectedDocument(null); },
-      onError: () => toast.error("Validation impossible", { description: "Vérifiez les métadonnées et l'autorisation de transmission, puis réessayez." }),
+      onSuccess: () => {
+        if (selectedContextRef.current !== context || !selectionIsCurrent(doc)) {
+          toast.success("Validation terminée dans l’institution sélectionnée au départ.");
+          return;
+        }
+        toast.success(`Document "${doc.title}" validé et envoyé à l'indexation`);
+        setAuthorizedDocumentId(null);
+        setSelectedDocument(null);
+      },
+      onError: () => {
+        if (selectedContextRef.current !== context || !selectionIsCurrent(doc)) {
+          toast.error("Validation non confirmée ; vérifiez l’institution initiale avant de réessayer.");
+          return;
+        }
+        toast.error("Validation impossible", { description: "Vérifiez les métadonnées et l'autorisation de transmission, puis réessayez." });
+      },
     });
   }
 

@@ -27,6 +27,21 @@ _EN_TERMS = re.compile(r"\b(?:fees?|prices?|tariffs?|charges?|deadlines?|timefra
 _EN_LOCAL = re.compile(r"\b(?:provided|supplied|consulted|available|retrieved)\s+(?:documents?|excerpts?|passages?|information|context)\b|\b(?:documents?|excerpts?|passages?)\s+(?:provided|supplied|consulted|retrieved)\b")
 _EN_ACTOR = re.compile(r"\b(?:onssa|ompic|the\s+(?:institution|agency|office|authority))\b")
 _EN_NEGATIVE = re.compile(r"\b(?:does\s+not|doesn't|do\s+not|never)\s+(?:\w+\s+){0,3}(?:set|charge|publish|specify|provide|have|establish)\b|\b(?:there\s+(?:is|are)\s+no|no\s+\w+(?:\s+\w+){0,5}\s+(?:is|are)\s+(?:set|specified|established))\b")
+_MASKED_AMOUNT = re.compile(r"\[AMOUNT_\d+\]")
+_FREE_CLAIM = re.compile(
+    r"\b(?:gratuit(?:e|es|s|ement)?|sans\s+(?:aucuns?\s+)?frais|aucuns?\s+frais|"
+    r"free\s+of\s+charge|no\s+(?:fees?|charge)|free)\b|"
+    r"(?:مجانا|مجاني(?:ة|ه)?|دون\s+رسوم|بدون\s+رسوم)", re.IGNORECASE,
+)
+
+
+def free_claim_with_masked_amount(answer: str, passages: list[str]) -> bool:
+    """Flag some potentially contradictory free claims without revealing amounts.
+
+    An amount in an unrelated passage can cause a false refusal; many paraphrases
+    or contradictions will be missed. A match is not a factual determination.
+    """
+    return bool(_FREE_CLAIM.search(_fold(answer)) and any(_MASKED_AMOUNT.search(p) for p in passages))
 
 
 def unscoped_global_absence(answer: str) -> bool:

@@ -31,7 +31,7 @@ from app.schemas.rag import (
 from app.services.ai.gemini import get_gemini_service
 from app.services.ai.language import get_language_service
 from app.services.guardrails.pii_masker import get_pii_masker
-from app.services.rag.claim_scope import unscoped_global_absence
+from app.services.rag.claim_scope import free_claim_with_masked_amount, unscoped_global_absence
 from app.services.rag.language_quality import unexpected_arabic_script
 from app.services.rag.prompts import PromptTemplates
 from app.services.rag.retrieval import get_retrieval_service
@@ -282,7 +282,8 @@ class GenerationService:
                     )
                 log.info("generation_language_repair_succeeded")
 
-            if unscoped_global_absence(gemini_response.text):
+            if (unscoped_global_absence(gemini_response.text)
+                    or free_claim_with_masked_amount(gemini_response.text, [c.content for c in anonymized_chunks])):
                 # A narrow safety heuristic, not a finding that the claim is
                 # false. Do not present this generalization as a verified fact.
                 latency_ms = (time.monotonic() - start_time) * 1000

@@ -1,7 +1,7 @@
 """Narrow scope detector: conservative, not a general factuality check."""
 import pytest
 
-from app.services.rag.claim_scope import unscoped_global_absence
+from app.services.rag.claim_scope import free_claim_with_masked_amount, unscoped_global_absence
 
 
 @pytest.mark.parametrize('text', [
@@ -39,3 +39,17 @@ def test_unscoped_claim_is_flagged(text):
 ])
 def test_scoped_or_positive_statements_are_preserved(text):
     assert not unscoped_global_absence(text)
+
+
+@pytest.mark.parametrize("answer", ["Cette démarche est gratuite.", "La procédure est sans frais.",
+                                     "الخدمة مجانية.", "The service is free of charge."])
+def test_free_claim_with_masked_amount_is_flagged(answer):
+    assert free_claim_with_masked_amount(answer, ["La prestation coûte [AMOUNT_1]."])
+
+
+def test_masked_amount_rule_is_not_a_semantic_verifier():
+    # Conservative false refusal: a retrieved unrelated tariff is enough.
+    assert free_claim_with_masked_amount("L'inscription A est gratuite.", ["Service B : [AMOUNT_1]"])
+    # No proof a free claim without a detected placeholder is correct.
+    assert not free_claim_with_masked_amount("L'inscription est gratuite.", ["Tarif : 10 euros"])
+    assert not free_claim_with_masked_amount("Les documents ne précisent pas le tarif.", ["[AMOUNT_1]"])

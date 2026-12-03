@@ -30,9 +30,11 @@ docker run -d --name "$api" --network "$net" --network-alias fixture-api --no-he
   --label 'traefik.http.routers.fixture-import.rule=Host(`fixture.invalid`) && Path(`/api/v1/contacts/import`)' \
   --label traefik.http.routers.fixture-import.priority=40 \
   --label traefik.http.routers.fixture-import.entrypoints=web \
-  --label traefik.http.routers.fixture-import.middlewares=proxy-proof,upload-limit \
+  --label traefik.http.routers.fixture-import.middlewares=upload-concurrency,proxy-proof,upload-limit \
   --label traefik.http.routers.fixture-import.service=fixture-api \
   --label traefik.http.middlewares.proxy-proof.headers.customrequestheaders.X-Internal-Client-IP-Proof=fixture-proof \
+  --label traefik.http.middlewares.upload-concurrency.inflightreq.amount=4 \
+  --label traefik.http.middlewares.upload-concurrency.inflightreq.sourcecriterion.requesthost=true \
   --label traefik.http.middlewares.upload-limit.buffering.maxRequestBodyBytes=10551296 \
   --label traefik.http.middlewares.upload-limit.buffering.memRequestBodyBytes=1048576 \
   --label traefik.http.services.fixture-api.loadbalancer.server.port=8000 \
@@ -94,6 +96,14 @@ cat "$work/sender.log"
 grep -qx FOUR_MIB_SENT "$work/sender.log"
 [[ -z "$(open_buffer_size || true)" ]] || { echo 'Open proxy buffer remained after disconnect' >&2; exit 1; }
 echo OPEN_UNLINKED_BUFFER_CLOSED_AFTER_DISCONNECT
+docker exec "$api" python -c '
+import http.client
+c = http.client.HTTPConnection("fixture-proxy", 8080, timeout=5)
+c.request("POST", "/api/v1/contacts/import", body=b"", headers={"Host":"fixture.invalid"})
+r = c.getresponse()
+assert r.status == 422, f"expected request to reach fixture API, got {r.status}"
+print("IMPORT_SLOT_RELEASED_AFTER_DISCONNECT")
+'
 if find "$work/proxy-tmp" -mindepth 1 -print -quit | grep -q .; then
   echo 'Temporary proxy data remained after disconnect' >&2
   exit 1
@@ -139,6 +149,14 @@ for i in $(seq 1 10); do
 done
 echo "CONCURRENT_OPEN_BUFFERS=$count"
 (( count >= 4 && sent == 4 )) || { echo 'Four concurrent buffers and completed sends were not observed' >&2; exit 1; }
+docker exec "$api" python -c '
+import http.client
+c = http.client.HTTPConnection("fixture-proxy", 8080, timeout=5)
+c.request("POST", "/api/v1/contacts/import", body=b"", headers={"Host":"fixture.invalid"})
+r = c.getresponse()
+assert r.status == 429, f"expected 429, got {r.status}"
+print("FIFTH_CONCURRENT_IMPORT_REJECTED_429")
+'
 case "$proxy" in contact-proxy-*-proxy) ;; *) echo 'Unexpected proxy name' >&2; exit 1;; esac
 docker kill --signal KILL "$proxy" >/dev/null
 [[ "$(docker inspect -f '{{.State.Running}}' "$proxy")" == false ]]

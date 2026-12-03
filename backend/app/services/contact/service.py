@@ -13,6 +13,7 @@ contact interaction history (conversations + campaigns).
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 import structlog
 from sqlalchemy import func, or_, select
@@ -198,11 +199,11 @@ class ContactService:
         self,
         tenant: TenantContext,
         contact_id: uuid.UUID,
-    ) -> tuple[Contact, int, str | None]:
+    ) -> tuple[Contact, int, datetime | None]:
         """Get contact with conversation count and last interaction.
 
         Returns:
-            Tuple of (contact, conversation_count, last_interaction_iso).
+            Tuple of (contact, conversation_count, last_interaction).
 
         Raises:
             ResourceNotFoundError: If contact does not exist.
@@ -235,7 +236,7 @@ class ContactService:
                 )
                 last_msg_ts = msg_result.scalar_one_or_none()
                 if last_msg_ts is not None:
-                    last_interaction = last_msg_ts.isoformat()
+                    last_interaction = last_msg_ts
 
         return contact, conversation_count, last_interaction
 

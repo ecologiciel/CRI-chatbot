@@ -51,4 +51,8 @@ class Router:
         # protections are implemented and verified for the actual channel.
         if intent == IntentType.SUIVI_DOSSIER:
             return "tracking_unavailable"
+        # Interactive incentives navigation sends WhatsApp messages. Web and
+        # other channels use the documentary FAQ instead of invoking it.
+        if intent == IntentType.INCITATIONS and state.get("channel", "whatsapp") != "whatsapp":
+            return "faq_agent"
         return Router._ROUTING_MAP.get(intent, "faq_agent")

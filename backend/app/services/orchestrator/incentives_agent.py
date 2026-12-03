@@ -13,6 +13,7 @@ import structlog
 from app.core.tenant import TenantContext
 from app.services.incitations.service import IncentivesService, get_incentives_service
 from app.services.orchestrator.state import ConversationState
+from app.services.rag.prompts import PromptTemplates
 from app.services.whatsapp.outbound_fence import OutboundSupersededError
 
 logger = structlog.get_logger()
@@ -53,6 +54,9 @@ class IncentivesAgent:
         Returns:
             Partial state update with response, incentive_state, and error.
         """
+        if state.get("channel", "whatsapp") != "whatsapp":
+            return {"response": PromptTemplates.get_message("no_answer", state.get("language", "fr")),
+                    "sources": [], "chunk_ids": []}  # type: ignore[return-value]
         try:
             result = await self._incentives.handle(state, tenant)
             self._logger.info(

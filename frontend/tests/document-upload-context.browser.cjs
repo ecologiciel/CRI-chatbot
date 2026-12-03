@@ -29,6 +29,7 @@ async function bundle(){
 }
 for(const scenario of ["before-submit","before-dispatch","during-upload"]){
  test(`document upload preserves the selected tenant: ${scenario}`,async()=>{
+  if(process.env.EXPECT_BASELINE_LEAK==="1" && scenario!=="before-submit") return;
   const js=await bundle();const server=http.createServer((_req,res)=>{res.writeHead(200,{"Content-Type":"text/html"});res.end(`<div id="root"></div><script>${js.replaceAll('</script','<\\/script')}</script>`)});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let browser;
   try{
@@ -42,6 +43,12 @@ for(const scenario of ["before-submit","before-dispatch","during-upload"]){
    if(scenario==="before-submit")await page.evaluate(()=>{window.fixture.tenant='B'});
    if(scenario==="before-dispatch")await page.evaluate(()=>{window.fixture.switchAtCheck=true});
    await page.getByRole('button',{name:'Importer',exact:true}).click();
+   if(process.env.EXPECT_BASELINE_LEAK==="1"){
+    await page.waitForFunction(()=>window.fixture.release!==null);
+    assert.deepEqual(await page.evaluate(()=>window.fixture.uploads),[{tenant:'B',title:'fixture'}]);
+    await page.evaluate(()=>window.fixture.release());
+    return;
+   }
    if(scenario==="during-upload"){
     await page.waitForFunction(()=>window.fixture.release!==null);
     await page.evaluate(()=>{window.fixture.tenant='B';window.fixture.release()});

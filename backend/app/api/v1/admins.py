@@ -28,6 +28,7 @@ from app.models.enums import AdminRole, TenantStatus
 from app.models.tenant import Tenant
 from app.schemas.admin import AdminCreate, AdminList, AdminResponse, AdminUpdate
 from app.schemas.auth import AdminTokenPayload
+from app.services.auth.admin_target_scope import admin_target_matches
 from app.services.auth.service import AuthService
 
 logger = structlog.get_logger()
@@ -171,6 +172,7 @@ async def update_admin(
     admin_id: uuid.UUID,
     data: AdminUpdate,
     admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
+    expected_tenant_id: uuid.UUID | None = None,
 ) -> AdminResponse:
     """Update an administrator's profile (role, name, active status).
 
@@ -229,6 +231,7 @@ async def update_admin(
             statuses = {row.id: row.status for row in tenant_rows}
             limits = {row.id: row.max_admins for row in tenant_rows}
         await session.refresh(target, with_for_update=True)
+        _assert_admin_target(target, admin_id, admin, expected_tenant_id)
         if (target.role, target.tenant_id, target.is_active) != original:
             raise HTTPException(status_code=409, detail="Ce compte a changé. Réessayez.")
 
@@ -285,6 +288,7 @@ async def update_admin(
 async def deactivate_admin(
     admin_id: uuid.UUID,
     admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
+    expected_tenant_id: uuid.UUID | None = None,
 ) -> Response:
     """Soft-deactivate an administrator (sets is_active=False).
 
@@ -298,6 +302,8 @@ async def deactivate_admin(
     factory = get_session_factory()
     async with factory() as session:
         target = await _get_admin_in_tenant(session, admin_id, admin)
+        await session.refresh(target, with_for_update=True)
+        _assert_admin_target(target, admin_id, admin, expected_tenant_id)
         target.is_active = False
         await session.flush()
         await session.commit()
@@ -365,10 +371,17 @@ async def _get_admin_in_tenant(session, admin_id: uuid.UUID, caller: AdminTokenP
         )
 
     # Non-super-admins can only manage admins in their own tenant
-    if caller.role != AdminRole.super_admin.value and str(target.tenant_id) != caller.tenant_id:
+    _assert_admin_target(target, admin_id, caller)
+
+    return target
+
+
+def _assert_admin_target(
+    target: Admin, admin_id: uuid.UUID, caller: AdminTokenPayload, expected_tenant_id: uuid.UUID | None = None,
+) -> None:
+    """Recheck authorization and a caller-supplied consistency expectation."""
+    if not admin_target_matches(target.tenant_id, caller.role, caller.tenant_id, expected_tenant_id):
         raise ResourceNotFoundError(
             f"Admin {admin_id} not found",
             details={"admin_id": str(admin_id)},
         )
-
-    return target

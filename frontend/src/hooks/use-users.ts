@@ -97,7 +97,7 @@ export function useUpdateAdmin() {
   return useMutation({
     mutationFn: ({ id, data, context }: { id: string; data: AdminUpdatePayload; context: AdminActionContext }) => {
       assertActionContext(api, context);
-      return api.patch<Admin>(`/auth/admins/${id}`, data);
+      return api.patch<Admin>(`/auth/admins/${id}?expected_tenant_id=${encodeURIComponent(context.tenantId)}`, data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admins"] });
@@ -112,7 +112,7 @@ export function useDeactivateAdmin() {
   return useMutation({
     mutationFn: ({ adminId, context }: { adminId: string; context: AdminActionContext }) => {
       assertActionContext(api, context);
-      return api.del(`/auth/admins/${adminId}`);
+      return api.del(`/auth/admins/${adminId}?expected_tenant_id=${encodeURIComponent(context.tenantId)}`);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admins"] });

@@ -90,6 +90,10 @@ async function main() {
   await create.mutationFn({ data: payload, context: makeContext() });
   assert.equal(requests.length, 1);
   assert.equal(requests[0][2].tenant_id, "tenant-a");
+  await update.mutationFn({ id: "fixture", data: { role: "viewer" }, context: makeContext() });
+  await deactivate.mutationFn({ adminId: "fixture", context: makeContext() });
+  assert.equal(requests[1][1], "/auth/admins/fixture?expected_tenant_id=tenant-a");
+  assert.equal(requests[2][1], "/auth/admins/fixture?expected_tenant_id=tenant-a");
   console.log("ADMIN_TENANT_HOOK_SCENARIOS_OK");
 }
 

@@ -34,7 +34,12 @@ export function ConsentAuditPanel({ contactId, tenantId }: { contactId: string; 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const list = useQuery({
     queryKey: ["consent-audits", tenantId, contactId],
-    queryFn: () => api.get<{ items: AuditItem[]; truncated: boolean }>(`/contacts/${contactId}/consent-audits`),
+    queryFn: async () => {
+      if (api.getTenantId() !== tenantId) throw new Error("Institution modifiée");
+      const result = await api.get<{ items: AuditItem[]; truncated: boolean }>(`/contacts/${contactId}/consent-audits`);
+      if (api.getTenantId() !== tenantId) throw new Error("Institution modifiée");
+      return result;
+    },
   });
 
   async function submit(e: React.FormEvent) {

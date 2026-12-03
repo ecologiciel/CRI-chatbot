@@ -165,6 +165,9 @@ class GeminiService:
                     trace_id=trace_id,
                     model=self._fallback_model,
                     cause=type(exc).__name__,
+                    provider_status=exc.code if isinstance(exc, genai_errors.APIError) and type(exc.code) is int else None,
+                    quota_scope="daily_requests" if _daily_request_quota_exhausted(exc) else "other_or_unknown",
+                    latency_ms=round((time.monotonic() - start_time) * 1000, 1),
                 )
                 try:
                     return await asyncio.wait_for(

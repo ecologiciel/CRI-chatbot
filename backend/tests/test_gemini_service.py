@@ -301,6 +301,29 @@ async def test_rate_limited_primary_uses_fallback_without_repeating_primary(gemi
 
 
 @pytest.mark.asyncio
+async def test_fallback_diagnostics_capture_safe_cause_without_provider_message(gemini_service):
+    from google.genai.errors import ClientError
+
+    service, client = gemini_service
+    service._fallback_model = "gemini-fallback"
+    service._track_cost = AsyncMock()
+    service._logger = MagicMock()
+    client.aio.models.generate_content = AsyncMock(side_effect=[
+        ClientError(429, {"error": {"message": "sensitive-provider-message"}}),
+        _make_mock_response("fixture response"),
+    ])
+    result = await service.generate(GeminiRequest(contents="sensitive-question"), TEST_TENANT)
+    assert result.text == "fixture response"
+    fields = service._logger.warning.call_args.kwargs
+    assert service._logger.warning.call_args.args == ("gemini_fallback",)
+    assert fields["provider_status"] == 429
+    assert fields["quota_scope"] == "other_or_unknown"
+    assert fields["cause"] == "ClientError"
+    assert fields["latency_ms"] >= 0
+    assert "sensitive" not in repr(service._logger.warning.call_args)
+
+
+@pytest.mark.asyncio
 async def test_other_transient_primary_errors_still_retry_before_fallback(gemini_service):
     from google.api_core.exceptions import ServiceUnavailable
     from tenacity import wait_none

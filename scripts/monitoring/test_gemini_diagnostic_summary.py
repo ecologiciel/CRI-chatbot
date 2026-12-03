@@ -37,3 +37,27 @@ def test_invalid_latency_and_non_object_input_are_ignored():
     assert summary["events"] == {"gemini_empty": 1, "gemini_error": 1}
     assert summary["latency_ms_non_cumulative_buckets"] == {}
     assert summary["terminal_error_categories"] == {"other_or_unknown": 1}
+
+
+def test_fallbacks_are_separate_from_terminal_failures_and_never_copy_details():
+    lines = [
+        {"event": "gemini_fallback", "provider_status": 429, "cause": "ClientError", "latency_ms": 450,
+         "error": "private-query-and-secret", "tenant": "private-tenant"},
+        {"event": "gemini_fallback", "cause": "ServiceUnavailable", "latency_ms": 1001},
+        {"event": "gemini_fallback", "cause": "ConnectError", "latency_ms": 3001},
+        {"event": "gemini_fallback", "cause": "ResourceExhausted", "latency_ms": 50},
+        {"event": "gemini_fallback", "provider_status": True, "cause": ["429"]},
+        {"event": "gemini_error", "error_type": "DeadlineExceeded"},
+    ]
+    result = subprocess.run([sys.executable, str(SCRIPT)], input="\n".join(map(json.dumps, lines)),
+                            text=True, capture_output=True, check=True)
+    assert "private" not in result.stdout + result.stderr
+    summary = json.loads(result.stdout)
+    assert summary["schema_version"] == 2
+    assert summary["fallback_trigger_categories"] == {
+        "network_error": 1, "other_or_unknown": 1, "provider_429": 2, "provider_503": 1,
+    }
+    assert summary["terminal_error_categories"] == {"timeout": 1}
+    assert summary["latency_ms_non_cumulative_buckets"] == {
+        "gemini_fallback:500": 2, "gemini_fallback:2000": 1, "gemini_fallback:5000": 1,
+    }

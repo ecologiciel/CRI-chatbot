@@ -55,6 +55,11 @@ test("documents, conversations and escalation queries retain tenant separation",
   await page.getByRole("button",{name:"Switch"}).click();
   await page.getByText("B",{exact:true}).waitFor();
   await page.evaluate(()=>window.fixture.release.forEach(resolve=>resolve()));
+  if(process.env.EXPECT_BASELINE_LEAK==="1"){
+   await page.waitForFunction(()=>document.querySelector('#data').textContent.includes('-A'));
+   assert.equal(await page.locator("#tenant").innerText(),"B");
+   return;
+  }
   await page.waitForFunction(()=>{
    const value=JSON.parse(document.querySelector('#data').textContent);
    return value.length===11&&value.every(x=>typeof x==='string'&&x!=='undefined')&&value.every(x=>!x.endsWith('-A'));

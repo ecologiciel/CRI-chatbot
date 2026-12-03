@@ -243,6 +243,7 @@ def test_snapshot_with_real_published_postgres_rows_and_qdrant():
             assert observed == ["a"]
 
             from unittest.mock import patch
+
             from app.services.rag.guarded_web_evaluation import run_guarded_web_evaluation
 
             class FixtureGraph:

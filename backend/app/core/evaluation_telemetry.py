@@ -13,7 +13,10 @@ from typing import Any
 EVENTS = frozenset({"gemini_generate", "gemini_retry", "gemini_fallback", "gemini_error",
                     "gemini_empty", "gemini_incomplete", "gemini_return_to_primary",
                     "embeddings_generated", "embedding_retry", "embedding_error",
-                    "ai_usage_tracking_failed", "node_error", "retrieval_complete"})
+                    "ai_usage_tracking_failed", "node_error", "retrieval_complete",
+                    "generation_claim_scope_abstention", "generation_masked_amount_abstention",
+                    "generation_language_repair_started", "generation_language_repair_failed",
+                    "generation_language_repair_succeeded", "generation_language_abstention"})
 PROVIDER_EVENTS = frozenset({"gemini_retry", "gemini_fallback", "gemini_error", "embedding_error"})
 STATUSES = frozenset({400, 401, 403, 404, 408, 429, 500, 502, 503, 504})
 NODES = frozenset({"intent_detector", "faq_agent", "response_validator", "input_guard", "output_guard"})

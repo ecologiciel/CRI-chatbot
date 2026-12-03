@@ -19,7 +19,10 @@ HASH = re.compile(r"[0-9a-f]{64}")
 EVENTS = frozenset({"gemini_generate", "gemini_retry", "gemini_fallback", "gemini_error",
                     "gemini_empty", "gemini_incomplete", "gemini_return_to_primary",
                     "embeddings_generated", "embedding_retry", "embedding_error",
-                    "ai_usage_tracking_failed", "node_error", "retrieval_complete"})
+                    "ai_usage_tracking_failed", "node_error", "retrieval_complete",
+                    "generation_claim_scope_abstention", "generation_masked_amount_abstention",
+                    "generation_language_repair_started", "generation_language_repair_failed",
+                    "generation_language_repair_succeeded", "generation_language_abstention"})
 STATUSES = frozenset({"400", "401", "403", "404", "408", "429", "500", "502", "503", "504"})
 
 
@@ -48,7 +51,7 @@ def _diagnostics(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 target[key] += count
     return {"attempts_with_telemetry": with_telemetry, "attempts_without_telemetry": missing_telemetry,
             "not_attempted": skipped, "event_counts": dict(events), "provider_status_events": dict(statuses),
-            "notice": "Event counts are not distinct calls; missing events do not prove absence of errors."}
+            "notice": "Events can overlap and do not count distinct calls; missing events do not prove absence of errors."}
 
 
 def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:

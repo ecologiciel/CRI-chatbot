@@ -12,6 +12,18 @@ import structlog
 from app.core import evaluation_telemetry as telemetry
 
 
+def test_quality_guard_events_are_counted_without_content():
+    data, token = telemetry.start()
+    for name in ("generation_claim_scope_abstention", "generation_masked_amount_abstention",
+                 "generation_language_repair_started", "generation_language_repair_failed",
+                 "generation_language_repair_succeeded", "generation_language_abstention"):
+        telemetry.processor(None, "info", {"event": name, "answer": "private answer"})
+    result = telemetry.stop(data, token)
+    assert all(value == 1 for value in result["events"].values())
+    assert len(result["events"]) == 6
+    assert "private answer" not in str(result)
+
+
 def test_counts_only_structured_allowlisted_fields():
     data, token = telemetry.start()
     event = {"event": "gemini_fallback", "provider_status": 429, "quota_scope": "daily_requests",

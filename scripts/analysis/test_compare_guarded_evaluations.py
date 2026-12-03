@@ -85,6 +85,19 @@ def test_diagnostics_distinguish_missing_data_and_retries_without_free_text():
     assert "secret fixture" not in json.dumps(report)
 
 
+def test_quality_guard_events_can_overlap_without_returning_answers():
+    baseline, candidate = run("baseline"), run("candidate")
+    candidate["results"][0]["telemetry"] = {
+        "events": {"generation_masked_amount_abstention": 1, "generation_claim_scope_abstention": 1},
+        "provider_statuses": {},
+    }
+    report = module.compare(baseline, candidate)
+    diagnostics = report["diagnostics"]["candidate"]
+    assert diagnostics["event_counts"]["generation_masked_amount_abstention"] == 1
+    assert "overlap" in diagnostics["notice"]
+    assert "private answer" not in json.dumps(report)
+
+
 @pytest.mark.parametrize("counts", [{"429": True}, {"429": -1}, {"secret": 1}])
 def test_invalid_diagnostic_counters_are_rejected(counts):
     baseline = run("baseline")

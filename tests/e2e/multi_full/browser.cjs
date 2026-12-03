@@ -51,6 +51,31 @@ const proxy=http.createServer((req,res)=>{
    await dialog.getByRole('button',{name:'Valider et indexer'}).click();
    await dialog.waitFor({state:'hidden',timeout:30000});
    await doc.getByText('Indexé',{exact:true}).waitFor({timeout:90000});
+    if (slug === 'institutalpha') {
+     await doc.getByRole('button',{name:'Actions'}).click();
+     await page.getByRole('menuitem',{name:'Voir',exact:true}).click();
+     const reviewed=page.getByRole('dialog');
+     await reviewed.getByText('Les conditions documentaires de recherche sont remplies', {exact:false}).waitFor({timeout:30000});
+     const revoke=page.waitForResponse(r=>r.url().endsWith('/ai-review/revoke')&&r.request().method()==='POST');
+     await reviewed.getByRole('button',{name:'Retirer la décision'}).click();
+     assert.equal((await revoke).status(),200);
+     await reviewed.getByText('La décision a été retirée.',{exact:false}).waitFor({timeout:30000});
+     await reviewed.getByText('Les conditions documentaires de recherche ne sont pas toutes remplies.',{exact:false}).waitFor({timeout:30000});
+     await reviewed.getByRole('button',{name:'Télécharger le fichier'}).click();
+     await reviewed.getByRole('checkbox').check();
+     const review=page.waitForResponse(r=>r.url().endsWith('/ai-review')&&r.request().method()==='POST');
+     await reviewed.getByRole('button',{name:'Enregistrer le réexamen'}).click();
+     assert.equal((await review).status(),200);
+     await reviewed.getByText('Une décision liée à un fichier est enregistrée.',{exact:false}).waitFor({timeout:30000});
+     await reviewed.getByText('Les conditions documentaires de recherche ne sont pas toutes remplies.',{exact:false}).waitFor({timeout:30000});
+     await page.keyboard.press('Escape');
+     await reviewed.waitFor({state:'hidden'});
+     await doc.getByRole('button',{name:'Actions'}).click();
+     const reindex=page.waitForResponse(r=>r.url().endsWith('/reindex')&&r.request().method()==='POST');
+     await page.getByRole('menuitem',{name:'Réindexer'}).click();
+     assert.equal((await reindex).status(),202);
+     await doc.getByText('Indexé',{exact:true}).waitFor({timeout:90000});
+    }
    await page.goto('http://127.0.0.1:8080/admin/sa/tenants');
    const row=page.getByRole('row').filter({hasText:name});
    const request=page.waitForResponse(r=>r.url().endsWith('/demo-publication')&&r.request().method()==='PATCH');

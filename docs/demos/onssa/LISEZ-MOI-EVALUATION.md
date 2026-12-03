@@ -68,9 +68,23 @@ correspondent, 1 en cas d'écart et 2 si un fichier ne peut pas être lu.
 
 Les empreintes doivent être capturées de façon reproductible à partir des
 questions exactes, d'un inventaire complet du corpus réellement interrogeable
-et de la configuration effective de recherche. Le présent outil ne crée ni ne
-vérifie ces captures : deux déclarations identiques peuvent être fausses ou
-incomplètes. Il ne vérifie pas non plus l'état du fournisseur ou des modèles,
+et de la configuration effective de recherche. Un outil local optionnel peut
+calculer les empreintes des **octets exacts** de trois fichiers fournis et
+créer un manifeste sans écraser un fichier existant :
+
+```bash
+python scripts/analysis/create-evaluation-context.py \
+  --questions questions.json --corpus-inventory inventaire.json \
+  --retrieval-config recherche.json --tenant institution --channel web \
+  --generation-model modele-generation --embedding-model modele-embeddings \
+  --output contexte.json
+```
+
+L'inventaire et la configuration doivent être capturés, sans secrets, depuis
+l'environnement réellement utilisé ; ces outils ne réalisent pas cette capture.
+Deux déclarations identiques peuvent être fausses ou incomplètes. La moindre
+différence d'octets, même un espace, change l'empreinte. Le contrôle ne vérifie
+pas non plus l'état du fournisseur ou des modèles,
 l'ordre des appels, les temps, les réponses ou les sources. Un changement de
 code ou de prompt est parfois l'objet même de la comparaison et doit être
 documenté séparément. Ne conserver aucun secret dans les manifestes et les

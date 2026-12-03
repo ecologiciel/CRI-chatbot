@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useRef } from "react";
 import {
   Upload,
   FileSpreadsheet,
@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/table";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useImportContacts } from "@/hooks/use-contacts";
+import { useApiClient, useAuth } from "@/hooks/use-auth";
 import type { ImportResult } from "@/types/contact";
 
 interface ImportWizardProps {
@@ -50,6 +51,12 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
   const [file, setFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [result, setResult] = useState<ImportResult | null>(null);
+  const api = useApiClient();
+  const { admin } = useAuth();
+  const identityRef = useRef(admin?.id);
+  identityRef.current = admin?.id;
+  const fileContextRef = useRef<{ tenantId: string; adminId: string } | null>(null);
+  const submittingRef = useRef(false);
 
   const importMutation = useImportContacts();
 
@@ -63,47 +70,78 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
     }
   }, []);
 
+  const selectFile = useCallback((selected: File) => {
+    const tenantId = api.getTenantId();
+    if (!tenantId || !admin?.id) {
+      toast.error("Sélectionnez une institution avant de choisir un fichier.");
+      return;
+    }
+    fileContextRef.current = { tenantId, adminId: admin.id };
+    setFile(selected);
+    setStep("confirm");
+  }, [api, admin?.id]);
+
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
     const droppedFile = e.dataTransfer.files[0];
     if (droppedFile) {
-      setFile(droppedFile);
-      setStep("confirm");
+      selectFile(droppedFile);
     }
-  }, []);
+  }, [selectFile]);
 
   const handleFileSelect = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const selectedFile = e.target.files?.[0];
       if (selectedFile) {
-        setFile(selectedFile);
-        setStep("confirm");
+        selectFile(selectedFile);
       }
     },
-    [],
+    [selectFile],
   );
 
   function resetWizard() {
+    fileContextRef.current = null;
     setStep("upload");
     setFile(null);
     setResult(null);
   }
 
   function handleImport() {
-    if (!file) return;
-    importMutation.mutate(file, {
+    if (!file || submittingRef.current) return;
+    const selectedContext = fileContextRef.current;
+    const contextIsCurrent = () => !!selectedContext &&
+      fileContextRef.current === selectedContext &&
+      api.getTenantId() === selectedContext.tenantId &&
+      identityRef.current === selectedContext.adminId;
+    if (!contextIsCurrent()) {
+      toast.error("La session ou l'institution a changé ; sélectionnez à nouveau le fichier.");
+      return;
+    }
+    submittingRef.current = true;
+    importMutation.mutate({ file, contextIsCurrent }, {
       onSuccess: (data) => {
+        if (!contextIsCurrent()) {
+          toast.success("Import terminé dans l’institution sélectionnée au départ.", {
+            description: "Consultez son historique avant de poursuivre.",
+          });
+          if (fileContextRef.current === selectedContext) {
+            resetWizard();
+            onOpenChange(false);
+          }
+          return;
+        }
         setResult(data);
         setStep("results");
         toast.success(`${data.created} contacts importés`);
       },
       onError: () => {
-        toast.error("Erreur lors de l'import", {
-          description: "Vérifiez le format du fichier.",
+        toast.error("Import non confirmé", {
+          description: "Vérifiez les contacts avant de réessayer.",
         });
       },
+      onSettled: () => { submittingRef.current = false; },
     });
   }
 
@@ -183,6 +221,7 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
                 size="sm"
                 className="text-xs"
                 onClick={() => {
+                  fileContextRef.current = null;
                   setFile(null);
                   setStep("upload");
                 }}
@@ -275,6 +314,7 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
               <Button
                 variant="outline"
                 onClick={() => {
+                  fileContextRef.current = null;
                   setFile(null);
                   setStep("upload");
                 }}

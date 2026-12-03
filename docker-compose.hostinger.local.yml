@@ -7,6 +7,14 @@ services:
       context: .
       dockerfile: backend/Dockerfile
 
+  # Keep bootstrap's security fixes independent of images used by workers.
+  demo-bootstrap:
+    image: chatbot-demo-bootstrap:hostinger-v1
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+
   frontend-demo:
     pull_policy: build
     build:

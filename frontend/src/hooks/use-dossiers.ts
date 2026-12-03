@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useApiClient } from "@/hooks/use-auth";
+import { inTenant } from "../lib/tenant-query";
 import type {
   Dossier,
   DossierDetail,
@@ -44,7 +45,7 @@ export function useImportCapabilities() {
   const tenantId = api.getTenantId();
   return useQuery({
     queryKey: ["dossier-import-capabilities", tenantId],
-    queryFn: () => api.get<{ durable_mode: boolean; intake_configured: boolean }>("/dossiers/import-capabilities"),
+    queryFn: () => inTenant(api, tenantId, () => api.get<{ durable_mode: boolean; intake_configured: boolean }>("/dossiers/import-capabilities")),
     enabled: !!tenantId,
     staleTime: 0,
   });
@@ -55,7 +56,7 @@ export function useDurableImportRequest(requestId: string | null) {
   const tenantId = api.getTenantId();
   return useQuery({
     queryKey: ["dossier-import-request", tenantId, requestId],
-    queryFn: () => api.get<DurableImportRequest>(`/dossiers/import-requests/${requestId}`),
+    queryFn: () => inTenant(api, tenantId, () => api.get<DurableImportRequest>(`/dossiers/import-requests/${requestId}`)),
     enabled: !!tenantId && !!requestId,
     refetchInterval: (query) =>
       ["completed", "failed", "review", "canceled"].includes(query.state.data?.state ?? "") ? false : 3000,
@@ -82,10 +83,11 @@ export function useCreateDurableImport() {
 
 export function useDossiers(params?: DossiersParams) {
   const api = useApiClient();
+  const tenant = api.getTenantId();
   return useQuery({
-    queryKey: ["dossiers", params] as const,
+    queryKey: ["dossiers", params, tenant] as const,
     queryFn: () =>
-      api.get<PaginatedResponse<Dossier>>("/dossiers", {
+      inTenant(api, tenant, () => api.get<PaginatedResponse<Dossier>>("/dossiers", {
         page: params?.page,
         page_size: params?.page_size,
         statut: params?.statut,
@@ -93,55 +95,64 @@ export function useDossiers(params?: DossiersParams) {
         date_depot_from: params?.date_depot_from || undefined,
         date_depot_to: params?.date_depot_to || undefined,
         search: params?.search || undefined,
-      }),
+      })),
+    enabled: !!tenant,
   });
 }
 
 export function useDossier(dossierId: string | null) {
   const api = useApiClient();
+  const tenant = api.getTenantId();
   return useQuery({
-    queryKey: ["dossiers", "detail", dossierId] as const,
-    queryFn: () => api.get<DossierDetail>(`/dossiers/${dossierId}`),
-    enabled: !!dossierId,
+    queryKey: ["dossiers", "detail", dossierId, tenant] as const,
+    queryFn: () => inTenant(api, tenant, () => api.get<DossierDetail>(`/dossiers/${dossierId}`)),
+    enabled: !!dossierId && !!tenant,
   });
 }
 
 export function useDossierStats() {
   const api = useApiClient();
+  const tenant = api.getTenantId();
   return useQuery({
-    queryKey: ["dossier-stats"] as const,
-    queryFn: () => api.get<DossierStats>("/dossiers/stats"),
+    queryKey: ["dossier-stats", tenant] as const,
+    queryFn: () => inTenant(api, tenant, () => api.get<DossierStats>("/dossiers/stats")),
+    enabled: !!tenant,
     refetchInterval: 30_000,
   });
 }
 
 export function useSyncLogs(params?: SyncLogsParams) {
   const api = useApiClient();
+  const tenant = api.getTenantId();
   return useQuery({
-    queryKey: ["sync-logs", params] as const,
+    queryKey: ["sync-logs", params, tenant] as const,
     queryFn: () =>
-      api.get<PaginatedResponse<SyncLog>>("/dossiers/sync-logs", {
+      inTenant(api, tenant, () => api.get<PaginatedResponse<SyncLog>>("/dossiers/sync-logs", {
         page: params?.page,
         page_size: params?.page_size,
         status: params?.status || undefined,
-      }),
+      })),
+    enabled: !!tenant,
   });
 }
 
 export function useSyncLog(syncLogId: string | null) {
   const api = useApiClient();
+  const tenant = api.getTenantId();
   return useQuery({
-    queryKey: ["sync-logs", "detail", syncLogId] as const,
-    queryFn: () => api.get<SyncLog>(`/dossiers/sync-logs/${syncLogId}`),
-    enabled: !!syncLogId,
+    queryKey: ["sync-logs", "detail", syncLogId, tenant] as const,
+    queryFn: () => inTenant(api, tenant, () => api.get<SyncLog>(`/dossiers/sync-logs/${syncLogId}`)),
+    enabled: !!syncLogId && !!tenant,
   });
 }
 
 export function useSyncConfigs() {
   const api = useApiClient();
+  const tenant = api.getTenantId();
   return useQuery({
-    queryKey: ["sync-configs"] as const,
-    queryFn: () => api.get<SyncConfig[]>("/dossiers/sync-configs"),
+    queryKey: ["sync-configs", tenant] as const,
+    queryFn: () => inTenant(api, tenant, () => api.get<SyncConfig[]>("/dossiers/sync-configs")),
+    enabled: !!tenant,
   });
 }
 

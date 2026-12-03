@@ -33,7 +33,6 @@ export interface ContactUpdatePayload {
   name?: string;
   language?: ContactLanguage;
   cin?: string;
-  opt_in_status?: OptInStatus;
   tags?: string[];
 }
 

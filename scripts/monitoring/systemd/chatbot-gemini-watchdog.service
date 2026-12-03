@@ -1,0 +1,13 @@
+[Unit]
+Description=Check Gemini diagnostic snapshot freshness
+After=systemd-journald.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/chatbot-demo/scripts/monitoring/check_gemini_snapshot.py
+TimeoutStartSec=35s
+MemoryMax=128M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

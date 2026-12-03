@@ -30,7 +30,7 @@ ensure_no_durable_workers() {
 }
 ensure_no_durable_workers
 
-"${COMPOSE[@]}" build backend frontend-demo frontend-admin
+"${COMPOSE[@]}" build backend demo-bootstrap frontend-demo frontend-admin
 ensure_no_durable_workers
 "${COMPOSE[@]}" up -d --no-build --force-recreate
 

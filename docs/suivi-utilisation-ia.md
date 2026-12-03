@@ -1,0 +1,7 @@
+# Compteurs d'utilisation IA
+
+La page Analytics peut présenter les compteurs mensuels observés pour l'institution sélectionnée aux seuls administrateurs habilités. L'API correspondante, `GET /api/v1/dashboard/analytics/ai-usage`, utilise l'institution de la session et n'accepte pas d'identifiant d'institution dans ses paramètres. Un super-administrateur doit sélectionner une institution. Le mois est calculé en UTC ; le paramètre facultatif `month` accepte le format `AAAA-MM`.
+
+Une absence de clé renvoie `available: false` et des compteurs `null`. Elle ne signifie pas une consommation nulle : les données Redis peuvent avoir expiré, avoir été évincées ou ne jamais avoir été comptabilisées. Une erreur de lecture ou un compteur invalide donne une erreur plutôt qu'une valeur fabriquée. L'API interdit la mise en cache de sa réponse.
+
+Ces compteurs combinent les appels de génération et les lots d'embeddings enregistrés après réponse. Certains appels échoués, temporisés ou dont la comptabilisation a échoué peuvent être facturables mais absents ; les jetons d'embedding peuvent être approximatifs et les métadonnées du fournisseur peuvent manquer. Les modèles et tarifs ne sont pas détaillés, et des catégories de jetons peuvent ne pas être comptées. Les données sont stockées dans Redis avec une expiration glissante de 90 jours et peuvent être évincées. Ne pas en déduire une facture, un solde, un quota restant ou un contrôle budgétaire ; consulter le fournisseur et mettre en place un suivi durable et des plafonds distincts.

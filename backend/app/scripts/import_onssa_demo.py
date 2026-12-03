@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import os
 import sys
@@ -48,6 +49,14 @@ def _existing_document_action(document: dict, review: dict) -> str:
     if document.get("status") == "error":
         return "reindex"
     return "review"
+
+
+def _distinct_tenant_admin_password(super_password: str) -> str:
+    value = _required("DEMO_TENANT_ADMIN_PASSWORD")
+    if hmac.compare_digest(value.encode("utf-8"), super_password.encode("utf-8")):
+        print("DEMO_TENANT_ADMIN_PASSWORD must differ from DEMO_ADMIN_PASSWORD", file=sys.stderr)
+        raise SystemExit(1)
+    return value
 
 
 async def _request(client: httpx.AsyncClient, method: str, path: str, **kwargs) -> httpx.Response:
@@ -136,6 +145,8 @@ async def main() -> int:
         tenants = await _list_all(client, "/api/v1/tenants/", headers)
         onssa = next((item for item in tenants if item["slug"] == "onssa"), None)
         if onssa is None:
+            # Refuse before creating an institution we cannot safely bootstrap.
+            _distinct_tenant_admin_password(password)
             tenant_response = await _request(
                 client,
                 "POST",
@@ -159,6 +170,13 @@ async def main() -> int:
         else:
             print("ONSSA tenant already exists")
 
+        tenant_admin_email = os.environ.get(
+            "DEMO_TENANT_ADMIN_EMAIL", "onssa.admin@ecologiciel.com"
+        )
+        tenant_admins = await _list_all(client, "/api/v1/auth/admins", headers, {"tenant_id": onssa["id"]})
+        create_admin = not any(item["email"].casefold() == tenant_admin_email.casefold() for item in tenant_admins)
+        tenant_admin_password = _distinct_tenant_admin_password(password) if create_admin else None
+
         public_config = {
             **onssa.get("public_config", {}),
             "disclaimer": DEFAULT_DISCLAIMER,
@@ -177,12 +195,7 @@ async def main() -> int:
         )
         onssa = tenant_update.json()
 
-        tenant_admin_email = os.environ.get(
-            "DEMO_TENANT_ADMIN_EMAIL", "onssa.admin@ecologiciel.com"
-        )
-        tenant_admin_password = os.environ.get("DEMO_TENANT_ADMIN_PASSWORD", password)
-        tenant_admins = await _list_all(client, "/api/v1/auth/admins", headers, {"tenant_id": onssa["id"]})
-        if not any(item["email"].casefold() == tenant_admin_email.casefold() for item in tenant_admins):
+        if create_admin:
             await _request(
                 client,
                 "POST",

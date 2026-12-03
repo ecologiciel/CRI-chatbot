@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useApiClient } from "@/hooks/use-auth";
+import { inTenant } from "../lib/tenant-query";
 import type {
   Contact,
   ContactDetail,
@@ -30,26 +31,29 @@ interface ContactsParams {
 
 export function useContacts(params?: ContactsParams) {
   const api = useApiClient();
+  const tenantId = api.getTenantId();
   return useQuery({
-    queryKey: ["contacts", params] as const,
+    queryKey: ["contacts", "list", tenantId, params] as const,
     queryFn: () =>
-      api.get<PaginatedResponse<Contact>>("/contacts", {
+      inTenant(api, tenantId, () => api.get<PaginatedResponse<Contact>>("/contacts", {
         page: params?.page,
         page_size: params?.page_size,
         search: params?.search || undefined,
         opt_in_status: params?.opt_in_status,
         language: params?.language,
         tags: params?.tags || undefined,
-      }),
+      })),
+    enabled: !!tenantId,
   });
 }
 
 export function useContact(contactId: string | null) {
   const api = useApiClient();
+  const tenantId = api.getTenantId();
   return useQuery({
-    queryKey: ["contacts", "detail", contactId] as const,
-    queryFn: () => api.get<ContactDetail>(`/contacts/${contactId}`),
-    enabled: !!contactId,
+    queryKey: ["contacts", "detail", tenantId, contactId] as const,
+    queryFn: () => inTenant(api, tenantId, () => api.get<ContactDetail>(`/contacts/${contactId}`)),
+    enabled: !!contactId && !!tenantId,
   });
 }
 
@@ -100,7 +104,8 @@ export function useImportContacts() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (file: File) => {
+    mutationFn: ({ file, contextIsCurrent }: { file: File; contextIsCurrent: () => boolean }) => {
+      if (!contextIsCurrent()) throw new Error("La session ou l'institution a changé");
       const formData = new FormData();
       formData.append("file", file);
       return api.upload<ImportResult>("/contacts/import", formData);

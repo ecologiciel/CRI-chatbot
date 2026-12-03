@@ -18,6 +18,7 @@ import { ConversationsChart } from "@/components/analytics/conversations-chart";
 import { LanguagesChart } from "@/components/analytics/languages-chart";
 import { QuestionsDonut } from "@/components/analytics/questions-donut";
 import { TopQuestionsTable } from "@/components/analytics/top-questions-table";
+import { AIUsageCard } from "@/components/analytics/ai-usage-card";
 import {
   useAnalyticsOverview,
   useAnalyticsTimeSeries,
@@ -120,6 +121,7 @@ function AnalyticsContent() {
         </TabsList>
 
         <TabsContent value="overview" className="space-y-6 mt-6">
+          <AIUsageCard />
           {hasError && (
             <div role="alert" className="rounded-lg border border-destructive/30 p-4 text-sm">
               <p>Une partie des statistiques n&apos;a pas pu être chargée.</p>

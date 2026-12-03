@@ -350,6 +350,12 @@ Details d'un contact avec nombre de conversations et derniere interaction.
 
 Modifier un contact (mise a jour partielle).
 
+Le champ `opt_in_status` ne peut pas être modifié par cette route : une valeur
+non nulle est rejetée avec le statut 422, même si d'autres champs sont fournis.
+Utilisez `POST /contacts/{contact_id}/opt-in` avec `new_status` et `reason`.
+L'audit de ce parcours dédié reste actuellement en mode best-effort ; son
+enregistrement n'est pas garanti si le service d'audit échoue.
+
 **Auth requise :** Bearer token, roles `super_admin`, `admin_tenant`
 
 **Reponse 200 :** `ContactResponse`

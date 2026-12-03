@@ -300,6 +300,10 @@ class GeminiService:
         content = response.text or ""
         if not content.strip():
             GEMINI_REQUESTS.labels(tenant=tenant.slug, model=model, status="empty").inc()
+            self._logger.warning(
+                "gemini_empty", tenant=tenant.slug, trace_id=trace_id,
+                model=model, latency_ms=round(latency_ms, 1),
+            )
             raise GeminiError("Gemini generation returned an empty response")
         GEMINI_REQUESTS.labels(tenant=tenant.slug, model=model, status="success").inc()
 

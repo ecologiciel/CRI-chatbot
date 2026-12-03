@@ -99,6 +99,11 @@ class AuthService:
                 log.warning("login_failed", reason="admin_not_found_or_inactive")
                 raise AuthenticationError("Invalid credentials")
 
+            # Requests can pass the first check together and queue on this
+            # account's row lock. Another request may have locked the account
+            # while they waited, so check again before verifying a password.
+            await self._check_rate_limit(email)
+
             if not self.verify_password(password, admin.password_hash):
                 await self._record_failed_attempt(email)
                 LOGIN_ATTEMPTS.labels(tenant="", status="failed").inc()

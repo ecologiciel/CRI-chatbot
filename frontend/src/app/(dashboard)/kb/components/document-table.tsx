@@ -159,6 +159,10 @@ export function DocumentTable() {
   const reviewEpoch = useRef(0);
   const [downloading, setDownloading] = useState(false);
   const api = useApiClient();
+  const tenantAtRender = api.getTenantId();
+  const actorRef = useRef(admin?.id);
+  actorRef.current = admin?.id;
+  const selectedContextRef = useRef<{ tenantId: string; adminId: string; documentId: string } | null>(null);
   const { data: categories = [] } = useDocumentCategories();
 
   useEffect(() => {
@@ -185,21 +189,62 @@ export function DocumentTable() {
 
   const filtered = documents;
 
+  function selectDocument(doc: KBDocument) {
+    if (!tenantAtRender || !admin?.id || api.getTenantId() !== tenantAtRender) {
+      toast.error("La session ou l'institution a changé ; actualisez la liste.");
+      return;
+    }
+    reviewEpoch.current++;
+    setReviewedFile(null);
+    selectedContextRef.current = { tenantId: tenantAtRender, adminId: admin.id, documentId: doc.id };
+    setAuthorizedDocumentId(null);
+    setSelectedDocument(doc);
+  }
+
+  function selectionIsCurrent(doc: KBDocument): boolean {
+    const context = selectedContextRef.current;
+    return !!context && context.documentId === doc.id &&
+      api.getTenantId() === context.tenantId && actorRef.current === context.adminId;
+  }
+
   function handleDelete(id: string, title: string) {
-    deleteDoc.mutate(id, {
-      onSuccess: () => toast.success(`Document "${title}" supprimé`),
-      onError: () => toast.error("Erreur lors de la suppression"),
+    const actor = admin?.id;
+    const contextIsCurrent = () => !!tenantAtRender && !!actor &&
+      api.getTenantId() === tenantAtRender && actorRef.current === actor;
+    if (!contextIsCurrent()) {
+      toast.error("La session ou l'institution a changé ; actualisez la liste.");
+      return;
+    }
+    deleteDoc.mutate({ documentId: id, contextIsCurrent }, {
+      onSuccess: () => toast.success(contextIsCurrent()
+        ? `Document "${title}" supprimé`
+        : "Suppression terminée dans l’institution sélectionnée au départ."),
+      onError: () => toast.error("Suppression non confirmée ; vérifiez la liste avant de réessayer."),
     });
   }
 
   function handleReindex(id: string, title: string) {
-    reindexDoc.mutate(id, {
-      onSuccess: () => toast.success(`Réindexation de "${title}" lancée`),
-      onError: () => toast.error("Erreur lors de la réindexation"),
+    const actor = admin?.id;
+    const contextIsCurrent = () => !!tenantAtRender && !!actor &&
+      api.getTenantId() === tenantAtRender && actorRef.current === actor;
+    if (!contextIsCurrent()) {
+      toast.error("La session ou l'institution a changé ; actualisez la liste.");
+      return;
+    }
+    reindexDoc.mutate({ documentId: id, contextIsCurrent }, {
+      onSuccess: () => toast.success(contextIsCurrent()
+        ? `Réindexation de "${title}" lancée`
+        : "Réindexation lancée dans l’institution sélectionnée au départ."),
+      onError: () => toast.error("Réindexation non confirmée ; vérifiez la liste avant de réessayer."),
     });
   }
 
   function handleValidate(doc: (typeof documents)[number]) {
+    const context = selectedContextRef.current;
+    if (!context || !selectionIsCurrent(doc)) {
+      toast.error("La session ou l'institution a changé ; examinez à nouveau le document.");
+      return;
+    }
     if (authorizedDocumentId !== doc.id) {
       toast.error("Confirmez l'autorisation de transmission au fournisseur d'IA.");
       return;
@@ -216,21 +261,51 @@ export function DocumentTable() {
       toast.error("Indiquez une URL de source HTTP ou HTTPS valide.");
       return;
     }
-    validateDoc.mutate({document: doc, externalAiAuthorized: true, reviewedFileSha256: reviewedFile.sha256}, {
-      onSuccess: () => { toast.success(`Document "${doc.title}" validé et envoyé à l'indexation`); reviewEpoch.current++; setReviewedFile(null); setAuthorizedDocumentId(null); setSelectedDocument(null); },
-      onError: () => toast.error("Validation impossible", { description: "Vérifiez les métadonnées et l'autorisation de transmission, puis réessayez." }),
+    validateDoc.mutate({document: doc, externalAiAuthorized: true, reviewedFileSha256: reviewedFile.sha256, contextIsCurrent: () =>
+      selectedContextRef.current === context && selectionIsCurrent(doc)}, {
+      onSuccess: () => {
+        if (selectedContextRef.current !== context || !selectionIsCurrent(doc)) {
+          toast.success("Validation terminée dans l’institution sélectionnée au départ.");
+          return;
+        }
+        toast.success(`Document "${doc.title}" validé et envoyé à l'indexation`);
+        reviewEpoch.current++;
+        setReviewedFile(null);
+        setAuthorizedDocumentId(null);
+        setSelectedDocument(null);
+      },
+      onError: () => {
+        if (selectedContextRef.current !== context || !selectionIsCurrent(doc)) {
+          toast.error("Validation non confirmée ; vérifiez l’institution initiale avant de réessayer.");
+          return;
+        }
+        toast.error("Validation impossible", { description: "Vérifiez les métadonnées et l'autorisation de transmission, puis réessayez." });
+      },
     });
   }
 
   async function downloadDocument(doc: KBDocument) {
+    const context = selectedContextRef.current;
+    if (!context || !selectionIsCurrent(doc)) {
+      toast.error("La session ou l'institution a changé ; examinez à nouveau le document.");
+      return;
+    }
     setDownloading(true);
     const epoch = reviewEpoch.current;
     try {
       const file = await api.download(`/kb/documents/${doc.id}/file`);
+      if (selectedContextRef.current !== context || !selectionIsCurrent(doc)) {
+        toast.error("La session ou l'institution a changé pendant le téléchargement.");
+        return;
+      }
       let sha256: string | null = null;
       if (canValidate && (doc.status === "pending_validation" || doc.validated_at)) {
         const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
         sha256 = Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join("");
+      }
+      if (selectedContextRef.current !== context || !selectionIsCurrent(doc) || epoch !== reviewEpoch.current) {
+        toast.error("La session ou l'institution a changé pendant le téléchargement.");
+        return;
       }
       const objectUrl = URL.createObjectURL(file);
       const extension = doc.file_path?.match(/\.(pdf|docx|txt|md|csv)$/i)?.[0] || "";
@@ -250,9 +325,19 @@ export function DocumentTable() {
   }
 
   function handleAiReview(doc: KBDocument) {
+    const context = selectedContextRef.current;
+    if (!context || !selectionIsCurrent(doc)) {
+      toast.error("La session ou l'institution a changé ; examinez à nouveau le document.");
+      return;
+    }
     if (reviewedFile?.id !== doc.id || authorizedDocumentId !== doc.id) return;
-    reviewAi.mutate({ id: doc.id, sha256: reviewedFile.sha256 }, {
+    reviewAi.mutate({ id: doc.id, sha256: reviewedFile.sha256,
+      contextIsCurrent: () => selectedContextRef.current === context && selectionIsCurrent(doc) }, {
       onSuccess: () => {
+        if (selectedContextRef.current !== context || !selectionIsCurrent(doc)) {
+          toast.success("Réexamen enregistré dans l’institution sélectionnée au départ.");
+          return;
+        }
         setAuthorizedDocumentId(null);
         setReviewedFile(null);
         toast.success("Décision enregistrée", { description: "Réindexez le document pour lier son index au fichier examiné." });
@@ -262,7 +347,13 @@ export function DocumentTable() {
   }
 
   function handleAiRevocation(doc: KBDocument) {
-    revokeAi.mutate(doc.id, {
+    const context = selectedContextRef.current;
+    if (!context || !selectionIsCurrent(doc)) {
+      toast.error("La session ou l'institution a changé ; examinez à nouveau le document.");
+      return;
+    }
+    revokeAi.mutate({ id: doc.id,
+      contextIsCurrent: () => selectedContextRef.current === context && selectionIsCurrent(doc) }, {
       onSuccess: () => toast.success("Retrait enregistré", { description: "Un envoi déjà commencé peut se terminer." }),
       onError: () => toast.error("Retrait impossible. Réessayez."),
     });
@@ -452,12 +543,12 @@ export function DocumentTable() {
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
-                          <DropdownMenuItem onClick={() => setSelectedDocument(doc)}>
+                          <DropdownMenuItem onClick={() => selectDocument(doc)}>
                             <Eye className="h-4 w-4 me-2" />
                             Voir
                           </DropdownMenuItem>
                           <DropdownMenuItem
-                            onClick={() => setSelectedDocument(doc)}
+                            onClick={() => selectDocument(doc)}
                             disabled={!canValidate || doc.status !== "pending_validation" || validateDoc.isPending}
                           >
                             Valider et indexer
@@ -519,7 +610,7 @@ export function DocumentTable() {
         )}
       </div>
 
-      <Dialog open={selectedDocument !== null} onOpenChange={(open) => { if (!open) { reviewEpoch.current++; setReviewedFile(null); setAuthorizedDocumentId(null); setSelectedDocument(null); } }}>
+      <Dialog open={selectedDocument !== null && selectionIsCurrent(selectedDocument)} onOpenChange={(open) => { if (!open) { selectedContextRef.current = null; reviewEpoch.current++; setReviewedFile(null); setAuthorizedDocumentId(null); setSelectedDocument(null); } }}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>{selectedDocument?.title || "Document"}</DialogTitle>

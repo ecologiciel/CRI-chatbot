@@ -1,0 +1,13 @@
+[Unit]
+Description=Collect sanitized Gemini diagnostic snapshot
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/chatbot-demo/scripts/monitoring/gemini_snapshot.py
+TimeoutStartSec=35s
+MemoryMax=128M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

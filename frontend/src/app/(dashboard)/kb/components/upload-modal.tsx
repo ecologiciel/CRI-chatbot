@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useRef } from "react";
 import { Upload, FileText, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -23,6 +23,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useDocumentCategories, useUploadDocument } from "@/hooks/use-documents";
+import { useApiClient, useAuth } from "@/hooks/use-auth";
 import { DocumentAiNotice } from "./document-ai-notice";
 
 interface UploadModalProps {
@@ -41,6 +42,12 @@ export function UploadModal({ open, onOpenChange }: UploadModalProps) {
   const [sourceVersion, setSourceVersion] = useState("");
   const [publishedAt, setPublishedAt] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
+  const api = useApiClient();
+  const { admin } = useAuth();
+  const identityRef = useRef(admin?.id);
+  identityRef.current = admin?.id;
+  const fileContextRef = useRef<{ tenantId: string; adminId: string } | null>(null);
+  const submittingRef = useRef(false);
 
   const uploadMutation = useUploadDocument();
   const { data: categories = [] } = useDocumentCategories();
@@ -55,6 +62,17 @@ export function UploadModal({ open, onOpenChange }: UploadModalProps) {
     }
   }, []);
 
+  const selectFile = useCallback((selected: File) => {
+    const tenantId = api.getTenantId();
+    if (!tenantId || !admin?.id) {
+      toast.error("Sélectionnez une institution avant de choisir un fichier.");
+      return;
+    }
+    fileContextRef.current = { tenantId, adminId: admin.id };
+    setFile(selected);
+    if (!title) setTitle(selected.name.replace(/\.[^.]+$/, ""));
+  }, [api, admin?.id, title]);
+
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
       e.preventDefault();
@@ -62,25 +80,24 @@ export function UploadModal({ open, onOpenChange }: UploadModalProps) {
       setDragActive(false);
       const droppedFile = e.dataTransfer.files[0];
       if (droppedFile) {
-        setFile(droppedFile);
-        if (!title) setTitle(droppedFile.name.replace(/\.[^.]+$/, ""));
+        selectFile(droppedFile);
       }
     },
-    [title],
+    [selectFile],
   );
 
   const handleFileSelect = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const selectedFile = e.target.files?.[0];
       if (selectedFile) {
-        setFile(selectedFile);
-        if (!title) setTitle(selectedFile.name.replace(/\.[^.]+$/, ""));
+        selectFile(selectedFile);
       }
     },
-    [title],
+    [selectFile],
   );
 
   const resetForm = () => {
+    fileContextRef.current = null;
     setFile(null);
     setTitle("");
     setCategory("");
@@ -93,12 +110,21 @@ export function UploadModal({ open, onOpenChange }: UploadModalProps) {
   };
 
   const handleSubmit = () => {
-    if (!file || !title) return;
+    if (!file || !title || submittingRef.current) return;
+    const selectedContext = fileContextRef.current;
+    if (!selectedContext || api.getTenantId() !== selectedContext.tenantId ||
+        identityRef.current !== selectedContext.adminId) {
+      toast.error("La session ou l'institution a changé ; sélectionnez à nouveau le fichier.");
+      return;
+    }
+    submittingRef.current = true;
 
     uploadMutation.mutate(
       {
         file,
         title,
+        contextIsCurrent: () => api.getTenantId() === selectedContext.tenantId &&
+          identityRef.current === selectedContext.adminId,
         category: category.trim() || undefined,
         language: language || undefined,
         source_authority: sourceAuthority || undefined,
@@ -109,6 +135,15 @@ export function UploadModal({ open, onOpenChange }: UploadModalProps) {
       },
       {
         onSuccess: () => {
+          if (api.getTenantId() !== selectedContext.tenantId ||
+              identityRef.current !== selectedContext.adminId) {
+            toast.success("Document importé dans l’institution sélectionnée au départ.", {
+              description: "Consultez son historique avant de poursuivre.",
+            });
+            resetForm();
+            onOpenChange(false);
+            return;
+          }
           toast.success("Document importé", {
             description: `"${title}" attend une validation avant indexation.`,
           });
@@ -116,10 +151,11 @@ export function UploadModal({ open, onOpenChange }: UploadModalProps) {
           onOpenChange(false);
         },
         onError: () => {
-          toast.error("Erreur lors de l'import", {
-            description: "Vérifiez le format et la taille du fichier.",
+          toast.error("Import non confirmé", {
+            description: "Vérifiez l’historique avant de réessayer.",
           });
         },
+        onSettled: () => { submittingRef.current = false; },
       },
     );
   };
@@ -170,7 +206,7 @@ export function UploadModal({ open, onOpenChange }: UploadModalProps) {
                   variant="ghost"
                   size="sm"
                   className="mt-2 text-xs"
-                  onClick={() => setFile(null)}
+                  onClick={() => { fileContextRef.current = null; setFile(null); }}
                 >
                   Changer de fichier
                 </Button>

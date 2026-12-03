@@ -134,3 +134,86 @@ def test_snapshot_against_real_isolated_qdrant():
             await client.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.skipif(os.environ.get("TEST_SNAPSHOT_DATABASE") != "1", reason="requires isolated databases")
+def test_snapshot_with_real_published_postgres_rows_and_qdrant():
+    from contextlib import asynccontextmanager
+
+    from qdrant_client import AsyncQdrantClient, models
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.services.rag.retrieval import RetrievalService
+
+    async def run():
+        engine = create_async_engine("postgresql+asyncpg://fixture:fixture@fixture-postgres/snapshot_fixture")
+        client = AsyncQdrantClient(host="fixture-qdrant", port=6333, timeout=5)
+        point_id = "a78c5b85-5121-4b91-a915-f24792c0990e"
+        try:
+            for attempt in range(30):
+                try:
+                    async with engine.connect() as connection:
+                        assert (await connection.execute(text("select current_database()"))).scalar() == "snapshot_fixture"
+                    await client.get_collections()
+                    break
+                except Exception:
+                    if attempt == 29:
+                        raise
+                    await asyncio.sleep(1)
+            async with engine.begin() as connection:
+                await connection.execute(text("CREATE SCHEMA tenant_fixture"))
+                await connection.execute(text("CREATE TYPE public.kbdocumentstatus AS ENUM ('pending', 'pending_validation', 'indexing', 'indexed', 'rejected', 'expired', 'error')"))
+                await connection.execute(text("""CREATE TABLE tenant_fixture.kb_documents (
+                    id uuid PRIMARY KEY, title text NOT NULL, source_url text,
+                    source_authority text, source_reference text, source_version text,
+                    published_at date, validated_at timestamptz, validated_by uuid,
+                    expires_at date, language text NOT NULL, status public.kbdocumentstatus NOT NULL,
+                    active_index_version integer)"""))
+                await connection.execute(text("""CREATE TABLE tenant_fixture.kb_chunks (
+                    id uuid PRIMARY KEY, document_id uuid NOT NULL, content text NOT NULL,
+                    chunk_index integer NOT NULL, index_version integer NOT NULL,
+                    qdrant_point_id text, metadata jsonb)"""))
+                await connection.execute(text("""INSERT INTO tenant_fixture.kb_documents VALUES
+                  ('11111111-1111-4111-8111-111111111111', 'Synthetic guide', NULL,
+                   'Synthetic authority', 'Synthetic ref', 'v1', CURRENT_DATE, now(),
+                   'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', NULL, 'fr', 'indexed', 1),
+                  ('22222222-2222-4222-8222-222222222222', 'Unapproved', NULL,
+                   'Synthetic authority', 'Synthetic ref', 'v1', CURRENT_DATE, NULL,
+                   NULL, NULL, 'fr', 'pending_validation', 1)"""))
+                await connection.execute(text("""INSERT INTO tenant_fixture.kb_chunks VALUES
+                  ('33333333-3333-4333-8333-333333333333', '11111111-1111-4111-8111-111111111111',
+                   'Synthetic published passage', 0, 1, :point_id, '{}'),
+                  ('44444444-4444-4444-8444-444444444444', '22222222-2222-4222-8222-222222222222',
+                   'Unapproved passage', 0, 1, '7e56efce-09a5-4f3a-9913-a868755f461c', '{}')"""),
+                  {"point_id": point_id})
+            factory = async_sessionmaker(engine, expire_on_commit=False)
+
+            class FixtureTenant:
+                qdrant_collection = "kb_fixture"
+
+                @asynccontextmanager
+                async def db_session(self):
+                    async with factory() as session, session.begin():
+                        await session.execute(text("SET LOCAL search_path TO tenant_fixture, public"))
+                        yield session
+
+            await client.create_collection("kb_fixture", vectors_config=models.VectorParams(
+                size=2, distance=models.Distance.COSINE))
+            await client.upsert("kb_fixture", points=[models.PointStruct(
+                id=point_id, vector=[1.0, 0.0], payload={"label": "synthetic"})], wait=True)
+            tenant = FixtureTenant()
+            retrieval = RetrievalService.__new__(RetrievalService)
+            before = await module.capture_retrieval_context(retrieval, tenant, client)
+            assert before["point_count"] == 1
+            assert "Synthetic published passage" not in json.dumps(before)
+            async with engine.begin() as connection:
+                await connection.execute(text("UPDATE tenant_fixture.kb_chunks SET content='Changed synthetic passage' WHERE qdrant_point_id=:point_id"), {"point_id": point_id})
+            after = await module.capture_retrieval_context(retrieval, tenant, client)
+            assert before["chunks_sha256"] != after["chunks_sha256"]
+            assert before["points_sha256"] == after["points_sha256"]
+        finally:
+            await client.close()
+            await engine.dispose()
+
+    asyncio.run(run())

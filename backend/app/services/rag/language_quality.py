@@ -19,7 +19,7 @@ _LATIN_BEFORE_ARABIC = re.compile(
 # Common translated procedure words are not proper names merely because a
 # model capitalized them or because they appeared in a French source.
 _CAPITAL_PROCEDURE_TRANSLATION = re.compile(
-    r'(?<![A-Za-zÀ-ÖØ-öø-ÿ])(Importation|Exportation|Certification|Contrôle|Controle|Tarif|Entry)'
+    r'(?<![A-Za-zÀ-ÖØ-öø-ÿ])(Importation|Exportation|Certification|Contrôle|Controle|Tarif|Entry|Destination)'
     r'["«»\s]*\(\s*[\u0600-\u06ff]'
 )
 _FRENCH_ELISION = re.compile(r"(?<![A-Za-zÀ-ÖØ-öø-ÿ])(?:d|l)['’][a-zà-öø-ÿ]{3,}")

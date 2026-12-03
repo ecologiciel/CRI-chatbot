@@ -130,6 +130,7 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
   const api = useApiClient();
   const identityRef = useRef(admin?.id);
   identityRef.current = admin?.id;
+  const fileContextRef = useRef<{ tenantId: string; adminId: string } | null>(null);
   const capabilities = useImportCapabilities();
   const durableMutation = useCreateDurableImport();
   const durableStatus = useDurableImportRequest(durableRequestId);
@@ -163,6 +164,7 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
 
   // Reset wizard state
   function resetWizard() {
+    fileContextRef.current = null;
     setStep("upload");
     setFile(null);
     setDragActive(false);
@@ -196,6 +198,17 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
     return null;
   }, []);
 
+  const selectFile = useCallback((selected: File) => {
+    const tenantId = api.getTenantId();
+    if (!tenantId || !admin?.id) {
+      toast.error("Sélectionnez une institution avant de choisir un fichier.");
+      return;
+    }
+    fileContextRef.current = { tenantId, adminId: admin.id };
+    setFile(selected);
+    setStep("mapping");
+  }, [api, admin?.id]);
+
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
       e.preventDefault();
@@ -208,11 +221,10 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
           toast.error(error);
           return;
         }
-        setFile(droppedFile);
-        setStep("mapping");
+        selectFile(droppedFile);
       }
     },
-    [validateFile],
+    [validateFile, selectFile],
   );
 
   const handleFileInput = useCallback(
@@ -224,17 +236,24 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
           toast.error(error);
           return;
         }
-        setFile(selectedFile);
-        setStep("mapping");
+        selectFile(selectedFile);
       }
     },
-    [validateFile],
+    [validateFile, selectFile],
   );
 
   // --- Import ---
   async function handleImport() {
     if (!file || submissionInFlight.current || !capabilities.data) return;
     submissionInFlight.current = true;
+    const selectedContext = fileContextRef.current;
+    const ensureIdentity = () => {
+      if (!selectedContext || api.getTenantId() !== selectedContext.tenantId ||
+          identityRef.current !== selectedContext.adminId) {
+        throw new Error("La session ou l'institution a changé ; sélectionnez à nouveau le fichier.");
+      }
+    };
+    let uploadStarted = false;
 
     let sourceMapping: Record<string, string>;
     try {
@@ -246,18 +265,13 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
     }
 
     try {
+      ensureIdentity();
       if (capabilities.data.durable_mode) {
         if (!capabilities.data.intake_configured || !admin) {
           throw new Error("Le service d'import sécurisé est indisponible.");
         }
-        const tenantId = api.getTenantId();
-        if (!tenantId) throw new Error("Sélectionnez une institution.");
+        const tenantId = selectedContext!.tenantId;
         const key = await importStorageKey(tenantId, admin.id, file, mapping, selectedConfigId);
-        const ensureIdentity = () => {
-          if (api.getTenantId() !== tenantId || identityRef.current !== admin.id) {
-            throw new Error("La session ou l'institution a changé ; recommencez.");
-          }
-        };
         ensureIdentity();
         const pending = loadPendingImport(key) ?? {
           requestKey: crypto.randomUUID(),
@@ -271,6 +285,7 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
           savePendingImport(key, pending);
         }
         ensureIdentity();
+        uploadStarted = true;
         const result = await durableMutation.mutateAsync({
           file, requestKey: pending.requestKey, syncConfigId: pending.syncConfigId ?? undefined,
         });
@@ -287,21 +302,25 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
         const config = await createConfigMutation.mutateAsync({
           column_mapping: sourceMapping,
         });
+        ensureIdentity();
         configId = config.id;
         setSelectedConfigId(configId);
       }
 
       // Upload file
+      ensureIdentity();
+      uploadStarted = true;
       const result = await importMutation.mutateAsync({
         file,
         syncConfigId: configId ?? undefined,
       });
 
+      ensureIdentity();
       setImportFilePath(result.file_path);
       setStep("progress");
       toast.success("Import lancé");
     } catch (error) {
-      if (capabilities.data.durable_mode) {
+      if (capabilities.data.durable_mode || uploadStarted) {
         toast.error("Import non confirmé. Réessayez avec le même fichier et les mêmes paramètres, ou contactez un administrateur.");
       } else {
         toast.error(error instanceof Error ? error.message : "Erreur lors du lancement de l'import");

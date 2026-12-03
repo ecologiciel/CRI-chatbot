@@ -36,6 +36,7 @@ async function bundle() {
   const aliases = {"@/hooks/use-auth":"auth", "@/components/ui/dialog":"dialog", "@/components/ui/button":"button", "@/components/ui/progress":"progress", "@/components/ui/badge":"badge", "./import-mapping-step":"mapping", "sonner":"toast"};
   const result = await esbuild.build({
     stdin:{contents:entry,resolveDir:path.join(__dirname,".."),loader:"tsx"}, bundle:true,write:false,platform:"browser",jsx:"automatic",
+    nodePaths:process.env.NODE_PATH?process.env.NODE_PATH.split(path.delimiter):[],
     plugins:[{name:"mocks",setup(build){
       build.onResolve({filter:/^(sonner|@\/hooks\/use-auth|@\/components\/ui\/(dialog|button|progress|badge)|\.\/import-mapping-step)$/},(args)=>({path:aliases[args.path],namespace:"mock"}));
       build.onLoad({filter:/.*/,namespace:"mock"},(args)=>({contents:mocks[args.path],loader:"tsx",resolveDir:path.join(__dirname,"..")}));
@@ -126,3 +127,57 @@ test("completed durable import displays rejected rows instead of a success-only 
     assert.equal(await page.getByText("Vérifiez les lignes signalées avant toute nouvelle tentative.").count(), 1);
   } finally { if (browser) await browser.close(); await new Promise(resolve => server.close(resolve)); }
 });
+
+for (const durable of [false, true]) {
+  for (const switchPoint of ["before-submit", "during-config"]) {
+    test(`wizard blocks a ${durable ? "durable" : "legacy"} import when tenant changes ${switchPoint}`, async () => {
+      const js = await bundle();
+      let configPosts = 0, uploadPosts = 0, releaseConfig;
+      const server = http.createServer(async (req, res) => {
+        if (!req.url.startsWith('/fixture/')) {
+          res.writeHead(200, {'Content-Type':'text/html'});
+          return res.end(`<div id="root"></div><script>${js.replaceAll('</script','<\\/script')}</script>`);
+        }
+        let value = {items:[],total:0,page:1,page_size:5};
+        if (req.method === 'POST' && req.url === '/fixture/dossiers/sync-configs') {
+          for await (const _ of req) {}
+          configPosts++;
+          await new Promise(resolve => { releaseConfig = resolve; });
+          value = {id:'config-a'};
+        } else if (req.method === 'POST' && req.url.startsWith('/fixture/dossiers/import')) {
+          uploadPosts++; for await (const _ of req) {}
+          value = {id:'request-a',state:'queued',file_path:'fixture.csv'};
+        } else if (req.url.startsWith('/fixture/dossiers/import-capabilities')) {
+          value = {durable_mode:durable,intake_configured:true};
+        } else if (req.url.startsWith('/fixture/dossiers/sync-configs')) value = [];
+        res.writeHead(200, {'Content-Type':'application/json'}); res.end(JSON.stringify(value));
+      });
+      await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let browser;
+      try {
+        browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH&&{executablePath:process.env.CHROME_PATH})});
+        const page=await browser.newPage();
+        await page.goto(`http://127.0.0.1:${server.address().port}`);
+        await page.locator('input[type=file]').setInputFiles({name:'fixture.csv',mimeType:'text/csv',buffer:Buffer.from('a,b\n1,2\n')});
+        await page.getByText('Mapping synthétique').waitFor();
+        if (switchPoint === 'before-submit') await page.evaluate(()=>{window.fixture.tenant='tenant-b'});
+        await page.getByRole('button',{name:"Lancer l'import"}).click();
+        if (switchPoint === 'during-config') {
+          await new Promise((resolve,reject)=>{
+            const deadline=Date.now()+5000;
+            const check=()=>{if(releaseConfig)return resolve();if(Date.now()>deadline)return reject(new Error('No config request'));setTimeout(check,25)};
+            check();
+          });
+          await page.evaluate(()=>{window.fixture.tenant='tenant-b'});
+          releaseConfig();
+        }
+        await page.waitForFunction(()=>window.fixture.messages.some(m=>m.includes('non confirmé')||m.includes('institution a changé')));
+        assert.equal(uploadPosts,0);
+        assert.equal(configPosts,switchPoint==='before-submit'?0:1);
+      } finally {
+        if (releaseConfig) releaseConfig();
+        if(browser)await browser.close();
+        await new Promise(resolve=>server.close(resolve));
+      }
+    });
+  }
+}

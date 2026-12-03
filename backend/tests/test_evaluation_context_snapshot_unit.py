@@ -212,6 +212,31 @@ def test_snapshot_with_real_published_postgres_rows_and_qdrant():
             after = await module.capture_retrieval_context(retrieval, tenant, client)
             assert before["chunks_sha256"] != after["chunks_sha256"]
             assert before["points_sha256"] == after["points_sha256"]
+
+            runner_path = Path(__file__).parents[1] / "app/services/rag/guarded_evaluation_runner.py"
+            runner_spec = importlib.util.spec_from_file_location("guarded_evaluation_runner_fixture", runner_path)
+            runner = importlib.util.module_from_spec(runner_spec)
+            runner_spec.loader.exec_module(runner)
+            observed = []
+
+            async def capture():
+                return await module.capture_retrieval_context(retrieval, tenant, client)
+
+            async def stable_case(case):
+                return {"status": "no_error_reported", "id": case["id"]}
+
+            stable = await runner.run_guarded_cases([{"id": "a"}], capture, stable_case)
+            assert len(stable["results"]) == 1
+
+            async def mutate_during_case(case):
+                observed.append(case["id"])
+                await client.upsert("kb_fixture_db", points=[models.PointStruct(
+                    id=point_id, vector=[0.0, 1.0], payload={"label": "synthetic"})], wait=True)
+                return {"status": "synthetic"}
+
+            with pytest.raises(ValueError, match="changed during evaluation"):
+                await runner.run_guarded_cases([{"id": "a"}, {"id": "b"}], capture, mutate_during_case)
+            assert observed == ["a"]
         finally:
             await client.close()
             await engine.dispose()

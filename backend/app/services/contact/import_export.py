@@ -9,6 +9,8 @@ from __future__ import annotations
 import csv
 import io
 import re
+import zipfile
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import PurePosixPath
@@ -31,6 +33,10 @@ logger = structlog.get_logger()
 PHONE_PATTERN = re.compile(r"^\+[1-9][0-9]{6,14}$")
 CIN_PATTERN = re.compile(r"^[A-Z]{1,2}\d{5,6}$")
 MAX_IMPORT_ROWS = 50_000
+MAX_EXCEL_MEMBERS = 2048
+MAX_EXCEL_MEMBER_BYTES = 50 * 1024 * 1024
+MAX_EXCEL_EXPANDED_BYTES = 100 * 1024 * 1024
+MAX_EXCEL_COLUMNS = 512
 BATCH_SIZE = 500
 
 # Column aliases for flexible CSV/Excel headers
@@ -41,6 +47,34 @@ CIN_ALIASES = {"cin", "id_card", "carte_identité"}
 TAGS_ALIASES = {"tags", "étiquettes", "labels"}
 
 VALID_LANGUAGES = {lang.value for lang in Language}
+
+
+def _validate_excel_archive(data: bytes) -> None:
+    """Reject oversized or malformed XLSX containers before openpyxl expands them."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            entries = archive.infolist()
+            if len(entries) > MAX_EXCEL_MEMBERS:
+                raise ValidationError("Fichier Excel refusé : trop de composants.")
+            names: set[str] = set()
+            total = 0
+            for entry in entries:
+                name = entry.filename
+                path = PurePosixPath(name)
+                if (not name or "\\" in name or path.is_absolute() or ".." in path.parts
+                        or name in names or entry.flag_bits & 1
+                        or entry.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}):
+                    raise ValidationError("Fichier Excel refusé : structure invalide.")
+                names.add(name)
+                total += entry.file_size
+                if entry.file_size > MAX_EXCEL_MEMBER_BYTES or total > MAX_EXCEL_EXPANDED_BYTES:
+                    raise ValidationError("Fichier Excel refusé : contenu décompressé trop volumineux.")
+            if "[Content_Types].xml" not in names or "xl/workbook.xml" not in names:
+                raise ValidationError("Fichier Excel refusé : composants manquants.")
+    except ValidationError:
+        raise
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, OSError, EOFError, ValueError):
+        raise ValidationError("Fichier Excel invalide ou illisible.") from None
 
 
 def _csv_spreadsheet_text(value: str) -> str:
@@ -122,6 +156,7 @@ class ContactImportExportService:
         if ext == ".csv":
             rows = self._parse_csv(file_bytes)
         elif ext in (".xlsx", ".xls"):
+            _validate_excel_archive(file_bytes)
             rows = self._parse_excel(file_bytes)
         else:
             raise ValidationError(
@@ -138,7 +173,6 @@ class ContactImportExportService:
         self._logger.info(
             "import_started",
             tenant=tenant.slug,
-            filename=filename,
             row_count=len(rows),
         )
 
@@ -264,11 +298,12 @@ class ContactImportExportService:
         if phone_idx is None:
             raise ValidationError(
                 "Colonne 'phone' introuvable dans le CSV",
-                details={"headers": raw_headers},
             )
 
         rows = []
-        for raw_row in rows_iter:
+        for row_number, raw_row in enumerate(rows_iter, start=1):
+            if row_number > MAX_IMPORT_ROWS:
+                raise ValidationError("Trop de lignes (maximum 50 000).", details={"max": MAX_IMPORT_ROWS})
             if not any(cell.strip() for cell in raw_row):
                 continue
             rows.append(
@@ -292,17 +327,26 @@ class ContactImportExportService:
 
     def _parse_excel(self, file_bytes: bytes) -> list[dict]:
         """Parse Excel file bytes into a list of dicts with normalized keys."""
-        wb = load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+        wb = load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True, keep_links=False)
+        try:
+            return self._parse_excel_workbook(wb)
+        finally:
+            wb.close()
+
+    def _parse_excel_workbook(self, wb) -> list[dict]:
+        """Parse the active sheet and stop at the row limit."""
         ws = wb.active
         if ws is None:
             return []
 
-        rows_iter = ws.iter_rows(values_only=True)
+        if ws.max_column is not None and ws.max_column > MAX_EXCEL_COLUMNS:
+            raise ValidationError("Fichier Excel refusé : trop de colonnes.", details={"max": MAX_EXCEL_COLUMNS})
+
+        rows_iter = ws.iter_rows(max_col=ws.max_column or MAX_EXCEL_COLUMNS, values_only=True)
 
         try:
             raw_headers = [str(h or "").strip() for h in next(rows_iter)]
         except StopIteration:
-            wb.close()
             return []
 
         phone_idx = _find_column(raw_headers, PHONE_ALIASES)
@@ -312,14 +356,14 @@ class ContactImportExportService:
         tags_idx = _find_column(raw_headers, TAGS_ALIASES)
 
         if phone_idx is None:
-            wb.close()
             raise ValidationError(
                 "Colonne 'phone' introuvable dans le fichier Excel",
-                details={"headers": raw_headers},
             )
 
         rows = []
-        for raw_row in rows_iter:
+        for row_number, raw_row in enumerate(rows_iter, start=1):
+            if row_number > MAX_IMPORT_ROWS:
+                raise ValidationError("Trop de lignes (maximum 50 000).", details={"max": MAX_IMPORT_ROWS})
             cells = [str(c or "").strip() if c is not None else "" for c in raw_row]
             if not any(cells):
                 continue
@@ -338,7 +382,6 @@ class ContactImportExportService:
                     else "",
                 }
             )
-        wb.close()
         return rows
 
     # ── Filtered export (Wave 17) ──

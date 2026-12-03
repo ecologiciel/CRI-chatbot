@@ -26,6 +26,20 @@ async function bundle(){
   build.onLoad({filter:/.*/,namespace:"mock"},args=>({contents:mocks[args.path],loader:"tsx",resolveDir:path.join(__dirname,"..")}));
  }}]});return result.outputFiles[0].text;
 }
+test('oversized contact import is rejected before upload',async()=>{
+ const js=await bundle();const server=http.createServer((_req,res)=>{res.writeHead(200,{'Content-Type':'text/html'});res.end(`<div id="root"></div><script>${js.replaceAll('</script','<\\/script')}</script>`)});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let browser;
+ try{
+  browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH&&{executablePath:process.env.CHROME_PATH})});
+  const page=await browser.newPage();await page.goto(`http://127.0.0.1:${server.address().port}`);
+  await page.locator('input[type=file]').setInputFiles({name:'large.csv',mimeType:'text/csv',buffer:Buffer.alloc(10*1024*1024+1,65)});
+  await page.waitForFunction(()=>window.fixture.messages.some(m=>m.includes('maximum 10 Mo')));
+  assert.equal(await page.getByText("Confirmer l'import").count(),0);
+  assert.equal(await page.evaluate(()=>window.fixture.uploads.length),0);
+  await page.locator('input[type=file]').setInputFiles({name:'small.csv',mimeType:'text/csv',buffer:Buffer.from('phone\n')});
+  await page.getByText("Confirmer l'import").waitFor();
+ }finally{if(browser)await browser.close();await new Promise(resolve=>server.close(resolve))}
+});
 for(const scenario of ["before-submit","before-dispatch","during-upload"]){
  test(`contact import retains its original context: ${scenario}`,async()=>{
   if(process.env.EXPECT_BASELINE_LEAK==="1"&&scenario!=="before-submit") return;

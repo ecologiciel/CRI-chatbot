@@ -20,6 +20,7 @@ from fastapi.responses import Response, StreamingResponse
 from app.core.exceptions import ValidationError
 from app.core.rbac import require_role
 from app.core.tenant import TenantContext, get_current_tenant
+from app.core.uploads import validate_upload_filename
 from app.models.enums import AdminRole, ContactSource, Language, OptInStatus
 from app.schemas.auth import AdminTokenPayload
 from app.schemas.contact import (
@@ -47,6 +48,7 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/contacts", tags=["contacts"])
 
 ALLOWED_IMPORT_EXTENSIONS: set[str] = {".csv", ".xlsx", ".xls"}
+MAX_CONTACT_IMPORT_BYTES = 10 * 1024 * 1024
 
 
 # ---------------------------------------------------------------------------
@@ -108,19 +110,21 @@ async def import_contacts(
 
     Deduplicates by phone number. Max 50,000 rows.
     """
-    log = logger.bind(tenant=tenant.slug, admin_id=admin.sub, filename=file.filename)
+    log = logger.bind(tenant=tenant.slug, admin_id=admin.sub)
 
     # Validate extension
-    ext = PurePosixPath(file.filename or "").suffix.lower()
+    filename = validate_upload_filename(file.filename)
+    ext = PurePosixPath(filename).suffix.lower()
     if ext not in ALLOWED_IMPORT_EXTENSIONS:
         raise ValidationError(
-            f"Format non supporté: {ext}. Utilisez .csv ou .xlsx",
-            details={"extension": ext, "allowed": sorted(ALLOWED_IMPORT_EXTENSIONS)},
+            "Format non supporté. Utilisez .csv ou .xlsx",
         )
 
-    file_bytes = await file.read()
+    file_bytes = await file.read(MAX_CONTACT_IMPORT_BYTES + 1)
+    if len(file_bytes) > MAX_CONTACT_IMPORT_BYTES:
+        raise ValidationError("Fichier trop volumineux (max 10 Mo)", details={"max_size": MAX_CONTACT_IMPORT_BYTES})
     service = get_import_export_service()
-    result = await service.import_contacts(tenant, file_bytes, file.filename or "import.csv")
+    result = await service.import_contacts(tenant, file_bytes, filename)
 
     log.info(
         "import_completed",

@@ -39,6 +39,7 @@ interface ImportWizardProps {
 }
 
 type Step = "upload" | "confirm" | "results";
+const MAX_CONTACT_IMPORT_BYTES = 10 * 1024 * 1024;
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} o`;
@@ -71,6 +72,10 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
   }, []);
 
   const selectFile = useCallback((selected: File) => {
+    if (selected.size > MAX_CONTACT_IMPORT_BYTES) {
+      toast.error("Fichier trop volumineux : maximum 10 Mo.");
+      return;
+    }
     const tenantId = api.getTenantId();
     if (!tenantId || !admin?.id) {
       toast.error("Sélectionnez une institution avant de choisir un fichier.");
@@ -198,7 +203,7 @@ export function ImportWizard({ open, onOpenChange }: ImportWizardProps) {
                 </label>
               </p>
               <p className="text-xs text-muted-foreground mt-2">
-                CSV ou Excel — colonnes attendues : phone (obligatoire), name,
+                CSV ou Excel, maximum 10 Mo — colonnes attendues : phone (obligatoire), name,
                 language, cin, tags
               </p>
             </div>

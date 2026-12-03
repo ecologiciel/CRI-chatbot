@@ -191,6 +191,10 @@ def test_snapshot_with_real_published_postgres_rows_and_qdrant():
 
             class FixtureTenant:
                 qdrant_collection = "kb_fixture_db"
+                id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+                slug = "fixture"
+                name = "Fixture"
+                status = "active"
 
                 @asynccontextmanager
                 async def db_session(self):
@@ -237,6 +241,22 @@ def test_snapshot_with_real_published_postgres_rows_and_qdrant():
             with pytest.raises(ValueError, match="changed during evaluation"):
                 await runner.run_guarded_cases([{"id": "a"}, {"id": "b"}], capture, mutate_during_case)
             assert observed == ["a"]
+
+            from unittest.mock import patch
+            from app.services.rag.guarded_web_evaluation import run_guarded_web_evaluation
+
+            class FixtureGraph:
+                async def ainvoke(self, state):
+                    assert state["channel"] == "web" and state["query"] == "Synthetic question?"
+                    state.update(response="Synthetic answer", sources=[{"document_id": "fixture"}], error=None)
+                    return state
+
+            with patch("app.services.orchestrator.graph.get_conversation_graph", return_value=FixtureGraph()):
+                web_result = await run_guarded_web_evaluation(
+                    [{"id": "a", "question": "Synthetic question?"}], tenant, capture,
+                    condition="baseline")
+            assert web_result["results"][0]["response"] == "Synthetic answer"
+            assert web_result["results"][0]["sources"] == [{"document_id": "fixture"}]
         finally:
             await client.close()
             await engine.dispose()

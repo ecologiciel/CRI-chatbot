@@ -34,5 +34,6 @@ docker run --rm --network "$net" --no-healthcheck \
   -v "$root/backend/tests:/app/tests:ro" \
   -v "$root/backend/app/services/rag/evaluation_context_snapshot.py:/app/app/services/rag/evaluation_context_snapshot.py:ro" \
   -v "$root/backend/app/services/rag/guarded_evaluation_runner.py:/app/app/services/rag/guarded_evaluation_runner.py:ro" \
+  -v "$root/backend/app/services/rag/guarded_web_evaluation.py:/app/app/services/rag/guarded_web_evaluation.py:ro" \
   --entrypoint python "$image" -m pytest --noconftest -q /app/tests/test_evaluation_context_snapshot_unit.py
 echo EVALUATION_SNAPSHOT_QDRANT_FIXTURE_OK

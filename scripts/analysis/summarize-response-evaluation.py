@@ -91,14 +91,72 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def compare_paired(rows: list[dict[str, Any]], baseline: str, candidate: str) -> dict[str, Any]:
+    """Compare the same case IDs without treating missing results as success.
+
+    Timings compare only pairs with no reported error and both durations. This
+    describes recorded attempts, not factual accuracy or general availability.
+    Answers, questions, case IDs and error messages are never returned.
+    """
+    if not baseline or not candidate or baseline == candidate:
+        raise ValueError("Two distinct conditions are required")
+    # Validate identifiers, duplicates and all durations consistently.
+    summary = summarize(rows)
+    if baseline not in summary or candidate not in summary:
+        raise ValueError("Both conditions must exist")
+    indexed: dict[str, dict[str, dict[str, Any]]] = {baseline: {}, candidate: {}}
+    for row in rows:
+        if row["condition"] in indexed:
+            indexed[row["condition"]][row["id"]] = row
+    reference, variant = indexed[baseline], indexed[candidate]
+    matrix: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    deltas: list[float] = []
+    missing_success_timing = 0
+    for case_id in reference.keys() | variant.keys():
+        left, right = reference.get(case_id), variant.get(case_id)
+        left_status = _status(left)[0] if left is not None else "absent"
+        right_status = _status(right)[0] if right is not None else "absent"
+        matrix[left_status][right_status] += 1
+        if left_status == right_status == "no_error_reported":
+            left_time, right_time = _duration(left.get("seconds")), _duration(right.get("seconds"))
+            if left_time is None or right_time is None:
+                missing_success_timing += 1
+            else:
+                deltas.append(right_time - left_time)
+    return {
+        "baseline": baseline,
+        "candidate": candidate,
+        "unique_cases": len(reference.keys() | variant.keys()),
+        "present_in_both": len(reference.keys() & variant.keys()),
+        "outcome_matrix": {key: dict(sorted(value.items())) for key, value in sorted(matrix.items())},
+        "paired_no_error_timings": {
+            "count": len(deltas),
+            "missing_timing_pairs": missing_success_timing,
+            "median_candidate_minus_baseline_seconds": round(statistics.median(deltas), 3) if deltas else None,
+            "candidate_faster": sum(x < 0 for x in deltas),
+            "same_duration": sum(x == 0 for x in deltas),
+            "candidate_slower": sum(x > 0 for x in deltas),
+        },
+        "interpretation": "Recorded outcomes only; no factual, source or human validation is inferred.",
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path, help="JSON array of one experimental run")
+    parser.add_argument("--baseline", help="Reference condition for paired analysis")
+    parser.add_argument("--candidate", help="Candidate condition for paired analysis")
     args = parser.parse_args()
     rows = json.loads(args.results.read_text(encoding="utf-8-sig"))
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ValueError("Expected a JSON array of result objects")
-    print(json.dumps(summarize(rows), ensure_ascii=False, indent=2))
+    if args.baseline is None and args.candidate is None:
+        result = summarize(rows)
+    elif args.baseline is None or args.candidate is None:
+        parser.error("--baseline and --candidate must be provided together")
+    else:
+        result = compare_paired(rows, args.baseline, args.candidate)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

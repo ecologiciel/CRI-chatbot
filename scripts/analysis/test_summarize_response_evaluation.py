@@ -85,3 +85,54 @@ def test_duplicate_case_condition_rejected():
     row = {"id": "a", "condition": "x", "error": None, "answer": "ok"}
     with pytest.raises(ValueError, match="Duplicate"):
         module.summarize([row, row])
+
+
+def test_pairing_excludes_failed_missing_and_unmeasured_cases_from_latency():
+    rows = [
+        {"id": "private-case-a", "condition": "baseline", "error": None, "response": "private", "seconds": 2},
+        {"id": "private-case-a", "condition": "candidate", "error": None, "response": "private", "seconds": 3},
+        {"id": "b", "condition": "baseline", "error": "faq_agent: sensitive"},
+        {"id": "b", "condition": "candidate", "error": None, "response": "ok", "seconds": 1},
+        {"id": "c", "condition": "baseline", "error": None, "response": "ok"},
+        {"id": "c", "condition": "candidate", "error": None, "response": "ok", "seconds": 4},
+        {"id": "d", "condition": "baseline", "skipped_reason": "quota"},
+        {"id": "d", "condition": "candidate", "error": None, "response": "ok"},
+        {"id": "e", "condition": "candidate", "error": None, "response": "ok"},
+    ]
+    result = module.compare_paired(rows, "baseline", "candidate")
+    assert result["unique_cases"] == 5
+    assert result["present_in_both"] == 4
+    assert result["outcome_matrix"] == {
+        "absent": {"no_error_reported": 1},
+        "no_error_reported": {"no_error_reported": 2},
+        "not_attempted": {"no_error_reported": 1},
+        "technical_error": {"no_error_reported": 1},
+    }
+    assert result["paired_no_error_timings"] == {
+        "count": 1,
+        "missing_timing_pairs": 1,
+        "median_candidate_minus_baseline_seconds": 1.0,
+        "candidate_faster": 0,
+        "same_duration": 0,
+        "candidate_slower": 1,
+    }
+    report = json.dumps(result)
+    assert "private-case-a" not in report and "sensitive" not in report
+    assert "private" not in report
+
+
+@pytest.mark.parametrize("baseline,candidate", [("a", "a"), ("a", ""), ("a", "missing")])
+def test_pairing_requires_two_distinct_existing_conditions(baseline, candidate):
+    rows = [{"id": "a", "condition": "a", "error": None, "answer": "ok"}]
+    with pytest.raises(ValueError):
+        module.compare_paired(rows, baseline, candidate)
+
+
+def test_pairing_rejects_duplicate_attempts_instead_of_overwriting():
+    rows = [
+        {"id": "x", "condition": "a", "error": None, "response": "ok"},
+        {"id": "x", "condition": "a", "exception": "retry"},
+        {"id": "x", "condition": "b", "error": None, "response": "ok"},
+    ]
+    with pytest.raises(ValueError, match="Duplicate"):
+        module.compare_paired(rows, "a", "b")

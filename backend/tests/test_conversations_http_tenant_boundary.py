@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 import pytest
 import redis.asyncio as aioredis
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
+from sqlalchemy import text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -94,6 +94,12 @@ async def test_authenticated_conversation_reads_respect_tenant_and_role():
                 assert (await client.get("/api/v1/conversations", headers={**ha, "X-Tenant-ID": str(b.id)})).status_code == 403
                 assert (await client.get("/api/v1/conversations", headers=viewer)).status_code == 403
                 assert (await client.get("/api/v1/conversations", headers={"X-Tenant-ID": str(a.id)})).status_code == 401
+                async with factory() as session:
+                    await session.execute(update(Admin).where(Admin.id == admins[1][0]).values(role=AdminRole.viewer))
+                    await session.commit()
+                assert (await client.get(f"/api/v1/conversations/{shared_id}/messages", headers=hb)).status_code == 401
+                await manager.invalidate_session(str(admins[0][0]))
+                assert (await client.get(f"/api/v1/conversations/{shared_id}/messages", headers=ha)).status_code == 401
     finally:
         await redis.aclose()
         await engine.dispose()

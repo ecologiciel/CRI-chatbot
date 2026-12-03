@@ -23,9 +23,12 @@ spec = importlib.util.spec_from_file_location("onssa_public_single_check", Path(
 single = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(single)
 IDS = ("v05", "v12", "v13", "v14", "ar01", "v20")
+ADDITIONAL_IDS = ("fr01", "fr02", "fr03", "fr05", "ar02", "ar05")
 
 
-def select(path: Path) -> list[dict[str, str]]:
+def select(path: Path, ids: tuple[str, ...] = IDS) -> list[dict[str, str]]:
+    if not 1 <= len(ids) <= 6 or len(set(ids)) != len(ids) or any(key not in IDS + ADDITIONAL_IDS for key in ids):
+        raise ValueError("Invalid selection")
     with path.open("rb") as stream:
         raw = stream.read(1_048_577)
     if len(raw) > 1_048_576:
@@ -42,12 +45,13 @@ def select(path: Path) -> list[dict[str, str]]:
             raise ValueError("Duplicate case")
         selected[key] = case
     rows = []
-    for key in IDS:
+    for key in ids:
         case = selected[key]
         question = case.get("question")
         if not isinstance(question, str) or not question.strip() or len(question) > 2000:
             raise ValueError("Invalid question")
-        rows.append({"id": key, "question": question, "language": "ar" if key.startswith("ar") or key == "v20" else "fr"})
+        rows.append({"id": key, "question": question,
+                     "language": "ar" if key.startswith("ar") or key == "v20" else "fr"})
     return rows
 
 
@@ -84,10 +88,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", required=True, type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--case-id", choices=IDS + ADDITIONAL_IDS, action="append")
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     try:
-        cases = select(args.cases)
+        cases = select(args.cases, tuple(args.case_id) if args.case_id else IDS)
         if not args.execute:
             print(f"Dry run: {len(cases)} cases; no network requests.")
             return 0

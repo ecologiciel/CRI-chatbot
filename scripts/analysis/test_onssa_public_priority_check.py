@@ -55,3 +55,13 @@ def test_select_rejects_duplicates(tmp_path):
     path.write_text(json.dumps({"cases": [{"id": "v05", "question": "a"}, {"id": "v05", "question": "b"}]}))
     with pytest.raises(ValueError):
         module.select(path)
+
+
+def test_selection_is_bounded_and_unique(tmp_path):
+    path = tmp_path / "cases.json"
+    path.write_text(json.dumps({"cases": [{"id": "fr01", "question": "fixture"}]}))
+    assert module.select(path, ("fr01",))[0]["id"] == "fr01"
+    with pytest.raises(ValueError):
+        module.select(path, ("fr01", "fr01"))
+    with pytest.raises(ValueError):
+        module.select(path, ("unapproved",))

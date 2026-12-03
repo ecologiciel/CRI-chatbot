@@ -6,11 +6,11 @@ const esbuild = require('esbuild');
 const {chromium} = require('playwright');
 
 test('document approval requires a new explicit authorization', async () => {
-  const entry = `import React from 'react'; import {createRoot} from 'react-dom/client'; import {DocumentTable} from './src/app/(dashboard)/kb/components/document-table'; window.fixture={tenant:'A',changeDuringDispatch:false}; createRoot(document.getElementById('root')).render(<DocumentTable/>);`;
+  const entry = `import React from 'react'; import {createRoot} from 'react-dom/client'; import {DocumentTable} from './src/app/(dashboard)/kb/components/document-table'; window.fixture={tenant:'A',changeDuringDispatch:false,downloadRelease:null,created:0,errors:[]}; URL.createObjectURL=()=>{window.fixture.created++;return 'blob:fixture'}; createRoot(document.getElementById('root')).render(<DocumentTable/>);`;
   const mocks = {
-    auth: `export const useAuth=()=>({admin:{id:'actor',role:'admin_tenant'}}); export const useApiClient=()=>({getTenantId:()=>window.fixture.tenant});`,
-    documents: `const d={id:'doc-a',title:'Document A',status:'pending_validation',language:'fr',created_at:'2026-11-25T00:00:00Z',source_authority:'ONSSA',source_reference:'Guide',source_version:'v1',chunk_count:0}; export const useDocuments=()=>({data:{items:[d],total:1}}); export const useDocumentCategories=()=>({data:[]}); export const useDocumentAiEvidence=()=>({}); export const useDeleteDocument=()=>({}); export const useReindexDocument=()=>({}); export const useValidateDocument=()=>({mutate:(value)=>{if(window.fixture.changeDuringDispatch)window.fixture.tenant='B';if(value.contextIsCurrent())window.approval=value;else window.prevented=true},isPending:false});`,
-    toast: `export const toast={success:()=>{},error:()=>{}};`,
+    auth: `export const useAuth=()=>({admin:{id:'actor',role:'admin_tenant'}}); export const useApiClient=()=>({getTenantId:()=>window.fixture.tenant,download:()=>new Promise(resolve=>window.fixture.downloadRelease=()=>resolve(new Blob(['fixture'])))});`,
+    documents: `const d={id:'doc-a',title:'Document A',file_path:'fixture.txt',status:'pending_validation',language:'fr',created_at:'2026-11-25T00:00:00Z',source_authority:'ONSSA',source_reference:'Guide',source_version:'v1',chunk_count:0}; export const useDocuments=()=>({data:{items:[d],total:1}}); export const useDocumentCategories=()=>({data:[]}); export const useDocumentAiEvidence=()=>({}); export const useDeleteDocument=()=>({}); export const useReindexDocument=()=>({}); export const useValidateDocument=()=>({mutate:(value)=>{if(window.fixture.changeDuringDispatch)window.fixture.tenant='B';if(value.contextIsCurrent())window.approval=value;else window.prevented=true},isPending:false});`,
+    toast: `export const toast={success:()=>{},error:(message)=>window.fixture.errors.push(message)};`,
   };
   const aliases={'@/hooks/use-documents':'documents','@/hooks/use-auth':'auth','sonner':'toast'};
   const bundle=await esbuild.build({stdin:{contents:entry,resolveDir:path.join(__dirname,'..'),loader:'tsx'},bundle:true,write:false,platform:'browser',jsx:'automatic',tsconfig:path.join(__dirname,'../tsconfig.json'),nodePaths:process.env.NODE_PATH?[process.env.NODE_PATH]:[],plugins:[{name:'fixtures',setup(build){
@@ -44,5 +44,10 @@ test('document approval requires a new explicit authorization', async () => {
     await page.getByRole('dialog').getByRole('button',{name:'Valider et indexer'}).click();
     assert.equal(await page.evaluate(()=>window.approval.externalAiAuthorized),true);
     assert.equal(await page.evaluate(()=>window.approval.document.id),'doc-a');
+    await page.getByRole('dialog').getByRole('button',{name:'Télécharger le fichier'}).click();
+    await page.waitForFunction(()=>window.fixture.downloadRelease!==null);
+    await page.evaluate(()=>{window.fixture.tenant='B';window.fixture.downloadRelease()});
+    await page.waitForFunction(()=>window.fixture.errors.some(x=>x.includes('pendant le téléchargement')));
+    assert.equal(await page.evaluate(()=>window.fixture.created),0);
   } finally { if(browser) await browser.close(); await new Promise(resolve=>server.close(resolve)); }
 });

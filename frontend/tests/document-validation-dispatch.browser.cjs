@@ -18,7 +18,11 @@ test("a stale authorization cannot be sent by the real mutation hook",async()=>{
  try{
   browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH&&{executablePath:process.env.CHROME_PATH})});
   const page=await browser.newPage();await page.goto(`http://127.0.0.1:${server.address().port}`);
-  await page.getByRole("button",{name:"Validate"}).click();await page.waitForFunction(()=>window.fixture.errors===1);
+  await page.getByRole("button",{name:"Validate"}).click();
+  if(process.env.EXPECT_BASELINE_LEAK==="1"){
+    await page.waitForFunction(()=>window.fixture.posts===1);return;
+  }
+  await page.waitForFunction(()=>window.fixture.errors===1);
   assert.equal(await page.evaluate(()=>window.fixture.posts),0);
   await page.evaluate(()=>{window.fixture.allowed=true});
   await page.getByRole("button",{name:"Validate"}).click();await page.waitForFunction(()=>window.fixture.posts===1);

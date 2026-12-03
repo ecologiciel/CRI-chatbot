@@ -38,14 +38,16 @@ for i in $(seq 1 40); do
   sleep 1
 done
 [[ "$ready" == 1 ]]
-docker exec -d "$api" python -c '
+docker exec "$api" python -c '
 import socket, time
 s = socket.create_connection(("fixture-proxy", 8080), timeout=10)
 s.sendall(b"POST /api/v1/contacts/import HTTP/1.1\r\nHost: fixture.invalid\r\nContent-Length: 8388608\r\nContent-Type: application/octet-stream\r\n\r\n")
 s.sendall(b"x" * (4 * 1024 * 1024))
+print("FOUR_MIB_SENT", flush=True)
 time.sleep(10)
 s.close()
-'
+' >"$work/sender.log" 2>&1 &
+sender=$!
 seen=0
 for i in $(seq 1 8); do
   if find "$work/proxy-tmp" -type f -print -quit | grep -q .; then seen=1; break; fi
@@ -53,11 +55,15 @@ for i in $(seq 1 8); do
 done
 echo "TEMP_FILE_OBSERVED_DURING_INCOMPLETE_UPLOAD=$seen"
 sleep 12
+wait "$sender" || { cat "$work/sender.log"; exit 1; }
+cat "$work/sender.log"
+grep -qx FOUR_MIB_SENT "$work/sender.log"
 if find "$work/proxy-tmp" -mindepth 1 -print -quit | grep -q .; then
   echo 'Temporary proxy data remained after disconnect' >&2
   exit 1
 fi
 echo TEMP_DIRECTORY_EMPTY_AFTER_DISCONNECT
+rm "$work/sender.log"
 docker run --rm --network "$net" -e PYTHONPATH=/app -e TEST_CONTACT_PROXY=1 \
   -v "$root/backend/tests:/app/tests:ro" -v "$root/backend/pyproject.toml:/app/pyproject.toml:ro" \
   --entrypoint python "$api_image" -m pytest -q -p no:cacheprovider tests/test_contact_upload_proxy.py

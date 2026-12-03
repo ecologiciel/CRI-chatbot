@@ -17,7 +17,7 @@ createRoot(document.getElementById('root')).render(<QueryClientProvider client={
 `;
 const mocks = {
   auth: `
-async function request(path, options) { const response=await fetch('/fixture'+path,options); if(!response.ok) throw new Error('fixture error'); return response.json(); }
+async function request(path, options={}) { const headers=new Headers(options.headers); headers.set('X-Fixture-Tenant',window.fixture.tenant); const response=await fetch('/fixture'+path,{...options,headers}); if(!response.ok) throw new Error('fixture error'); return response.json(); }
 const api={getTenantId:()=>window.fixture.tenant,
   get:(path,params)=>request(path+(params?'?'+new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined)) : '')),
   post:(path,body)=>request(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),
@@ -132,7 +132,7 @@ for (const durable of [false, true]) {
   for (const switchPoint of ["before-submit", "during-config"]) {
     test(`wizard blocks a ${durable ? "durable" : "legacy"} import when tenant changes ${switchPoint}`, async () => {
       const js = await bundle();
-      let configPosts = 0, uploadPosts = 0, releaseConfig;
+      let configPosts = 0, uploadPosts = 0, uploadTenant, releaseConfig;
       const server = http.createServer(async (req, res) => {
         if (!req.url.startsWith('/fixture/')) {
           res.writeHead(200, {'Content-Type':'text/html'});
@@ -145,7 +145,7 @@ for (const durable of [false, true]) {
           await new Promise(resolve => { releaseConfig = resolve; });
           value = {id:'config-a'};
         } else if (req.method === 'POST' && req.url.startsWith('/fixture/dossiers/import')) {
-          uploadPosts++; for await (const _ of req) {}
+          uploadPosts++; uploadTenant=req.headers['x-fixture-tenant']; for await (const _ of req) {}
           value = {id:'request-a',state:'queued',file_path:'fixture.csv'};
         } else if (req.url.startsWith('/fixture/dossiers/import-capabilities')) {
           value = {durable_mode:durable,intake_configured:true};
@@ -161,14 +161,24 @@ for (const durable of [false, true]) {
         await page.getByText('Mapping synthétique').waitFor();
         if (switchPoint === 'before-submit') await page.evaluate(()=>{window.fixture.tenant='tenant-b'});
         await page.getByRole('button',{name:"Lancer l'import"}).click();
-        if (switchPoint === 'during-config') {
+        const expectOldUpload = process.env.EXPECT_BASELINE_LEAK === "1" && (switchPoint === "before-submit" || !durable);
+        if (switchPoint === 'during-config' || expectOldUpload) {
           await new Promise((resolve,reject)=>{
             const deadline=Date.now()+5000;
             const check=()=>{if(releaseConfig)return resolve();if(Date.now()>deadline)return reject(new Error('No config request'));setTimeout(check,25)};
             check();
           });
-          await page.evaluate(()=>{window.fixture.tenant='tenant-b'});
+          if (switchPoint === 'during-config') await page.evaluate(()=>{window.fixture.tenant='tenant-b'});
           releaseConfig();
+        }
+        if (expectOldUpload) {
+          await new Promise((resolve,reject)=>{
+            const deadline=Date.now()+5000;
+            const check=()=>{if(uploadPosts)return resolve();if(Date.now()>deadline)return reject(new Error('No baseline upload'));setTimeout(check,25)};
+            check();
+          });
+          assert.equal(uploadTenant,'tenant-b');
+          return;
         }
         await page.waitForFunction(()=>window.fixture.messages.some(m=>m.includes('non confirmé')||m.includes('institution a changé')));
         assert.equal(uploadPosts,0);

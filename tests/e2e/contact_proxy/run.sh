@@ -20,12 +20,30 @@ cleanup() {
 }
 trap cleanup EXIT
 docker run -d --name "$api" --network "$net" --network-alias fixture-api \
+  --label "codex.fixture=$net" \
+  --label traefik.enable=true \
+  --label 'traefik.http.routers.fixture-api.rule=Host(`fixture.invalid`) && PathPrefix(`/api`)' \
+  --label traefik.http.routers.fixture-api.priority=30 \
+  --label traefik.http.routers.fixture-api.entrypoints=web \
+  --label traefik.http.routers.fixture-api.middlewares=proxy-proof \
+  --label traefik.http.routers.fixture-api.service=fixture-api \
+  --label 'traefik.http.routers.fixture-import.rule=Host(`fixture.invalid`) && Path(`/api/v1/contacts/import`)' \
+  --label traefik.http.routers.fixture-import.priority=40 \
+  --label traefik.http.routers.fixture-import.entrypoints=web \
+  --label traefik.http.routers.fixture-import.middlewares=proxy-proof,upload-limit \
+  --label traefik.http.routers.fixture-import.service=fixture-api \
+  --label traefik.http.middlewares.proxy-proof.headers.customrequestheaders.X-Internal-Client-IP-Proof=fixture-proof \
+  --label traefik.http.middlewares.upload-limit.buffering.maxRequestBodyBytes=10551296 \
+  --label traefik.http.middlewares.upload-limit.buffering.memRequestBodyBytes=1048576 \
+  --label traefik.http.services.fixture-api.loadbalancer.server.port=8000 \
   -e PYTHONPATH=/app -v "$root/backend/tests:/app/tests:ro" --entrypoint python "$api_image" \
   -m uvicorn tests.test_contact_upload_limit:fixture_app --factory --host 0.0.0.0 --port 8000 >/dev/null
 docker run -d --name "$proxy" --network "$net" --network-alias fixture-proxy \
   -v "$work/proxy-tmp:/tmp" -e TMPDIR=/tmp \
-  -v "$root/tests/e2e/contact_proxy/routes.yml:/etc/fixture.yml:ro" traefik:v3.7.20 \
-  --entrypoints.web.address=:8080 --providers.file.filename=/etc/fixture.yml >/dev/null
+  -v /var/run/docker.sock:/var/run/docker.sock:ro traefik:v3.7.20 \
+  --entrypoints.web.address=:8080 --providers.docker=true --providers.docker.exposedbydefault=false \
+  '--providers.docker.constraints=Label(`codex.fixture`,`'"$net"'`)' \
+  "--providers.docker.network=$net" >/dev/null
 ready=0
 for i in $(seq 1 40); do
   if docker exec "$api" python -c 'import urllib.request;urllib.request.urlopen("http://127.0.0.1:8000/openapi.json",timeout=2)' >/dev/null 2>&1; then ready=1; break; fi

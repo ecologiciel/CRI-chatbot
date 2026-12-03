@@ -49,9 +49,10 @@ test("in-flight responses cannot populate the wrong institution's contact view",
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.waitForFunction(()=>window.fixture.release.length===2);
     await page.getByRole("button",{name:"Switch"}).click();
-    await page.getByText("list-B",{exact:true}).waitFor();
-    await page.getByText("detail-B",{exact:true}).waitFor();
+    await page.getByText("B",{exact:true}).waitFor();
     await page.evaluate(()=>window.fixture.release.forEach(resolve=>resolve()));
+    await page.getByText("list-B",{exact:true}).waitFor({timeout:5000});
+    await page.getByText("detail-B",{exact:true}).waitFor({timeout:5000});
     await page.waitForFunction(()=>window.fixture.client.getQueryCache().findAll({queryKey:["contacts"]}).every(q=>q.state.fetchStatus==="idle"));
     assert.equal(await page.locator("#list").innerText(),"list-B");
     assert.equal(await page.locator("#detail").innerText(),"detail-B");

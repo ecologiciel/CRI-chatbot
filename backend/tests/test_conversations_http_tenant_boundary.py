@@ -1,6 +1,8 @@
 """Authenticated conversation isolation against disposable PostgreSQL and Redis."""
 import os
 import uuid
+import warnings
+from datetime import datetime
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlparse
 
@@ -98,8 +100,12 @@ async def test_authenticated_conversation_reads_respect_tenant_and_role():
                 for tenant, h, other in ((a, ha, b), (b, hb, a)):
                     listing = await client.get("/api/v1/contacts", headers=h)
                     assert listing.status_code == 200 and other.name not in listing.text
-                    detail = await client.get(f"/api/v1/contacts/{shared_contact}", headers=h)
+                    with warnings.catch_warnings(record=True) as caught:
+                        warnings.simplefilter("always")
+                        detail = await client.get(f"/api/v1/contacts/{shared_contact}", headers=h)
+                    assert not any("Pydantic serializer warnings" in str(w.message) for w in caught)
                     assert detail.status_code == 200 and detail.json()["name"] == tenant.name
+                    assert datetime.fromisoformat(detail.json()["last_interaction"]).utcoffset() is not None
                     exported = await client.get("/api/v1/contacts/export?format=csv", headers=h)
                     assert exported.status_code == 200 and tenant.name in exported.text and other.name not in exported.text
                 assert (await client.get(f"/api/v1/contacts/{contact_only_a}", headers=hb)).status_code == 404

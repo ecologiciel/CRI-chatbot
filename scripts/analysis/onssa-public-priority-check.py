@@ -24,10 +24,12 @@ single = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(single)
 IDS = ("v05", "v12", "v13", "v14", "ar01", "v20")
 ADDITIONAL_IDS = ("fr01", "fr02", "fr03", "fr05", "ar02", "ar05")
+PROCEDURE_IDS = ("fr07", "fr09", "fr10", "ar04")
+ALLOWED_IDS = IDS + ADDITIONAL_IDS + PROCEDURE_IDS
 
 
 def select(path: Path, ids: tuple[str, ...] = IDS) -> list[dict[str, str]]:
-    if not 1 <= len(ids) <= 6 or len(set(ids)) != len(ids) or any(key not in IDS + ADDITIONAL_IDS for key in ids):
+    if not 1 <= len(ids) <= 6 or len(set(ids)) != len(ids) or any(key not in ALLOWED_IDS for key in ids):
         raise ValueError("Invalid selection")
     with path.open("rb") as stream:
         raw = stream.read(1_048_577)
@@ -88,7 +90,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", required=True, type=Path)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--case-id", choices=IDS + ADDITIONAL_IDS, action="append")
+    parser.add_argument("--case-id", choices=ALLOWED_IDS, action="append")
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     try:

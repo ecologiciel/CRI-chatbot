@@ -1,8 +1,11 @@
 """Exercise multipart byte limits, including chunked requests and cleanup."""
+import asyncio
+import socket
 import tempfile
 from unittest.mock import patch
 
 import pytest
+import uvicorn
 from fastapi import FastAPI, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from httpx import ASGITransport, AsyncClient
@@ -82,5 +85,52 @@ async def test_valid_file_and_other_routes_are_not_blocked():
     async with AsyncClient(transport=ASGITransport(app=fixture_app()), base_url="http://test") as client:
         result = await client.post(CONTACT_IMPORT_PATH, files={"file": ("fixture.csv", b"phone\n", "text/csv")})
         assert result.status_code == 200 and result.json()["size"] == 6
+        boundary = await client.post(CONTACT_IMPORT_PATH, files={"file": ("fixture.csv", b"x" * MAX_CONTACT_IMPORT_BYTES, "text/csv")})
+        assert boundary.status_code == 200 and boundary.json()["size"] == MAX_CONTACT_IMPORT_BYTES
         other = await client.post("/other", content=b"x" * (MAX_CONTACT_IMPORT_BODY_BYTES + 1))
         assert other.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_chunked_overflow_over_real_loopback_http():
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(32)
+    listener.setblocking(False)
+    port = listener.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(fixture_app(), lifespan="off", access_log=False, log_level="critical"))
+    task = asyncio.create_task(server.serve(sockets=[listener]))
+    writer = None
+    created = []
+
+    def spool(*args, **kwargs):
+        file = tempfile.SpooledTemporaryFile(*args, **kwargs)  # noqa: SIM115 - parser owns it
+        created.append(file)
+        return file
+
+    try:
+        for _ in range(100):
+            if server.started:
+                break
+            await asyncio.sleep(0.01)
+        assert server.started
+        with patch("starlette.formparsers.SpooledTemporaryFile", side_effect=spool):
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write((f"POST {CONTACT_IMPORT_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                          "Content-Type: multipart/form-data; boundary=fixture\r\n"
+                          "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n").encode())
+            prefix = b'--fixture\r\nContent-Disposition: form-data; name="file"; filename="fixture.csv"\r\n\r\n'
+            writer.write(f"{len(prefix):x}\r\n".encode() + prefix + b"\r\n")
+            block = b"x" * (1024 * 1024)
+            for _ in range(11):
+                writer.write(f"{len(block):x}\r\n".encode() + block + b"\r\n")
+                await writer.drain()
+            response = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10)
+            assert response.startswith(b"HTTP/1.1 413 ")
+            assert created and all(file.closed for file in created)
+    finally:
+        if writer is not None:
+            writer.close()
+            await writer.wait_closed()
+        server.should_exit = True
+        await asyncio.wait_for(task, timeout=10)

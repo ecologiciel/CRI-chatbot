@@ -12,6 +12,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from app.core import evaluation_telemetry
 from app.services.rag.guarded_evaluation_runner import run_guarded_cases
 
 MAX_CASES = 10
@@ -39,6 +40,7 @@ async def run_guarded_web_evaluation(
         if stopped:
             return {"condition": condition, "not_attempted": True}
         start = time.monotonic()
+        telemetry, token = evaluation_telemetry.start()
         try:
             response = await asyncio.wait_for(graph(
                 tenant, phone="web-evaluation", query=case["question"], conversation_history=[],
@@ -51,17 +53,22 @@ async def run_guarded_web_evaluation(
             answer, sources = response.get("response"), response.get("sources")
             if not error and ("error" not in response or not isinstance(answer, str) or not answer.strip()):
                 stopped = True
-                return {"condition": condition, "response": answer if isinstance(answer, str) else None,
-                        "sources": sources if isinstance(sources, list) else [],
-                        "seconds": round(time.monotonic() - start, 3)}
-            return {"condition": condition, "error": "graph_error" if error else None,
-                    "response": answer if isinstance(answer, str) else None,
-                    "sources": sources if isinstance(sources, list) else [],
-                    "seconds": round(time.monotonic() - start, 3)}
+                row = {"condition": condition, "response": answer if isinstance(answer, str) else None,
+                       "sources": sources if isinstance(sources, list) else [],
+                       "seconds": round(time.monotonic() - start, 3)}
+            else:
+                row = {"condition": condition, "error": "graph_error" if error else None,
+                       "response": answer if isinstance(answer, str) else None,
+                       "sources": sources if isinstance(sources, list) else [],
+                       "seconds": round(time.monotonic() - start, 3)}
         except Exception:
             stopped = True
-            return {"condition": condition, "error": "graph_exception", "response": None,
-                    "sources": [], "seconds": round(time.monotonic() - start, 3)}
+            row = {"condition": condition, "error": "graph_exception", "response": None,
+                   "sources": [], "seconds": round(time.monotonic() - start, 3)}
+        finally:
+            captured = evaluation_telemetry.stop(telemetry, token)
+        row["telemetry"] = captured
+        return row
 
     result = await run_guarded_cases(cases, capture, execute)
     result["results"] = [{"id": item["id"], **item["result"]} for item in result["results"]]

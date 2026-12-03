@@ -99,6 +99,14 @@ paramètres et des fichiers Python présents dans l'application. Il arrête le
 lot si un changement est observé entre deux questions ou après une erreur
 technique. Le résultat créé est sensible et doit rester privé.
 
+Pour chaque question réellement tentée, le lanceur expérimental peut compter
+les événements structurés explicitement autorisés : appels de génération
+réussis, retentatives, bascules, erreurs et codes fournisseur reconnus, ainsi
+que les tokens déclarés sur les appels réussis. Aucun texte libre de journal
+n'est enregistré dans cette télémétrie. Un événement n'est pas nécessairement
+un appel unique, une absence d'événement ne prouve pas l'absence d'erreur, et
+ces compteurs ne constituent pas une facture ni une mesure de disponibilité.
+
 Le paramètre `--condition candidate` est une étiquette : il n'installe ni
 n'active aucune correction. Il faut préparer et identifier séparément l'image
 candidate et limiter les essais à des données autorisées. Les fichiers sources

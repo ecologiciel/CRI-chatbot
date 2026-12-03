@@ -89,6 +89,9 @@ def implementation_fingerprint(root: Path) -> str:
 
 
 async def execute(cases: list[dict[str, str]], slug: str, condition: str) -> dict[str, Any]:
+    from app.core.evaluation_telemetry import install
+
+    install()
     from app.core.config import get_settings
     from app.core.qdrant import close_qdrant, get_qdrant, init_qdrant
     from app.core.redis import close_redis, init_redis

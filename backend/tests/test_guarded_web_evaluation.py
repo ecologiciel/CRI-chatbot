@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from app.core import evaluation_telemetry
 from app.services.rag.guarded_web_evaluation import run_guarded_web_evaluation
 
 
@@ -74,3 +75,17 @@ def test_graph_cancellation_is_not_recorded_as_an_error():
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(run_guarded_web_evaluation([{"id": "a", "question": "one"}], object(), capture,
                                                condition="baseline", graph=cancelled))
+
+
+def test_attempt_records_sanitized_provider_status_and_stops():
+    async def graph(*args, **kwargs):
+        evaluation_telemetry.processor(None, "error", {"event": "gemini_error", "provider_status": 429,
+                                                       "error": "private provider detail"})
+        return {"error": "private provider detail", "response": "fallback"}
+
+    result = asyncio.run(run_guarded_web_evaluation(
+        [{"id": "a", "question": "one"}, {"id": "b", "question": "two"}],
+        object(), capture, condition="baseline", graph=graph))
+    assert result["results"][0]["telemetry"]["provider_statuses"] == {"429": 1}
+    assert result["results"][1]["not_attempted"] is True
+    assert "private provider detail" not in str(result)

@@ -30,7 +30,13 @@ def _validate_snapshot(snapshot: Any) -> dict[str, Any]:
         value = snapshot.get(name)
         if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
             raise ValueError("Invalid retrieval snapshot")
-    return {key: snapshot[key] for key in ("schema_version", "point_count", "chunks_sha256", "points_sha256")}
+    keys = ["schema_version", "point_count", "chunks_sha256", "points_sha256"]
+    if "runtime_sha256" in snapshot:
+        value = snapshot["runtime_sha256"]
+        if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
+            raise ValueError("Invalid retrieval snapshot")
+        keys.append("runtime_sha256")
+    return {key: snapshot[key] for key in keys}
 
 
 async def run_guarded_cases(

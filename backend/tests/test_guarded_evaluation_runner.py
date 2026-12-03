@@ -49,6 +49,23 @@ def test_changed_index_stops_before_next_question():
     assert observed == ["a"]
 
 
+def test_changed_runtime_settings_stop_before_next_question():
+    snapshots = [{**snapshot(), "runtime_sha256": "c" * 64},
+                 {**snapshot(), "runtime_sha256": "d" * 64}]
+    observed = []
+
+    async def capture():
+        return snapshots.pop(0)
+
+    async def run_case(case):
+        observed.append(case["id"])
+        return "synthetic"
+
+    with pytest.raises(ValueError, match="changed during evaluation"):
+        asyncio.run(module.run_guarded_cases([{"id": "a"}, {"id": "b"}], capture, run_case))
+    assert observed == ["a"]
+
+
 def test_case_mutation_fails_closed():
     async def capture():
         return snapshot()

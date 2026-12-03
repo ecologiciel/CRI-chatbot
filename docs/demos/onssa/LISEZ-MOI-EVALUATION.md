@@ -48,3 +48,30 @@ durées manquantes sont comptées séparément et ne sont pas traitées comme z�
 Une comparaison entre séries suppose de vérifier les mêmes questions, corpus,
 conditions et périodes ; l'outil ne démontre pas leur comparabilité ni la
 correction des réponses.
+
+### Vérification préalable des contextes déclarés
+
+L'outil expérimental `scripts/analysis/check-evaluation-context.py` compare
+deux manifestes JSON locaux, l'un pour la référence et l'autre pour la
+variante :
+
+```bash
+python scripts/analysis/check-evaluation-context.py reference.json variante.json
+```
+
+Chaque objet doit contenir `schema_version` (entier 1), `questions_sha256`,
+`corpus_sha256`, `retrieval_config_sha256` (empreintes SHA-256 en minuscules),
+`tenant`, `channel`, `generation_model` et `embedding_model` (chaînes non
+vides). L'outil ne publie que les noms de champs manquants, invalides ou
+différents, pas leurs valeurs ; son code de sortie est 0 si les champs déclarés
+correspondent, 1 en cas d'écart et 2 si un fichier ne peut pas être lu.
+
+Les empreintes doivent être capturées de façon reproductible à partir des
+questions exactes, d'un inventaire complet du corpus réellement interrogeable
+et de la configuration effective de recherche. Le présent outil ne crée ni ne
+vérifie ces captures : deux déclarations identiques peuvent être fausses ou
+incomplètes. Il ne vérifie pas non plus l'état du fournisseur ou des modèles,
+l'ordre des appels, les temps, les réponses ou les sources. Un changement de
+code ou de prompt est parfois l'objet même de la comparaison et doit être
+documenté séparément. Ne conserver aucun secret dans les manifestes et les
+protéger comme les données d'évaluation. La relecture humaine demeure requise.

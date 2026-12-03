@@ -40,3 +40,30 @@ async def test_reason_endpoint_role_gate_and_no_store():
             assert accepted_response.json() == {"reason": "fixture reason"}
             assert accepted_response.headers["cache-control"] == "no-store"
             assert read.await_args.args[0].id == tenant_id
+
+
+@pytest.mark.asyncio
+async def test_consent_list_role_gate_and_no_store():
+    app = FastAPI()
+    app.include_router(router)
+    role = {"value": "viewer"}
+    tenant_id = uuid.uuid4()
+    app.dependency_overrides[get_current_admin] = lambda: SimpleNamespace(sub=str(uuid.uuid4()), role=role["value"])
+    app.dependency_overrides[get_current_tenant] = lambda: SimpleNamespace(id=tenant_id, slug="fixture")
+
+    @app.exception_handler(AuthorizationError)
+    async def denied(_request: Request, _error: AuthorizationError):
+        return JSONResponse({"detail": "forbidden"}, status_code=403)
+
+    listing = AsyncMock(return_value={"items": [], "truncated": False})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture") as client:
+        path = f"/contacts/{uuid.uuid4()}/consent-audits"
+        with patch("app.api.v1.contacts.list_consent_audits", listing):
+            assert (await client.get(path)).status_code == 403
+            listing.assert_not_awaited()
+            role["value"] = "admin_tenant"
+            response = await client.get(path)
+            assert response.status_code == 200
+            assert response.json() == {"items": [], "truncated": False}
+            assert response.headers["cache-control"] == "no-store"
+            assert listing.await_args.args[0].id == tenant_id

@@ -32,6 +32,7 @@ from app.schemas.contact import (
 )
 from app.schemas.contacts_extended import (
     ContactHistory,
+    ConsentAuditList,
     OptInChangeLog,
     OptInChangeRequest,
     SegmentInfo,
@@ -39,7 +40,7 @@ from app.schemas.contacts_extended import (
     TagsBatchUpdate,
 )
 from app.services.contact.import_export import get_import_export_service
-from app.services.audit.consent_reason import read_consent_reason
+from app.services.audit.consent_reason import list_consent_audits, read_consent_reason
 from app.services.contact.segmentation import get_segmentation_service
 from app.services.contact.service import get_contact_service
 
@@ -335,6 +336,19 @@ async def get_contact_history(
 # ---------------------------------------------------------------------------
 # Change opt-in status (CNDP)
 # ---------------------------------------------------------------------------
+
+
+@router.get("/{contact_id}/consent-audits", response_model=ConsentAuditList)
+async def get_consent_audits(
+    contact_id: uuid.UUID,
+    response: Response,
+    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminTokenPayload = Depends(require_role(AdminRole.super_admin, AdminRole.admin_tenant)),
+) -> dict:
+    """List recent protected consent records without revealing their reasons."""
+    result = await list_consent_audits(tenant, contact_id)
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 @router.get("/{contact_id}/consent-audits/{audit_id}/reason")

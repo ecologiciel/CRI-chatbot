@@ -19,6 +19,8 @@ import {
 } from "@/components/ui/sheet";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { useContact } from "@/hooks/use-contacts";
+import { useApiClient, useAuth } from "@/hooks/use-auth";
+import { ConsentAuditPanel } from "./consent-audit-panel";
 
 interface ContactDetailSheetProps {
   contactId: string | null;
@@ -77,6 +79,8 @@ export function ContactDetailSheet({
   onOpenChange,
 }: ContactDetailSheetProps) {
   const { data: contact, isLoading, isError } = useContact(contactId);
+  const { admin } = useAuth();
+  const tenantId = useApiClient().getTenantId();
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -162,6 +166,9 @@ export function ContactDetailSheet({
               <Badge className={optInLabels[contact.opt_in_status]?.className}>
                 {optInLabels[contact.opt_in_status]?.label ?? contact.opt_in_status}
               </Badge>
+              {open && tenantId && (admin?.role === "admin_tenant" || admin?.role === "super_admin") && (
+                <ConsentAuditPanel key={`${tenantId}:${contact.id}`} contactId={contact.id} tenantId={tenantId} />
+              )}
             </div>
 
             {/* Tags */}

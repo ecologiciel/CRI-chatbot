@@ -46,10 +46,11 @@ export function useContacts(params?: ContactsParams) {
 
 export function useContact(contactId: string | null) {
   const api = useApiClient();
+  const tenantId = api.getTenantId();
   return useQuery({
-    queryKey: ["contacts", "detail", contactId] as const,
+    queryKey: ["contacts", "detail", tenantId, contactId] as const,
     queryFn: () => api.get<ContactDetail>(`/contacts/${contactId}`),
-    enabled: !!contactId,
+    enabled: !!contactId && !!tenantId,
   });
 }
 

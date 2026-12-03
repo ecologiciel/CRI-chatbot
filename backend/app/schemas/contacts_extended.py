@@ -68,6 +68,20 @@ class OptInChangeLog(BaseModel):
     audit_reason_status: Literal["encrypted", "key_unavailable", "not_recorded_no_change"]
 
 
+class ConsentAuditItem(BaseModel):
+    id: uuid.UUID
+    timestamp: datetime
+    audit_state: Literal["pending", "recorded"]
+    reason_state: Literal["encrypted", "key_unavailable", "unavailable"]
+    previous_status: OptInStatus | None
+    new_status: OptInStatus | None
+
+
+class ConsentAuditList(BaseModel):
+    items: list[ConsentAuditItem]
+    truncated: bool
+
+
 # ---------------------------------------------------------------------------
 # Contact history
 # ---------------------------------------------------------------------------

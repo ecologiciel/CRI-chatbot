@@ -18,7 +18,7 @@ from app.core.config import get_settings
 from app.core.exceptions import CRIDecryptionError, ResourceNotFoundError
 from app.models.enums import OptInStatus
 from app.services.audit.consent_outbox import REASON_PURPOSE, deliver_consent_audits, get_consent_reason_cipher
-from app.services.audit.consent_reason import read_consent_reason
+from app.services.audit.consent_reason import list_consent_audits, read_consent_reason
 from app.services.contact.service import ContactService
 from app.services.crypto.versioned_envelope import VersionedEnvelope
 from app.workers.consent_audit import WorkerSettings, recover_consent_audits
@@ -112,7 +112,16 @@ async def test_opt_out_survives_audit_failure_and_pending_audit_recovers():
                 tenant, contact_id, new_status=OptInStatus.opted_in, reason="fixture-approved", admin_id=str(admin_id)
             )
             assert before == "pending" and reason_state == "encrypted"
+            queued = await list_consent_audits(tenant, contact_id)
+            assert len(queued["items"]) == 1 and queued["items"][0]["audit_state"] == "pending"
+            assert "fixture-approved" not in repr(queued) and "ciphertext" not in repr(queued)
+            assert (await list_consent_audits(other, other_contact_id))["items"] == []
+            with pytest.raises(ResourceNotFoundError):
+                await list_consent_audits(other, contact_id)
             assert await deliver_consent_audits() == 1
+            listed = await list_consent_audits(tenant, contact_id)
+            assert len(listed["items"]) == 1 and listed["items"][0]["audit_state"] == "recorded"
+            assert "fixture-approved" not in repr(listed) and "ciphertext" not in repr(listed)
             async with engine.connect() as conn:
                 stored = (await conn.execute(text("SELECT id,details FROM public.audit_logs"))).one()
             assert "fixture-approved" not in str(stored.details)

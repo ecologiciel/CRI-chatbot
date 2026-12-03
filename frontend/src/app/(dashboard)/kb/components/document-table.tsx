@@ -198,16 +198,34 @@ export function DocumentTable() {
   }
 
   function handleDelete(id: string, title: string) {
-    deleteDoc.mutate(id, {
-      onSuccess: () => toast.success(`Document "${title}" supprimé`),
-      onError: () => toast.error("Erreur lors de la suppression"),
+    const actor = admin?.id;
+    const contextIsCurrent = () => !!tenantAtRender && !!actor &&
+      api.getTenantId() === tenantAtRender && actorRef.current === actor;
+    if (!contextIsCurrent()) {
+      toast.error("La session ou l'institution a changé ; actualisez la liste.");
+      return;
+    }
+    deleteDoc.mutate({ documentId: id, contextIsCurrent }, {
+      onSuccess: () => toast.success(contextIsCurrent()
+        ? `Document "${title}" supprimé`
+        : "Suppression terminée dans l’institution sélectionnée au départ."),
+      onError: () => toast.error("Suppression non confirmée ; vérifiez la liste avant de réessayer."),
     });
   }
 
   function handleReindex(id: string, title: string) {
-    reindexDoc.mutate(id, {
-      onSuccess: () => toast.success(`Réindexation de "${title}" lancée`),
-      onError: () => toast.error("Erreur lors de la réindexation"),
+    const actor = admin?.id;
+    const contextIsCurrent = () => !!tenantAtRender && !!actor &&
+      api.getTenantId() === tenantAtRender && actorRef.current === actor;
+    if (!contextIsCurrent()) {
+      toast.error("La session ou l'institution a changé ; actualisez la liste.");
+      return;
+    }
+    reindexDoc.mutate({ documentId: id, contextIsCurrent }, {
+      onSuccess: () => toast.success(contextIsCurrent()
+        ? `Réindexation de "${title}" lancée`
+        : "Réindexation lancée dans l’institution sélectionnée au départ."),
+      onError: () => toast.error("Réindexation non confirmée ; vérifiez la liste avant de réessayer."),
     });
   }
 

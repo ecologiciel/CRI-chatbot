@@ -141,7 +141,10 @@ export function useDeleteDocument() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (documentId: string) => api.del(`/kb/documents/${documentId}`),
+    mutationFn: ({ documentId, contextIsCurrent }: { documentId: string; contextIsCurrent: () => boolean }) => {
+      if (!contextIsCurrent()) throw new Error("La session ou l'institution a changé");
+      return api.del(`/kb/documents/${documentId}`);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["documents"] });
     },
@@ -153,8 +156,10 @@ export function useReindexDocument() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (documentId: string) =>
-      api.post<KBDocument>(`/kb/documents/${documentId}/reindex`),
+    mutationFn: ({ documentId, contextIsCurrent }: { documentId: string; contextIsCurrent: () => boolean }) => {
+      if (!contextIsCurrent()) throw new Error("La session ou l'institution a changé");
+      return api.post<KBDocument>(`/kb/documents/${documentId}/reindex`);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["documents"] });
     },

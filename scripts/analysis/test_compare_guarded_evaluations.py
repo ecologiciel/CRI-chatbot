@@ -71,3 +71,23 @@ def test_duplicate_json_keys_rejected(tmp_path):
     path.write_text('{"tenant":"x", "tenant":"y"}', encoding="utf-8")
     with pytest.raises(ValueError):
         module._read(path)
+
+
+def test_diagnostics_distinguish_missing_data_and_retries_without_free_text():
+    baseline, candidate = run("baseline"), run("candidate")
+    baseline["results"][0]["telemetry"] = {"events": {"gemini_retry": 2},
+                                            "provider_statuses": {"429": 2},
+                                            "private": "secret fixture"}
+    report = module.compare(baseline, candidate)
+    assert report["diagnostics"]["baseline"]["provider_status_events"] == {"429": 2}
+    assert report["diagnostics"]["baseline"]["event_counts"] == {"gemini_retry": 2}
+    assert report["diagnostics"]["candidate"]["attempts_without_telemetry"] == 1
+    assert "secret fixture" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("counts", [{"429": True}, {"429": -1}, {"secret": 1}])
+def test_invalid_diagnostic_counters_are_rejected(counts):
+    baseline = run("baseline")
+    baseline["results"][0]["telemetry"] = {"events": {}, "provider_statuses": counts}
+    with pytest.raises(ValueError):
+        module.compare(baseline, run("candidate"))

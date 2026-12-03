@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import collections
 import importlib.util
 import json
 import re
@@ -15,6 +16,39 @@ _spec = importlib.util.spec_from_file_location("response_evaluation_summary", _p
 _summary = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_summary)
 HASH = re.compile(r"[0-9a-f]{64}")
+EVENTS = frozenset({"gemini_generate", "gemini_retry", "gemini_fallback", "gemini_error",
+                    "gemini_empty", "gemini_incomplete", "gemini_return_to_primary",
+                    "embeddings_generated", "embedding_retry", "embedding_error",
+                    "ai_usage_tracking_failed", "node_error", "retrieval_complete"})
+STATUSES = frozenset({"400", "401", "403", "404", "408", "429", "500", "502", "503", "504"})
+
+
+def _diagnostics(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    events: collections.Counter[str] = collections.Counter()
+    statuses: collections.Counter[str] = collections.Counter()
+    with_telemetry = missing_telemetry = skipped = 0
+    for row in rows:
+        if row.get("not_attempted") is True:
+            skipped += 1
+            continue
+        data = row.get("telemetry")
+        if data is None:
+            missing_telemetry += 1
+            continue
+        if not isinstance(data, dict):
+            raise ValueError("Invalid telemetry")
+        with_telemetry += 1
+        for name, accepted, target in (("events", EVENTS, events), ("provider_statuses", STATUSES, statuses)):
+            values = data.get(name)
+            if not isinstance(values, dict):
+                raise ValueError("Incomplete telemetry")
+            for key, count in values.items():
+                if key not in accepted or type(count) is not int or not 0 <= count <= 1_000_000:
+                    raise ValueError("Invalid telemetry counter")
+                target[key] += count
+    return {"attempts_with_telemetry": with_telemetry, "attempts_without_telemetry": missing_telemetry,
+            "not_attempted": skipped, "event_counts": dict(events), "provider_status_events": dict(statuses),
+            "notice": "Event counts are not distinct calls; missing events do not prove absence of errors."}
 
 
 def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
@@ -50,7 +84,7 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
     if paired["unique_cases"] != paired["present_in_both"]:
         raise ValueError("Different result case sets")
     return {"implementation_files_match": a["implementation_sha256"] == b["implementation_sha256"],
-            "paired": paired,
+            "paired": paired, "diagnostics": {"baseline": _diagnostics(left), "candidate": _diagnostics(right)},
             "notice": "Observed inputs only; source hashes do not prove loaded code, model behavior or answer accuracy."}
 
 

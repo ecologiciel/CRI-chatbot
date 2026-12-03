@@ -48,16 +48,34 @@ time.sleep(10)
 s.close()
 ' >"$work/sender.log" 2>&1 &
 sender=$!
+proxy_pid=$(docker inspect --format '{{.State.Pid}}' "$proxy")
+[[ "$proxy_pid" =~ ^[1-9][0-9]*$ ]]
+open_buffer_size() {
+  local fd target size
+  for fd in /proc/"$proxy_pid"/fd/*; do
+    target=$(readlink "$fd" 2>/dev/null || true)
+    case "$target" in
+      *temp-multibuf-*' (deleted)')
+        size=$(stat -Lc '%s' "$fd" 2>/dev/null || echo 0)
+        if [[ "$size" =~ ^[0-9]+$ ]] && (( size > 0 )); then echo "$size"; return 0; fi
+        ;;
+    esac
+  done
+  return 1
+}
 seen=0
 for i in $(seq 1 8); do
-  if find "$work/proxy-tmp" -type f -print -quit | grep -q .; then seen=1; break; fi
+  size=$(open_buffer_size || true)
+  if [[ -n "$size" ]]; then seen=1; echo "OPEN_UNLINKED_BUFFER_BYTES=$size"; break; fi
   sleep 1
 done
-echo "TEMP_FILE_OBSERVED_DURING_INCOMPLETE_UPLOAD=$seen"
+[[ "$seen" == 1 ]] || { echo 'No written temporary buffer observed' >&2; exit 1; }
 sleep 12
 wait "$sender" || { cat "$work/sender.log"; exit 1; }
 cat "$work/sender.log"
 grep -qx FOUR_MIB_SENT "$work/sender.log"
+[[ -z "$(open_buffer_size || true)" ]] || { echo 'Open proxy buffer remained after disconnect' >&2; exit 1; }
+echo OPEN_UNLINKED_BUFFER_CLOSED_AFTER_DISCONNECT
 if find "$work/proxy-tmp" -mindepth 1 -print -quit | grep -q .; then
   echo 'Temporary proxy data remained after disconnect' >&2
   exit 1

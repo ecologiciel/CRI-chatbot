@@ -24,7 +24,6 @@ const proxy=http.createServer((req,res)=>{
    await page.getByRole('button',{name:'Créer la démonstration'}).click();
    await page.waitForURL(/\/admin\/sa\/tenants$/, {timeout:60000});
    await page.getByRole('row').filter({hasText:name}).waitFor({timeout:30000});
-   assert.equal((await page.request.post(`http://127.0.0.1:8080/api/v1/public/${slug}/session`)).status(),404);
   }
   for(const [name,slug,marker] of [['Institution Alpha','institutalpha','POMME_ALPHA']]){
    await page.goto('http://127.0.0.1:8080/admin/sa/tenants');

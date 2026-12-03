@@ -8,13 +8,14 @@ from app.core import evaluation_telemetry as telemetry
 @pytest.mark.asyncio
 async def test_real_generation_records_masked_amount_guard_without_content():
     telemetry.install()
-    from app.schemas.rag import GenerationRequest, RetrievedChunk
     from test_rag_generation import (
         TEST_TENANT,
         _make_gemini_response,
         _make_generation_service,
         _make_retrieval_result,
     )
+
+    from app.schemas.rag import GenerationRequest, RetrievedChunk
 
     chunk = RetrievedChunk(chunk_id="fixture", document_id="fixture", content="Tarif 100 dirhams.",
                            score=0.9, metadata={"title": "Tarif", "language": "fr"})

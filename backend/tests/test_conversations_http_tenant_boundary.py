@@ -51,7 +51,7 @@ async def test_authenticated_conversation_reads_respect_tenant_and_role():
                 contact_id = uuid.uuid4()
                 await conn.execute(text(f"INSERT INTO {tenant.db_schema}.contacts (id,phone,name,source) "
                                         "VALUES (:id,:phone,:name,'web')"),
-                                   {"id": contact_id, "phone": f"fixture-{tenant.slug}", "name": tenant.name})
+                                   {"id": contact_id, "phone": f"fixture-{tenant.slug[0]}", "name": tenant.name})
                 for conversation in (shared_id, only_a) if tenant is a else (shared_id,):
                     await conn.execute(text(f"INSERT INTO {tenant.db_schema}.conversations (id,contact_id) "
                                             "VALUES (:id,:contact)"), {"id": conversation, "contact": contact_id})

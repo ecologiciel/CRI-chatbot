@@ -120,8 +120,9 @@ export function useValidateDocument() {
   const api = useApiClient();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ document, externalAiAuthorized }: { document: KBDocument; externalAiAuthorized: boolean }) =>
-      api.post<KBDocument>(`/kb/documents/${document.id}/validate`, {
+    mutationFn: ({ document, externalAiAuthorized, contextIsCurrent }: { document: KBDocument; externalAiAuthorized: boolean; contextIsCurrent: () => boolean }) => {
+      if (!contextIsCurrent()) throw new Error("La session ou l'institution a changé");
+      return api.post<KBDocument>(`/kb/documents/${document.id}/validate`, {
         external_ai_authorized: externalAiAuthorized,
         source_authority: document.source_authority,
         source_reference: document.source_reference,
@@ -129,7 +130,8 @@ export function useValidateDocument() {
         source_url: document.source_url,
         published_at: document.published_at,
         expires_at: document.expires_at,
-      }),
+      });
+    },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["documents"] }),
   });
 }

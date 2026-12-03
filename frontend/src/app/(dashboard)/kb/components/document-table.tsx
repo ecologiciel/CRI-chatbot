@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Search,
   MoreHorizontal,
@@ -153,6 +153,10 @@ export function DocumentTable() {
   const [authorizedDocumentId, setAuthorizedDocumentId] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const api = useApiClient();
+  const tenantAtRender = api.getTenantId();
+  const actorRef = useRef(admin?.id);
+  actorRef.current = admin?.id;
+  const selectedContextRef = useRef<{ tenantId: string; adminId: string; documentId: string } | null>(null);
   const { data: categories = [] } = useDocumentCategories();
 
   useEffect(() => {
@@ -177,6 +181,22 @@ export function DocumentTable() {
 
   const filtered = documents;
 
+  function selectDocument(doc: KBDocument) {
+    if (!tenantAtRender || !admin?.id || api.getTenantId() !== tenantAtRender) {
+      toast.error("La session ou l'institution a changé ; actualisez la liste.");
+      return;
+    }
+    selectedContextRef.current = { tenantId: tenantAtRender, adminId: admin.id, documentId: doc.id };
+    setAuthorizedDocumentId(null);
+    setSelectedDocument(doc);
+  }
+
+  function selectionIsCurrent(doc: KBDocument): boolean {
+    const context = selectedContextRef.current;
+    return !!context && context.documentId === doc.id &&
+      api.getTenantId() === context.tenantId && actorRef.current === context.adminId;
+  }
+
   function handleDelete(id: string, title: string) {
     deleteDoc.mutate(id, {
       onSuccess: () => toast.success(`Document "${title}" supprimé`),
@@ -192,6 +212,11 @@ export function DocumentTable() {
   }
 
   function handleValidate(doc: (typeof documents)[number]) {
+    const context = selectedContextRef.current;
+    if (!context || !selectionIsCurrent(doc)) {
+      toast.error("La session ou l'institution a changé ; examinez à nouveau le document.");
+      return;
+    }
     if (authorizedDocumentId !== doc.id) {
       toast.error("Confirmez l'autorisation de transmission au fournisseur d'IA.");
       return;
@@ -204,16 +229,26 @@ export function DocumentTable() {
       toast.error("Indiquez une URL de source HTTP ou HTTPS valide.");
       return;
     }
-    validateDoc.mutate({document: doc, externalAiAuthorized: true}, {
+    validateDoc.mutate({document: doc, externalAiAuthorized: true, contextIsCurrent: () =>
+      selectedContextRef.current === context && selectionIsCurrent(doc)}, {
       onSuccess: () => { toast.success(`Document "${doc.title}" validé et envoyé à l'indexation`); setAuthorizedDocumentId(null); setSelectedDocument(null); },
       onError: () => toast.error("Validation impossible", { description: "Vérifiez les métadonnées et l'autorisation de transmission, puis réessayez." }),
     });
   }
 
   async function downloadDocument(doc: KBDocument) {
+    const context = selectedContextRef.current;
+    if (!context || !selectionIsCurrent(doc)) {
+      toast.error("La session ou l'institution a changé ; examinez à nouveau le document.");
+      return;
+    }
     setDownloading(true);
     try {
       const file = await api.download(`/kb/documents/${doc.id}/file`);
+      if (selectedContextRef.current !== context || !selectionIsCurrent(doc)) {
+        toast.error("La session ou l'institution a changé pendant le téléchargement.");
+        return;
+      }
       const objectUrl = URL.createObjectURL(file);
       const extension = doc.file_path?.match(/\.(pdf|docx|txt|md|csv)$/i)?.[0] || "";
       const link = document.createElement("a");
@@ -414,12 +449,12 @@ export function DocumentTable() {
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
-                          <DropdownMenuItem onClick={() => setSelectedDocument(doc)}>
+                          <DropdownMenuItem onClick={() => selectDocument(doc)}>
                             <Eye className="h-4 w-4 me-2" />
                             Voir
                           </DropdownMenuItem>
                           <DropdownMenuItem
-                            onClick={() => setSelectedDocument(doc)}
+                            onClick={() => selectDocument(doc)}
                             disabled={!canValidate || doc.status !== "pending_validation" || validateDoc.isPending}
                           >
                             Valider et indexer
@@ -481,7 +516,7 @@ export function DocumentTable() {
         )}
       </div>
 
-      <Dialog open={selectedDocument !== null} onOpenChange={(open) => { if (!open) { setAuthorizedDocumentId(null); setSelectedDocument(null); } }}>
+      <Dialog open={selectedDocument !== null && selectionIsCurrent(selectedDocument)} onOpenChange={(open) => { if (!open) { selectedContextRef.current = null; setAuthorizedDocumentId(null); setSelectedDocument(null); } }}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>{selectedDocument?.title || "Document"}</DialogTitle>

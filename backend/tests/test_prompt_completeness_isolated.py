@@ -40,6 +40,15 @@ def test_prompt_instructions_do_not_replace_existing_confidentiality_rules(promp
         assert "[EMAIL_1]" in text and "10." in text
 
 
+@pytest.mark.parametrize(("language", "phrase"), [
+    ("fr", "service, lieu ou contrôle"),
+    ("ar", "مصلحة أو مكان أو مراقبة"),
+    ("en", "service, location or control"),
+])
+def test_prompt_requests_precise_name_only_when_present_in_evidence(prompts, language, phrase):
+    assert phrase in prompts.get_system_prompt(language)
+
+
 @pytest.mark.parametrize(("language", "avoid_assumption", "sensitive_data"), [
     ("fr", "Ne suppose pas", "données personnelles"),
     ("ar", "لا تفترض", "بيانات شخصية"),

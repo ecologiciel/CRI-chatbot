@@ -10,7 +10,7 @@ const proxy=http.createServer((req,res)=>{
  await new Promise(resolve=>proxy.listen(8080,'127.0.0.1',resolve));
  const browser=await chromium.launch({executablePath:'/usr/bin/chromium-browser',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
  try{
-  const page=await browser.newPage({acceptDownloads:true,viewport:{width:1440,height:1200}});
+  const page=await browser.newPage({acceptDownloads:true,viewport:{width:1280,height:720}});
   const errors=[];page.on('response',r=>{if(new URL(r.url()).pathname.startsWith('/api/')&&r.status()>=500)errors.push(new URL(r.url()).pathname)});
   await page.goto('http://127.0.0.1:8080/admin/login');
   await page.getByLabel('Email').fill('fixture@example.com');

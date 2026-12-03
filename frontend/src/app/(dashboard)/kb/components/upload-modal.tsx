@@ -168,7 +168,7 @@ export function UploadModal({ open, onOpenChange }: UploadModalProps) {
         onOpenChange(value);
       }}
     >
-      <DialogContent className="sm:max-w-[520px]">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-[520px]">
         <DialogHeader>
           <DialogTitle className="font-heading">
             Ajouter un document

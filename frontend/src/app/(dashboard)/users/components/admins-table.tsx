@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Search,
   MoreHorizontal,
@@ -44,6 +44,8 @@ import {
 } from "@/hooks/use-users";
 import { RoleBadge } from "./role-badge";
 import type { Admin, AdminRole } from "@/types";
+import { useApiClient, useAuth } from "@/hooks/use-auth";
+import type { AdminActionContext } from "@/hooks/use-users";
 
 const PAGE_SIZE = 10;
 const MAX_ADMINS = 10;
@@ -72,6 +74,11 @@ const ASSIGNABLE_ROLES: { value: AdminRole; label: string }[] = [
 ];
 
 export function AdminsTable() {
+  const api = useApiClient();
+  const { admin: actor } = useAuth();
+  const tenantAtRender = api.getTenantId();
+  const actorRef = useRef(actor?.id);
+  actorRef.current = actor?.id;
   const [search, setSearch] = useState("");
   const [searchDebounced, setSearchDebounced] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -105,54 +112,66 @@ export function AdminsTable() {
   const total = data?.total ?? 0;
   const totalPages = Math.ceil(total / PAGE_SIZE);
 
+  function contextFor(target: Admin): AdminActionContext | null {
+    const actorId = actor?.id;
+    const isCurrent = () => !!actorId && !!tenantAtRender && target.tenant_id === tenantAtRender &&
+      actorRef.current === actorId && api.getActorId() === actorId && api.getTenantId() === tenantAtRender;
+    if (!actorId || !tenantAtRender || !isCurrent()) {
+      toast.error("La session ou l'institution a changé ; actualisez la liste.");
+      return null;
+    }
+    return { tenantId: tenantAtRender, actorId, isCurrent };
+  }
+
   function handleRoleChange(admin: Admin, newRole: AdminRole) {
+    const context = contextFor(admin);
+    if (!context) return;
     updateAdmin.mutate(
-      { id: admin.id, data: { role: newRole } },
+      { id: admin.id, data: { role: newRole }, context },
       {
         onSuccess: () =>
-          toast.success("Rôle mis à jour", {
-            description: `${admin.full_name} est maintenant ${newRole}`,
-          }),
+          toast.success(context.isCurrent() ? "Rôle mis à jour" : "Modification terminée dans l’institution initiale.",
+            context.isCurrent() ? { description: `${admin.full_name} est maintenant ${newRole}` } : undefined),
         onError: (error) =>
           toast.error("Erreur", {
             description:
-              error instanceof Error ? error.message : "Impossible de modifier le rôle",
+              context.isCurrent() && error instanceof Error ? error.message : "Modification non confirmée ; vérifiez l’institution initiale.",
           }),
       }
     );
   }
 
   function handleToggleActive(admin: Admin) {
+    const context = contextFor(admin);
+    if (!context) return;
     if (admin.is_active) {
       // Deactivate
-      deactivateAdmin.mutate(admin.id, {
+      deactivateAdmin.mutate({ adminId: admin.id, context }, {
         onSuccess: () =>
-          toast.success("Administrateur désactivé", {
-            description: `${admin.full_name} a été désactivé`,
-          }),
+          toast.success(context.isCurrent() ? "Administrateur désactivé" : "Modification terminée dans l’institution initiale.",
+            context.isCurrent() ? { description: `${admin.full_name} a été désactivé` } : undefined),
         onError: (error) =>
           toast.error("Erreur", {
             description:
-              error instanceof Error
+              context.isCurrent() && error instanceof Error
                 ? error.message
-                : "Impossible de désactiver le compte",
+                : "Modification non confirmée ; vérifiez l’institution initiale.",
           }),
       });
     } else {
       // Reactivate
       updateAdmin.mutate(
-        { id: admin.id, data: { is_active: true } },
+        { id: admin.id, data: { is_active: true }, context },
         {
           onSuccess: () =>
-            toast.success("Administrateur réactivé", {
-              description: `${admin.full_name} a été réactivé`,
-            }),
+          toast.success(context.isCurrent() ? "Administrateur réactivé" : "Modification terminée dans l’institution initiale.",
+            context.isCurrent() ? { description: `${admin.full_name} a été réactivé` } : undefined),
           onError: (error) =>
             toast.error("Erreur", {
               description:
-                error instanceof Error
+                context.isCurrent() && error instanceof Error
                   ? error.message
-                  : "Impossible de réactiver le compte",
+                  : "Modification non confirmée ; vérifiez l’institution initiale.",
             }),
         }
       );

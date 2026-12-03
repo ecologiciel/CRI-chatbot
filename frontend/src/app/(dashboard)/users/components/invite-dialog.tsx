@@ -25,6 +25,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useCreateAdmin } from "@/hooks/use-users";
+import { useApiClient, useAuth } from "@/hooks/use-auth";
+import { useEffect, useRef } from "react";
 import { ApiError } from "@/lib/api-client";
 
 const inviteSchema = z.object({
@@ -54,10 +56,15 @@ const ROLE_OPTIONS = [
 interface InviteDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  context: { tenantId: string; actorId: string } | null;
 }
 
-export function InviteDialog({ open, onOpenChange }: InviteDialogProps) {
+export function InviteDialog({ open, onOpenChange, context }: InviteDialogProps) {
   const createAdmin = useCreateAdmin();
+  const api = useApiClient();
+  const { admin } = useAuth();
+  const actorRef = useRef(admin?.id);
+  actorRef.current = admin?.id;
 
   const {
     register,
@@ -70,16 +77,32 @@ export function InviteDialog({ open, onOpenChange }: InviteDialogProps) {
     defaultValues: { email: "", full_name: "", password: "", role: undefined },
   });
 
+  useEffect(() => {
+    reset();
+  }, [context?.tenantId, context?.actorId, reset]);
+
   function onSubmit(data: InviteFormValues) {
-    createAdmin.mutate(data, {
+    const isCurrent = () => !!context && actorRef.current === context.actorId &&
+      api.getActorId() === context.actorId && api.getTenantId() === context.tenantId;
+    if (!context || !isCurrent()) {
+      toast.error("La session ou l'institution a changé ; rouvrez le formulaire.");
+      return;
+    }
+    createAdmin.mutate({ data, context: { ...context, isCurrent } }, {
       onSuccess: () => {
-        toast.success("Administrateur créé", {
-          description: `Un compte a été créé pour ${data.email}`,
-        });
-        reset();
-        onOpenChange(false);
+        if (isCurrent()) {
+          toast.success("Administrateur créé", { description: `Un compte a été créé pour ${data.email}` });
+          reset();
+          onOpenChange(false);
+        } else {
+          toast.success("Création terminée dans l’institution initiale.");
+        }
       },
       onError: (error) => {
+        if (!isCurrent()) {
+          toast.error("Création non confirmée ; vérifiez l’institution initiale.");
+          return;
+        }
         const message =
           error instanceof ApiError && error.status === 422 && error.message === "Données invalides"
             ? "Vérifiez les champs et réessayez."
@@ -90,7 +113,7 @@ export function InviteDialog({ open, onOpenChange }: InviteDialogProps) {
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next) reset(); onOpenChange(next); }}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="font-heading">
@@ -176,7 +199,7 @@ export function InviteDialog({ open, onOpenChange }: InviteDialogProps) {
             <Button
               type="button"
               variant="ghost"
-              onClick={() => onOpenChange(false)}
+              onClick={() => { reset(); onOpenChange(false); }}
             >
               Annuler
             </Button>

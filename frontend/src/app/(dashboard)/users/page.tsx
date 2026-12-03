@@ -13,11 +13,17 @@ import { AdminsTable } from "./components/admins-table";
 import { WhitelistSection } from "./components/whitelist-section";
 import { InviteDialog } from "./components/invite-dialog";
 import { useAdmins } from "@/hooks/use-users";
+import { useApiClient, useAuth } from "@/hooks/use-auth";
+import { toast } from "sonner";
 
 const MAX_ADMINS = 10;
 
 export default function UsersPage() {
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteContext, setInviteContext] = useState<{ tenantId: string; actorId: string } | null>(null);
+  const api = useApiClient();
+  const { admin } = useAuth();
+  const tenantAtRender = api.getTenantId();
   const { data } = useAdmins({ page: 1, page_size: 1 });
   const totalAdmins = data?.total ?? 0;
 
@@ -35,7 +41,16 @@ export default function UsersPage() {
           </p>
         </div>
         <Button
-          onClick={() => setInviteOpen(true)}
+          onClick={() => {
+            const tenantId = tenantAtRender;
+            const actorId = admin?.id;
+            if (!tenantId || !actorId || api.getActorId() !== actorId || api.getTenantId() !== tenantId) {
+              toast.error("Sélectionnez une institution et vérifiez votre session.");
+              return;
+            }
+            setInviteContext({ tenantId, actorId });
+            setInviteOpen(true);
+          }}
           disabled={totalAdmins >= MAX_ADMINS}
         >
           <UserPlus className="h-4 w-4 me-2" strokeWidth={1.75} />
@@ -60,7 +75,7 @@ export default function UsersPage() {
       </Tabs>
 
       {/* Invite dialog */}
-      <InviteDialog open={inviteOpen} onOpenChange={setInviteOpen} />
+      <InviteDialog open={inviteOpen} onOpenChange={setInviteOpen} context={inviteContext} />
     </div>
   );
 }

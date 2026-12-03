@@ -96,6 +96,13 @@ export class ApiClient {
     return token ? requestTenantId(token) : null;
   }
 
+  /** UI context check only; server-side token verification remains authoritative. */
+  getActorId(): string | null {
+    const token = this.config.getAccessToken();
+    const subject = token ? decodeJwtPayload(token).sub : null;
+    return typeof subject === "string" ? subject : null;
+  }
+
   // ── Core request ────────────────────────────────────────────────────────
 
   private async request<T>(

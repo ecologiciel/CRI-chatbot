@@ -1,7 +1,11 @@
 """Narrow scope detector: conservative, not a general factuality check."""
 import pytest
 
-from app.services.rag.claim_scope import free_claim_with_masked_amount, unscoped_global_absence
+from app.services.rag.claim_scope import (
+    free_claim_with_masked_amount,
+    free_claim_without_lexical_support,
+    unscoped_global_absence,
+)
 
 
 @pytest.mark.parametrize('text', [
@@ -53,3 +57,17 @@ def test_masked_amount_rule_is_not_a_semantic_verifier():
     # No proof a free claim without a detected placeholder is correct.
     assert not free_claim_with_masked_amount("L'inscription est gratuite.", ["Tarif : 10 euros"])
     assert not free_claim_with_masked_amount("Les documents ne précisent pas le tarif.", ["[AMOUNT_1]"])
+
+
+@pytest.mark.parametrize("answer", ["La démarche est gratuite.", "Il n'y a aucun frais.",
+                                     "الخدمة مجانية.", "The service is free of charge."])
+def test_free_claim_without_any_lexical_support_is_flagged(answer):
+    assert free_claim_without_lexical_support(answer, ["La demande est déposée au guichet."])
+
+
+def test_free_cue_rule_has_known_limitations():
+    assert not free_claim_without_lexical_support("L'inscription A est gratuite.", ["Le service B est gratuit."])
+    assert not free_claim_without_lexical_support("La démarche est gratuite.", ["الخدمة مجانية."])
+    assert not free_claim_without_lexical_support("La démarche n'est pas gratuite.", ["[AMOUNT_1]"])
+    assert free_claim_without_lexical_support("La démarche est gratuite.", ["Le service n'est pas gratuit."])
+    assert not free_claim_with_masked_amount("La démarche n'est pas gratuite.", ["[AMOUNT_1]"])

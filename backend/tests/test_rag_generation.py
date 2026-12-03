@@ -366,6 +366,14 @@ async def test_repaired_scoped_arabic_preserves_answer():
 
 class TestClaimScopeAbstention:
     @pytest.mark.asyncio
+    async def test_free_claim_without_support_in_retrieved_passages_abstains(self):
+        service, _, model, _ = _make_generation_service()
+        model.generate.return_value = _make_gemini_response("La démarche est gratuite.")
+        result = await service.generate(TEST_TENANT, GenerationRequest(query="Quel tarif ?", language="fr"))
+        assert result.answer == PromptTemplates.get_message("no_answer", "fr")
+        assert result.sources == [] and result.confidence == 0
+
+    @pytest.mark.asyncio
     async def test_free_claim_is_not_returned_when_a_retrieved_amount_was_masked(self):
         chunk = RetrievedChunk(chunk_id="x", document_id="doc", content="La procédure coûte 100 dirhams.",
                                score=0.9, metadata={"title": "Tarif", "language": "fr"})

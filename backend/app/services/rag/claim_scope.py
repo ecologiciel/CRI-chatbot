@@ -33,6 +33,13 @@ _FREE_CLAIM = re.compile(
     r"free\s+of\s+charge|no\s+(?:fees?|charge)|free)\b|"
     r"(?:مجانا|مجاني(?:ة|ه)?|دون\s+رسوم|بدون\s+رسوم)", re.IGNORECASE,
 )
+_FREE_NEGATION = re.compile(r"(?:\b(?:pas|non|not|never|isn't)|غير|ليست|ليس)\s*$")
+
+
+def _has_free_claim(text: str) -> bool:
+    folded = _fold(text)
+    return any(not _FREE_NEGATION.search(folded[max(0, match.start() - 20):match.start()])
+               for match in _FREE_CLAIM.finditer(folded))
 
 
 def free_claim_with_masked_amount(answer: str, passages: list[str]) -> bool:
@@ -41,7 +48,16 @@ def free_claim_with_masked_amount(answer: str, passages: list[str]) -> bool:
     An amount in an unrelated passage can cause a false refusal; many paraphrases
     or contradictions will be missed. A match is not a factual determination.
     """
-    return bool(_FREE_CLAIM.search(_fold(answer)) and any(_MASKED_AMOUNT.search(p) for p in passages))
+    return _has_free_claim(answer) and any(_MASKED_AMOUNT.search(p) for p in passages)
+
+
+def free_claim_without_lexical_support(answer: str, passages: list[str]) -> bool:
+    """Refuse certain free claims without a retrieved lexical cue, not a fact check.
+
+    An unrelated or negated cue may still be misunderstood, and valid paraphrases
+    may be refused; sources still need independent semantic and human review.
+    """
+    return _has_free_claim(answer) and not any(_has_free_claim(p) for p in passages)
 
 
 def unscoped_global_absence(answer: str) -> bool:

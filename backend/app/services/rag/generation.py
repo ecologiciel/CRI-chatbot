@@ -31,7 +31,11 @@ from app.schemas.rag import (
 from app.services.ai.gemini import get_gemini_service
 from app.services.ai.language import get_language_service
 from app.services.guardrails.pii_masker import get_pii_masker
-from app.services.rag.claim_scope import free_claim_with_masked_amount, unscoped_global_absence
+from app.services.rag.claim_scope import (
+    free_claim_with_masked_amount,
+    free_claim_without_lexical_support,
+    unscoped_global_absence,
+)
 from app.services.rag.language_quality import unexpected_arabic_script
 from app.services.rag.prompts import PromptTemplates
 from app.services.rag.retrieval import get_retrieval_service
@@ -286,7 +290,10 @@ class GenerationService:
             amount_conflict = free_claim_with_masked_amount(
                 gemini_response.text, [c.content for c in anonymized_chunks],
             )
-            if scope_conflict or amount_conflict:
+            no_free_cue = free_claim_without_lexical_support(
+                gemini_response.text, [c.content for c in anonymized_chunks],
+            )
+            if scope_conflict or amount_conflict or no_free_cue:
                 # A narrow safety heuristic, not a finding that the claim is
                 # false. Do not present this generalization as a verified fact.
                 latency_ms = (time.monotonic() - start_time) * 1000
@@ -296,6 +303,8 @@ class GenerationService:
                 GENERATION_LATENCY.labels(tenant=tenant.slug).observe(latency_ms / 1000)
                 if amount_conflict:
                     log.info("generation_masked_amount_abstention")
+                if no_free_cue:
+                    log.info("generation_unsupported_free_abstention")
                 log.info("generation_claim_scope_abstention", latency_ms=round(latency_ms, 1))
                 return GenerationResponse(
                     answer=PromptTemplates.get_message("no_answer", language),

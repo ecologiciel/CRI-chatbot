@@ -40,6 +40,7 @@ from app.services.orchestrator.graph import run_conversation
 from app.services.rag.generation import GenerationService
 from app.services.rag.numeric_evidence import normalize_excerpt
 from app.services.rag.onssa_bilan import answer_onssa_bilan
+from app.services.rag.onssa_public_evidence import answer_onssa_public_evidence
 from app.services.rag.retrieval import _complete_provenance, _safe_page_numbers
 
 router = APIRouter(prefix="/public", tags=["public-chat"])
@@ -370,8 +371,11 @@ async def _process_public_message(tenant: TenantContext, tenant_record: Tenant, 
     )
     incentive_state = (conversation.metadata_ or {}).get("incentive_state")
     result = None
-    if tenant.slug == "onssa" and language == Language.fr:
+    onssa_french = tenant.slug == "onssa" and language == Language.fr
+    if onssa_french:
         result = await answer_onssa_bilan(tenant, safe_message)
+        if result is None:
+            result = await answer_onssa_public_evidence(tenant, safe_message)
     if result is None:
         history = await conversations.get_history(tenant, conversation.id, limit=10)
         result = await run_conversation(
@@ -384,6 +388,11 @@ async def _process_public_message(tenant: TenantContext, tenant_record: Tenant, 
             tracking_available=False,
             channel="web",
         )
+        if onssa_french and result.get("language") == "fr" and result.get("error") and not result.get("suppress_auto_response"):
+            result = await answer_onssa_public_evidence(tenant, safe_message, fallback=True) or {
+                "response": "Je ne trouve pas de passage vérifiable dans les documents publics pour répondre à cette question.",
+                "language": "fr",
+            }
 
     async with _public_delivery_guard(tenant) as (current_record, delivery_session):
         async with _public_source_guard(tenant, result, delivery_session) as evidence_current:

@@ -1,0 +1,85 @@
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.services.rag.onssa_public_evidence import answer_onssa_public_evidence
+
+
+def corpus_row(category, title, section, content):
+    source = SimpleNamespace(
+        id=category,
+        title=f"ONSSA — {title} (synthèse documentaire)",
+        category=f"Corpus ONSSA · {category}",
+        source_url="https://www.onssa.gov.ma/guide/",
+        source_authority="Office National de Sécurité Sanitaire des Produits Alimentaires (ONSSA)",
+        source_reference=title,
+        source_version="Synthèse documentaire",
+        published_at=None,
+        language="fr",
+    )
+    chunk = SimpleNamespace(
+        qdrant_point_id=f"valide-{category}",
+        metadata_={"page_numbers": [1]},
+        content=f"Synthèse documentaire • Relevé du 09/12/2026\n{section}\n{content}\nhttps://www.onssa.gov.ma/guide/",
+    )
+    return source, chunk
+
+
+def tenant_with(*rows):
+    @asynccontextmanager
+    async def session():
+        yield SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: rows)))
+
+    return SimpleNamespace(db_session=session)
+
+
+@pytest.mark.asyncio
+async def test_documentary_answer_links_multiple_current_approved_excerpts():
+    archive = (
+        "La présence d’un avis dans les archives ne confirme pas que son appel est encore ouvert."
+    )
+    payment = (
+        "La page des prestations payantes permet de retrouver le portail et les tarifs en vigueur."
+    )
+    tenant = tenant_with(
+        corpus_row("avis-annonces", "Avis et annonces", "Archives et délais", archive),
+        corpus_row("eservices", "E-services", "Paiement", payment),
+    )
+    result = await answer_onssa_public_evidence(
+        tenant, "Où trouver les avis et annonces et le paiement électronique ?"
+    )
+    assert "Avis et annonces" in result["response"]
+    assert result["chunk_ids"] == ["valide-avis-annonces", "valide-eservices"]
+    assert result["sources"][0]["passages"][0]["excerpt"] == archive
+    assert result["sources"][1]["passages"][0]["excerpt"] == payment
+
+
+@pytest.mark.asyncio
+async def test_exact_fee_selects_requested_row_and_declines_unsupported_edition():
+    text = "C-SA-1, capacité limitée : 500 DH TTC par autorisation. C-SA-2, autre capacité : 2 000 DH TTC."
+    tenant = tenant_with(corpus_row("tarifs-avicoles", "Tarifs 2025", "Autorisation", text))
+    result = await answer_onssa_public_evidence(tenant, "Quel tarif TTC en 2025 pour C-SA-1 ?")
+    assert "500 DH TTC" in result["response"]
+    assert "2 000 DH TTC" not in result["response"]
+    assert (
+        await answer_onssa_public_evidence(tenant, "Quel tarif TTC en 2020 pour C-SA-1 ?") is None
+    )
+    assert (
+        await answer_onssa_public_evidence(tenant, "Calcule la somme des tarifs C-SA-1 et C-SA-2")
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_fallback_abstains_when_no_official_passage_matches():
+    tenant = tenant_with(
+        corpus_row(
+            "autre", "Guide", "Traçabilité", "Cette rubrique traite de la traçabilité des semences."
+        )
+    )
+    result = await answer_onssa_public_evidence(
+        tenant, "Quel était le code de la fiche d’essai ?", fallback=True
+    )
+    assert result is None

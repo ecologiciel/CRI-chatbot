@@ -46,7 +46,11 @@ class Topic:
 TOPICS = (
     Topic(
         ("avis.{0,14}annonce", "paiement"),
-        (("avis-annonces", "Archives et délais"), ("eservices", "Paiement")),
+        (
+            ("avis-annonces", "Archives et délais"),
+            ("eservices", "Paiement"),
+            ("eservices", "Autres services"),
+        ),
     ),
     Topic(
         (r"activit\w* regional|actualit\w* regional", r"direction\w* regional|annuaire"),
@@ -66,7 +70,7 @@ TOPICS = (
     ),
     Topic(
         ("snit|identification.*cheptel|tracabilite.*cheptel",),
-        (("sante-animale", "Identification et traçabilité"),),
+        (("snit", "Signification du sigle"), ("sante-animale", "Identification et traçabilité")),
     ),
     Topic(("partenariat|cooper", "national|maroc"), (("partenariats", "Au Maroc"),)),
     Topic(

@@ -46,6 +46,12 @@ async def test_documentary_answer_links_multiple_current_approved_excerpts():
     tenant = tenant_with(
         corpus_row("avis-annonces", "Avis et annonces", "Archives et délais", archive),
         corpus_row("eservices", "E-services", "Paiement", payment),
+        corpus_row(
+            "eservices",
+            "E-services",
+            "Autres services",
+            "Le menu E-services rassemble le paiement et les autres portails.",
+        ),
     )
     result = await answer_onssa_public_evidence(
         tenant, "Où trouver les avis et annonces et le paiement électronique ?"
@@ -54,6 +60,7 @@ async def test_documentary_answer_links_multiple_current_approved_excerpts():
     assert result["chunk_ids"] == ["valide-avis-annonces", "valide-eservices"]
     assert result["sources"][0]["passages"][0]["excerpt"] == archive
     assert result["sources"][1]["passages"][0]["excerpt"] == payment
+    assert "Le menu E-services rassemble" in result["response"]
 
 
 @pytest.mark.asyncio

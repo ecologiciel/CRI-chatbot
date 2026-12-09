@@ -16,6 +16,12 @@ class PublicChatRequest(BaseModel):
     language: str | None = Field(default=None, pattern=r"^(fr|ar|en)$")
 
 
+class PublicPassage(BaseModel):
+    number: int = Field(ge=1)
+    excerpt: str = Field(min_length=1, max_length=650)
+    page_numbers: list[int] = Field(default_factory=list)
+
+
 class PublicSource(BaseModel):
     title: str | None = None
     version: str | None = None
@@ -25,6 +31,7 @@ class PublicSource(BaseModel):
     section_path: list[str] = Field(default_factory=list)
     page_numbers: list[int] = Field(default_factory=list)
     language: str | None = None
+    passages: list[PublicPassage] = Field(default_factory=list)
 
     @field_validator("url", mode="before")
     @classmethod

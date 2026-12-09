@@ -17,7 +17,14 @@ from sqlalchemy import or_, select, text
 from app.core.database import get_session_factory, set_tenant_search_path
 from app.core.redis import get_redis
 from app.core.tenant import TenantContext, TenantResolver
-from app.models.enums import AgentType, KBDocumentStatus, Language, MessageDirection, MessageType, TenantStatus
+from app.models.enums import (
+    AgentType,
+    KBDocumentStatus,
+    Language,
+    MessageDirection,
+    MessageType,
+    TenantStatus,
+)
 from app.models.kb import KBChunk, KBDocument
 from app.models.tenant import Tenant
 from app.schemas.public_chat import (
@@ -31,7 +38,8 @@ from app.services.conversation.service import get_conversation_service
 from app.services.guardrails.pii_masker import get_pii_masker
 from app.services.orchestrator.graph import run_conversation
 from app.services.rag.generation import GenerationService
-from app.services.rag.retrieval import _complete_provenance
+from app.services.rag.onssa_bilan import answer_onssa_bilan, normalize_excerpt
+from app.services.rag.retrieval import _complete_provenance, _safe_page_numbers
 
 router = APIRouter(prefix="/public", tags=["public-chat"])
 
@@ -121,6 +129,10 @@ def _public_citation(source: dict) -> PublicSource:
         "version": masker.mask(citation.version).masked_text if citation.version else citation.version,
         "authority": masker.mask(citation.authority).masked_text if citation.authority else citation.authority,
         "section_path": [masker.mask(part).masked_text for part in citation.section_path],
+        "passages": [
+            passage.model_copy(update={"excerpt": masker.mask(passage.excerpt).masked_text})
+            for passage in citation.passages
+        ],
         "url": url,
     })
 
@@ -173,7 +185,8 @@ async def _public_source_guard(tenant: TenantContext, result: dict, session=None
     await set_tenant_search_path(session, tenant.db_schema)
     rows = (await session.execute(
         select(
-            KBChunk.qdrant_point_id, KBDocument.id, KBDocument.title,
+            KBChunk.qdrant_point_id, KBChunk.content, KBChunk.metadata_.label("chunk_metadata"),
+            KBDocument.id, KBDocument.title,
             KBDocument.source_authority, KBDocument.source_reference,
             KBDocument.source_version, KBDocument.source_url,
             KBDocument.published_at, KBDocument.language,
@@ -196,6 +209,23 @@ async def _public_source_guard(tenant: TenantContext, result: dict, session=None
     )).all()
     current_ids = {str(row.qdrant_point_id) for row in rows}
     current_documents = {str(row.id): row for row in rows}
+    current_chunks = {str(row.qdrant_point_id): row for row in rows}
+
+    def passage_matches(passage: dict, document_id: str) -> bool:
+        if not isinstance(passage, dict):
+            return False
+        point_id = passage.get("point_id")
+        excerpt = passage.get("excerpt")
+        if not isinstance(point_id, str) or not isinstance(excerpt, str) or not excerpt.strip():
+            return False
+        row = current_chunks.get(point_id)
+        return (
+            row is not None
+            and str(row.id) == document_id
+            and passage.get("page_numbers") == _safe_page_numbers((row.chunk_metadata or {}).get("page_numbers"))
+            and excerpt in normalize_excerpt(row.content)
+        )
+
     def citation_matches(source: dict) -> bool:
         row = current_documents.get(source["document_id"])
         if row is None:
@@ -209,7 +239,12 @@ async def _public_source_guard(tenant: TenantContext, result: dict, session=None
             "published_at": row.published_at.isoformat() if row.published_at else None,
             "language": row.language or None,
         }
-        return all(source.get(key) == value for key, value in expected.items())
+        passages = source.get("passages", [])
+        return (
+            all(source.get(key) == value for key, value in expected.items())
+            and isinstance(passages, list)
+            and all(passage_matches(passage, source["document_id"]) for passage in passages)
+        )
 
     yield current_ids == set(point_ids) and all(citation_matches(source) for source in sources)
 
@@ -329,17 +364,22 @@ async def _process_public_message(tenant: TenantContext, tenant_record: Tenant, 
     await conversations.add_message(
         tenant, conversation.id, MessageDirection.inbound, MessageType.text, safe_message
     )
-    history = await conversations.get_history(tenant, conversation.id, limit=10)
-    result = await run_conversation(
-        tenant=tenant,
-        phone=contact.phone,
-        query=safe_message,
-        conversation_history=history,
-        incentive_state=(conversation.metadata_ or {}).get("incentive_state"),
-        conversation_id=str(conversation.id),
-        tracking_available=False,
-        channel="web",
-    )
+    incentive_state = (conversation.metadata_ or {}).get("incentive_state")
+    result = None
+    if tenant.slug == "onssa" and language == Language.fr:
+        result = await answer_onssa_bilan(tenant, safe_message)
+    if result is None:
+        history = await conversations.get_history(tenant, conversation.id, limit=10)
+        result = await run_conversation(
+            tenant=tenant,
+            phone=contact.phone,
+            query=safe_message,
+            conversation_history=history,
+            incentive_state=incentive_state,
+            conversation_id=str(conversation.id),
+            tracking_available=False,
+            channel="web",
+        )
 
     async with _public_delivery_guard(tenant) as (current_record, delivery_session):
         async with _public_source_guard(tenant, result, delivery_session) as evidence_current:
@@ -384,7 +424,7 @@ async def _process_public_message(tenant: TenantContext, tenant_record: Tenant, 
             await conversations.update_metadata(
                 tenant,
                 conversation.id,
-                {"incentive_state": result.get("incentive_state", {}), "channel": "web"},
+                {"incentive_state": result.get("incentive_state", incentive_state or {}), "channel": "web"},
             )
 
             disclaimer = current_record.public_config.get("disclaimer", DEFAULT_DISCLAIMER)

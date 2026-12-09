@@ -2,7 +2,8 @@
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
-type Source = { title?: string | null; url?: string | null; version?: string | null; authority?: string | null; published_at?: string | null; section_path?: string[]; page_numbers?: number[]; language?: string | null };
+type Passage = { number: number; excerpt: string; page_numbers: number[] };
+type Source = { title?: string | null; url?: string | null; version?: string | null; authority?: string | null; published_at?: string | null; section_path?: string[]; page_numbers?: number[]; language?: string | null; passages?: Passage[] };
 type ChatMessage = { role: "user" | "assistant"; content: string; sources?: Source[]; disclaimer?: string };
 
 function safeSourceUrl(value: string | null | undefined): string | null {
@@ -140,6 +141,18 @@ export function DemoChat({ tenantSlug }: { tenantSlug: string }) {
                         {source.language ? ` — ${source.language.toUpperCase()}` : ""}
                         {safeSourceUrl(source.url) && (
                           <>{" — "}<a className="text-emerald-700 underline" href={safeSourceUrl(source.url) ?? undefined} target="_blank" rel="noopener noreferrer" aria-label={`Voir la page source indiquée pour ${source.title ?? "Document sans titre"}`}>Voir la page source indiquée</a></>
+                        )}
+                        {source.passages && source.passages.length > 0 && (
+                          <ol className="mt-2 space-y-2">
+                            {source.passages.map((passage) => (
+                              <li key={passage.number} className="border-l-2 border-emerald-200 pl-2">
+                                <span className="font-semibold text-emerald-800">
+                                  [{passage.number}]{passage.page_numbers.length > 0 ? ` p. ${passage.page_numbers.join(", ")}` : ""}
+                                </span>
+                                <blockquote className="mt-0.5 leading-relaxed">{passage.excerpt}</blockquote>
+                              </li>
+                            ))}
+                          </ol>
                         )}
                       </li>
                     ))}

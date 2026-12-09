@@ -21,6 +21,7 @@ NUMERIC_QUESTION = re.compile(
 )
 _VALUE = re.compile(r"[+-]?(?:[0-9]{1,3}(?: [0-9]{3})+|[0-9]{1,16})(?:[,.][0-9]{1,12})?")
 _UNIT = re.compile(r"[^\W\d_][^\d\n\r\[\]<>]{0,89}|%", re.UNICODE)
+_EXCERPT_BOUNDARY = re.compile(r"[.!?](?=\s)|[;•➢✓]")
 
 NUMERIC_INSTRUCTION = """
 Pour cette question chiffrée, renvoie uniquement un objet JSON.
@@ -41,6 +42,17 @@ L'application effectue le calcul et le formatage.
 
 def normalize_excerpt(text: str) -> str:
     return " ".join(text.split())
+
+
+def _contextual_excerpt(content: str, start: int, end: int) -> str:
+    """Include the clause or bullet describing the measure, even for a short quote."""
+    left = max((mark.end() for mark in _EXCERPT_BOUNDARY.finditer(content, 0, start)), default=0)
+    right_mark = _EXCERPT_BOUNDARY.search(content, end - 1)
+    right = right_mark.end() if right_mark else len(content)
+    if right - left <= 650:
+        return content[left:right].strip()
+    margin = (650 - (end - start)) // 2
+    return content[max(left, start - margin) : min(right, end + margin)].strip()
 
 
 class _Operand(BaseModel):
@@ -187,7 +199,7 @@ def validate_numeric_answer(
             {
                 "number": number,
                 "point_id": chunk.chunk_id,
-                "excerpt": excerpt,
+                "excerpt": _contextual_excerpt(content, start, start + len(excerpt)),
                 "page_numbers": _safe_page_numbers(chunk.metadata.get("page_numbers")),
             }
         )
@@ -216,8 +228,10 @@ def validate_numeric_answer(
             text = f"{' + '.join(expressions)} = {result} {units[0]}."
         else:
             delta = values[0] - values[1]
-            result = format_rounded(
-                abs(delta) if plan.operation == "difference" else delta, precision
-            )
-            text = f"{expressions[0]} − {expressions[1]} donne {'un écart de ' if plan.operation == 'difference' else ''}{result} {units[0]}."
+            operands = f"{expressions[0]} − {expressions[1]}"
+            if plan.operation == "difference":
+                delta = abs(delta)
+                operands = f"|{operands}|"
+            result = format_rounded(delta, precision)
+            text = f"{operands} = {result} {units[0]}."
     return NumericAnswer(text, list(used.values()), passages)

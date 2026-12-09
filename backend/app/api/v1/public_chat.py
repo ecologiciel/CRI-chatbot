@@ -224,7 +224,10 @@ async def _public_source_guard(tenant: TenantContext, result: dict, session=None
             row is not None
             and str(row.id) == document_id
             and passage.get("page_numbers") == _safe_page_numbers((row.chunk_metadata or {}).get("page_numbers"))
-            and excerpt in normalize_excerpt(row.content)
+            and (
+                excerpt in normalize_excerpt(row.content)
+                or excerpt in normalize_excerpt(get_pii_masker().mask(row.content).masked_text)
+            )
         )
 
     def citation_matches(source: dict) -> bool:

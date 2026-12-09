@@ -43,6 +43,22 @@ def test_compute_exact_percentage_from_two_documents():
     assert format_rounded(Fraction(-1, 8), 2) == "-0,13"
 
 
+def test_excerpt_preserves_the_fact_when_the_model_only_quotes_the_number_and_unit():
+    first = "Suspension de l’agrément de 69 établissements"
+    second = "Retrait de l’agrément de 88 établissements"
+    result = validate_numeric_answer(
+        _plan(
+            "difference",
+            _operand("69", "établissements", "69 établissements"),
+            _operand("88", "établissements", "88 établissements"),
+        ),
+        "Quel écart entre les établissements suspendus et les retraits ?",
+        [_chunk(f"Quelques faits : ✓ {first} ; ✓ {second}.")],
+    )
+    assert result.text == "|69 établissements [1] − 88 établissements [2]| = 19 établissements."
+    assert [p["excerpt"] for p in result.passages["document-1"]] == [f"{first} ;", f"{second}."]
+
+
 @pytest.mark.parametrize(
     ("query", "value", "unit", "excerpt"),
     [

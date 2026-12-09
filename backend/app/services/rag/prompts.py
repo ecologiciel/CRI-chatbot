@@ -234,6 +234,7 @@ class PromptTemplates:
         history: list[ConversationTurn],
         query: str,
         language: str = "fr",
+        number_passages: bool = False,
     ) -> str:
         """Build the user-facing prompt with XML-tagged sections.
 
@@ -248,7 +249,7 @@ class PromptTemplates:
         """
         # Format chunks with source titles and scores
         chunk_parts: list[str] = []
-        for chunk in chunks:
+        for position, chunk in enumerate(chunks, start=1):
             title = _escape_prompt_data(str(chunk.metadata.get("title") or "Document"))
             # Treat page metadata as untrusted even when callers provide
             # chunks directly instead of using the normal retrieval path.
@@ -266,8 +267,10 @@ class PromptTemplates:
                 if isinstance(header, str) and header
                 else ""
             )
+            passage_label = f"Passage {position} | " if number_passages else ""
             chunk_parts.append(
-                f"[Source: {title}{page_label} | score: {chunk.score:.2f}]\n{header_context}{_escape_prompt_data(chunk.content)}"
+                f"[{passage_label}Source: {title}{page_label} | score: {chunk.score:.2f}]\n"
+                f"{header_context}{_escape_prompt_data(chunk.content)}"
             )
         chunks_text = (
             "\n\n---\n\n".join(chunk_parts) if chunk_parts else "Aucun contexte disponible."

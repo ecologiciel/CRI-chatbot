@@ -30,6 +30,11 @@ from app.schemas.rag import (
 from app.services.ai.gemini import get_gemini_service
 from app.services.ai.language import get_language_service
 from app.services.guardrails.pii_masker import get_pii_masker
+from app.services.rag.numeric_evidence import (
+    NUMERIC_INSTRUCTION,
+    NUMERIC_QUESTION,
+    validate_numeric_answer,
+)
 from app.services.rag.prompts import PromptTemplates
 from app.services.rag.retrieval import get_retrieval_service
 
@@ -224,30 +229,56 @@ class GenerationService:
             history_turns = self._anonymize_history(
                 self._truncate_history(request.conversation_history, request.max_history_turns)
             )
+            numeric = request.verify_numbers and language == "fr" and bool(NUMERIC_QUESTION.search(safe_query))
             context_prompt = PromptTemplates.build_context(
                 chunks=anonymized_chunks,
                 history=history_turns,
                 query=safe_query,
                 language=language,
+                number_passages=numeric,
             )
             system_prompt = PromptTemplates.get_system_prompt(language)
+            if numeric:
+                system_prompt += "\n\n" + NUMERIC_INSTRUCTION
 
             # 7. Call Gemini
             gemini_request = GeminiRequest(
                 contents=context_prompt,
                 system_instruction=system_prompt,
-                temperature=0.3,
+                temperature=0.0 if numeric else 0.3,
                 trace_id=trace_id,
             )
             gemini_response: GeminiResponse = await self._gemini.generate(gemini_request, tenant)
 
             # 8. Build response
             latency_ms = (time.monotonic() - start_time) * 1000
+            answer = gemini_response.text
+            passages = {}
+            if numeric:
+                verified = validate_numeric_answer(answer, safe_query, anonymized_chunks)
+                if verified is None:
+                    answer = "Je ne trouve pas de donnée vérifiable dans les passages consultés pour répondre à cette question."
+                    chunks = []
+                    confidence = 0.0
+                    is_confident = False
+                    disclaimer = None
+                else:
+                    used_ids = set(self._extract_chunk_ids(verified.chunks))
+                    chunks = [chunk for chunk in chunks if chunk.chunk_id in used_ids]
+                    passages = verified.passages
+                    answer = verified.text
+                    confidence = min(confidence, self._compute_chunks_confidence(chunks))
+                    is_confident = confidence >= request.confidence_threshold
+                    disclaimer = None if is_confident else PromptTemplates.get_message("disclaimer", language)
+
             chunk_ids = self._extract_chunk_ids(chunks)
             sources = self._build_sources(chunks)
+            for source in sources:
+                excerpts = passages.get(source["document_id"])
+                if excerpts:
+                    source["passages"] = excerpts
 
             # Prepend disclaimer to answer if confidence is low
-            answer = gemini_response.text
             if disclaimer:
                 answer = f"{disclaimer}\n\n{answer}"
 

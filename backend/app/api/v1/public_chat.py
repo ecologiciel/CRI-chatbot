@@ -38,7 +38,8 @@ from app.services.conversation.service import get_conversation_service
 from app.services.guardrails.pii_masker import get_pii_masker
 from app.services.orchestrator.graph import run_conversation
 from app.services.rag.generation import GenerationService
-from app.services.rag.onssa_bilan import answer_onssa_bilan, normalize_excerpt
+from app.services.rag.numeric_evidence import normalize_excerpt
+from app.services.rag.onssa_bilan import answer_onssa_bilan
 from app.services.rag.retrieval import _complete_provenance, _safe_page_numbers
 
 router = APIRouter(prefix="/public", tags=["public-chat"])

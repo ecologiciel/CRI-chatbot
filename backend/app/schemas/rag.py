@@ -108,6 +108,7 @@ class GenerationRequest(BaseModel):
     confidence_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
     retrieval_filters: dict | None = None
     trace_id: str | None = None
+    verify_numbers: bool = False
 
 
 class GenerationResponse(BaseModel):

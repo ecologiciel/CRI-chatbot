@@ -7,7 +7,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from fractions import Fraction
 
 from sqlalchemy import or_, select
 
@@ -16,6 +16,7 @@ from app.models.enums import KBDocumentStatus
 from app.models.kb import KBChunk, KBDocument
 from app.schemas.rag import RetrievedChunk
 from app.services.rag.generation import GenerationService
+from app.services.rag.numeric_evidence import format_rounded, normalize_excerpt
 from app.services.rag.retrieval import _complete_provenance, _safe_page_numbers
 
 # SHA-256 of the indexed text of the official communiqué n° 03/2019.
@@ -66,10 +67,6 @@ class Passage:
     chunk: RetrievedChunk
 
 
-def normalize_excerpt(text: str) -> str:
-    return " ".join(text.split())
-
-
 def _question(query: str) -> tuple[str, int | None] | None:
     query = "".join(
         char
@@ -87,7 +84,12 @@ def _question(query: str) -> tuple[str, int | None] | None:
     amount = bool(re.search(r"\b(tonnes?|tonnages?|volumes?|quantite|poids)\b", query))
     if imports and rejected and re.search(r"\b(?:combien|nombre|total)\s+(?:de\s+)?lots?\b", query):
         return "lots", None
-    if share and imports and rejected and not re.search(r"\b(lots?|certificats?|dossiers?)\b", query):
+    if (
+        share
+        and imports
+        and rejected
+        and not re.search(r"\b(lots?|certificats?|dossiers?)\b", query)
+    ):
         return "rejection_share", _precision(query, 3)
     if share and imports and amount and "total" in query and "controle" in query:
         return "import_share", _precision(query, 2)
@@ -99,7 +101,13 @@ def _question(query: str) -> tuple[str, int | None] | None:
         and re.search(r"\b(ecart|difference|combien de plus|combien de moins)\b", query)
     ):
         return "difference", None
-    if amount and not share and imports and "exportation" in query and ("local" in query or "somme" in query):
+    if (
+        amount
+        and not share
+        and imports
+        and "exportation" in query
+        and ("local" in query or "somme" in query)
+    ):
         return "total", None
     if (
         "visite" in query
@@ -171,10 +179,7 @@ def _format_answer(kind: str, precision: int | None, passages: dict[str, Passage
             assert precision is not None
             keys = REQUIRED[kind]
             numerator, denominator = map(value, keys)
-            rounded = (Decimal(numerator) * 100 / denominator).quantize(
-                Decimal(1).scaleb(-precision), rounding=ROUND_HALF_UP
-            )
-            result = format(rounded, "f").replace(".", ",")
+            result = format_rounded(Fraction(numerator * 100, denominator), precision)
             label = (
                 "Part des importations dans le tonnage total contrôlé"
                 if kind == "import_share"

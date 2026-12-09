@@ -138,6 +138,7 @@ class FAQAgent:
                 language=language,
                 conversation_history=history,
                 chunks=retrieval_result.chunks,
+                verify_numbers=tenant.slug == "onssa" and state.get("channel") == "web",
             )
             gen_response = await self._generation.generate(tenant, gen_request)
 

@@ -9,6 +9,7 @@ import pytest
 
 from app.api.v1.public_chat import _public_citation, _public_source_guard
 from app.services.rag import onssa_bilan
+from app.services.rag.numeric_evidence import normalize_excerpt
 
 FIRST = (
     "Les contrôles des produits alimentaires en 2018 ont concerné 11 463 318 de tonnes de divers produits.\n"
@@ -113,7 +114,7 @@ async def test_answer_uses_reviewed_passages(report, question, answer, reference
     assert [item["number"] for item in passages] == list(range(1, references + 1))
     for passage in passages:
         chunk = next(chunk for _, chunk in rows if chunk.qdrant_point_id == passage["point_id"])
-        assert passage["excerpt"] in onssa_bilan.normalize_excerpt(chunk.content)
+        assert passage["excerpt"] in normalize_excerpt(chunk.content)
         assert passage["page_numbers"] == [1]
         assert passage["point_id"] in result["chunk_ids"]
     display = _public_citation(source)

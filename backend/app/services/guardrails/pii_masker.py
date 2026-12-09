@@ -96,13 +96,14 @@ class PIIMasker:
     def __init__(self) -> None:
         self._logger = logger.bind(service="pii_masker")
 
-    def mask(self, text: str) -> PIIMaskResult:
+    def mask(self, text: str, *, preserve_public_amounts: bool = False) -> PIIMaskResult:
         """Detect and mask all PII in the input text.
 
         Replaces each PII occurrence with a type-indexed token: [CIN_1], [PHONE_1], etc.
 
         Args:
             text: Input text to scan for PII.
+            preserve_public_amounts: Keep monetary amounts in an explicitly verified public tariff.
 
         Returns:
             PIIMaskResult with masked text, list of matches, and count.
@@ -114,6 +115,8 @@ class PIIMasker:
         raw_matches: list[tuple[int, int, str, str]] = []  # (start, end, original, type)
 
         for pattern, pii_type in _PATTERNS:
+            if pii_type == "amount" and preserve_public_amounts:
+                continue
             for match in pattern.finditer(text):
                 raw_matches.append((match.start(), match.end(), match.group(), pii_type))
 

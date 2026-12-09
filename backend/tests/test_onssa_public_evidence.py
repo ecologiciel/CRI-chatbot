@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.api.v1.public_chat import _public_citation
 from app.services.rag.onssa_public_evidence import answer_onssa_public_evidence
 
 
@@ -70,6 +71,13 @@ async def test_exact_fee_selects_requested_row_and_declines_unsupported_edition(
     result = await answer_onssa_public_evidence(tenant, "Quel tarif TTC en 2025 pour C-SA-1 ?")
     assert "500 DH TTC" in result["response"]
     assert "2 000 DH TTC" not in result["response"]
+    assert "500 DH TTC" in _public_citation(result["sources"][0]).passages[0].excerpt
+    assert (
+        "500 DH TTC"
+        not in _public_citation({**result["sources"][0], "verified_public_tariff": False})
+        .passages[0]
+        .excerpt
+    )
     assert (
         await answer_onssa_public_evidence(tenant, "Quel tarif TTC en 2020 pour C-SA-1 ?") is None
     )

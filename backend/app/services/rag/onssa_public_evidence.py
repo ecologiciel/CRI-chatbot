@@ -14,6 +14,7 @@ from app.core.tenant import TenantContext
 from app.models.enums import KBDocumentStatus
 from app.models.kb import KBChunk, KBDocument
 from app.schemas.rag import RetrievedChunk
+from app.services.guardrails.pii_masker import get_pii_masker
 from app.services.rag.generation import GenerationService
 from app.services.rag.numeric_evidence import NUMERIC_QUESTION, normalize_excerpt
 from app.services.rag.retrieval import _complete_provenance, _safe_page_numbers
@@ -311,6 +312,9 @@ async def answer_onssa_public_evidence(
     chunks = list({item.chunk.chunk_id: item.chunk for item in selected}.values())
     sources = GenerationService._build_sources(chunks)
     for source in sources:
+        source["verified_public_tariff"] = bool(codes) and all(
+            item.category == "tarifs-avicoles" for item in selected
+        )
         source["passages"] = [
             {
                 "number": i,
@@ -334,7 +338,15 @@ async def answer_onssa_public_evidence(
             if item.link
             else ""
         )
-        paragraphs.append(f"{heading}{item.excerpt} [{i}]{link}")
+        excerpt = (
+            get_pii_masker()
+            .mask(
+                item.excerpt,
+                preserve_public_amounts=bool(codes) and item.category == "tarifs-avicoles",
+            )
+            .masked_text
+        )
+        paragraphs.append(f"{heading}{excerpt} [{i}]{link}")
     return {
         "response": "\n\n".join(paragraphs),
         "language": "fr",

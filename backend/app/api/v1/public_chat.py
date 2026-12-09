@@ -132,7 +132,13 @@ def _public_citation(source: dict) -> PublicSource:
         "authority": masker.mask(citation.authority).masked_text if citation.authority else citation.authority,
         "section_path": [masker.mask(part).masked_text for part in citation.section_path],
         "passages": [
-            passage.model_copy(update={"excerpt": masker.mask(passage.excerpt).masked_text})
+            passage.model_copy(update={
+                "excerpt": (
+                    masker.mask(passage.excerpt, preserve_public_amounts=True).masked_text
+                    if source.get("verified_public_tariff") is True
+                    else masker.mask(passage.excerpt).masked_text
+                ),
+            })
             for passage in citation.passages
         ],
         "url": url,

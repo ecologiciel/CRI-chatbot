@@ -13,11 +13,13 @@ import hashlib
 import json
 import os
 import uuid
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from pydantic import ValidationError
 from sqlalchemy import delete, func, select, update
 
 from app.core.database import get_session_factory
@@ -53,6 +55,7 @@ from app.models import (
 )
 from app.models.audit import AuditLog
 from app.models.enums import AdminRole, KBDocumentStatus, TenantStatus
+from app.schemas.admin import AdminCreate
 from app.services.auth.service import AuthService
 from app.services.auth.session_manager import get_session_manager
 
@@ -81,6 +84,8 @@ class PresentationPlan:
     public_row_counts: dict[str, int]
     active_admin_ids: tuple[str, ...]
     digest: str
+    quarantine_document_ids: tuple[str, ...] = ()
+    document_revision: str = ""
 
     @property
     def safe_to_apply(self) -> bool:
@@ -186,7 +191,48 @@ async def _public_row_counts(tenant_id: object) -> dict[str, int]:
     return counts
 
 
-async def build_presentation_plan(manifest_path: Path) -> PresentationPlan:
+def _document_revision(documents: Iterable[KBDocument]) -> str:
+    return _digest_payload({
+        str(doc.id): [
+            doc.title, doc.source_url, doc.status.value, doc.content_hash,
+            doc.file_path, doc.active_index_version, doc.updated_at.isoformat(),
+        ]
+        for doc in documents
+    })
+
+
+def _classify_documents(
+    documents: list[KBDocument],
+    sources: tuple[ManifestSource, ...],
+    quarantine_ids: tuple[uuid.UUID, ...],
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    expected = {(source.title, source.url) for source in sources}
+    present = {(doc.title, doc.source_url) for doc in documents}
+    preserved, unexpected, quarantinable = [], [], []
+    requested = set(quarantine_ids)
+    for doc in documents:
+        listed = (doc.title, doc.source_url) in expected
+        if doc.id in requested and not listed and doc.status != KBDocumentStatus.rejected:
+            quarantinable.append(str(doc.id))
+        elif listed and doc.status == KBDocumentStatus.indexed:
+            preserved.append(str(doc.id))
+        elif listed or doc.status != KBDocumentStatus.rejected:
+            unexpected.append(str(doc.id))
+    if set(quarantinable) != {str(doc_id) for doc_id in requested}:
+        raise PresentationPreparationError(
+            "Le retrait exige des identifiants existants de documents hors manifeste."
+        )
+    return (
+        sorted(preserved),
+        sorted(unexpected),
+        sorted(quarantinable),
+        sorted(title for title, url in expected if (title, url) not in present),
+    )
+
+
+async def build_presentation_plan(
+    manifest_path: Path, *, quarantine_ids: tuple[uuid.UUID, ...] = ()
+) -> PresentationPlan:
     """Create a read-only reset plan for the single ONSSA presentation tenant."""
     sources = load_official_manifest(manifest_path)
     async with get_session_factory()() as session:
@@ -213,22 +259,17 @@ async def build_presentation_plan(manifest_path: Path) -> PresentationPlan:
     async with context.db_session() as session:
         documents = list((await session.execute(select(KBDocument))).scalars())
 
-    expected = {(source.title, source.url) for source in sources}
-    present = {(document.title, document.source_url) for document in documents}
-    preserved = [
-        document
-        for document in documents
-        if (document.title, document.source_url) in expected
-        and document.status == KBDocumentStatus.indexed
-    ]
-    unexpected = [document for document in documents if document not in preserved]
-    missing = tuple(sorted(title for title, url in expected if (title, url) not in present))
+    preserved, unexpected, quarantined, missing = _classify_documents(
+        documents, sources, quarantine_ids
+    )
     payload = {
         "tenant_id": str(tenant.id),
         "slug": tenant.slug,
-        "preserved_document_ids": sorted(str(document.id) for document in preserved),
-        "unexpected_document_ids": sorted(str(document.id) for document in unexpected),
-        "missing_manifest_sources": list(missing),
+        "preserved_document_ids": preserved,
+        "unexpected_document_ids": unexpected,
+        "quarantine_document_ids": quarantined,
+        "missing_manifest_sources": missing,
+        "document_revision": _document_revision(documents),
         "tenant_row_counts": await _tenant_row_counts(context),
         "public_row_counts": await _public_row_counts(tenant.id),
         "active_admin_ids": sorted(str(admin_id) for admin_id in admins),
@@ -255,25 +296,26 @@ async def _deactivate_sessions(admin_ids: list[str]) -> None:
         await manager.invalidate_session(admin_id)
 
 
-async def _remove_non_corpus_objects(
-    tenant: TenantContext, preserved_document_ids: tuple[str, ...]
-) -> int:
-    """Remove tenant-bucket objects not referenced by the preserved corpus."""
-    preserved_ids = [uuid.UUID(value) for value in preserved_document_ids]
+async def _remove_test_import_objects(tenant: TenantContext) -> int:
+    """Remove manual dossier imports and preserve all other bucket objects."""
     async with tenant.db_session() as session:
         paths = list(
             (
                 await session.execute(
-                    select(KBDocument.file_path).where(KBDocument.id.in_(preserved_ids))
+                    select(KBDocument.file_path)
                 )
             ).scalars()
         )
     protected_paths = {path for path in paths if path}
     minio = get_minio()
     removed = 0
-    objects = minio.list_objects(tenant.minio_bucket, recursive=True)
+    objects = minio.list_objects(tenant.minio_bucket, prefix="imports/manual/", recursive=True)
     async for obj in objects:
-        if obj is not None and obj.object_name not in protected_paths:
+        if (
+            obj is not None
+            and obj.object_name.startswith("imports/manual/")
+            and obj.object_name not in protected_paths
+        ):
             await minio.remove_object(tenant.minio_bucket, obj.object_name)
             removed += 1
     return removed
@@ -298,17 +340,29 @@ async def apply_presentation_plan(
         raise PresentationPreparationError(
             "Le corpus ne contient aucun document officiel indexé ou contient un document inattendu."
         )
-    if not password:
-        raise PresentationPreparationError("Mot de passe du compte de présentation absent.")
-    email = admin_email.strip().lower()
-    full_name = admin_full_name.strip()
-    if not email or not full_name:
-        raise PresentationPreparationError("Identité du compte de présentation incomplète.")
+    tenant_id = uuid.UUID(plan.tenant_id)
+    try:
+        account = AdminCreate(
+            email=admin_email.strip(),
+            full_name=admin_full_name.strip(),
+            password=password,
+            role=AdminRole.admin_tenant,
+            tenant_id=tenant_id,
+        )
+    except ValidationError:
+        raise PresentationPreparationError(
+            "Identité ou mot de passe non conforme à la politique des comptes administrateur."
+        ) from None
+    password_hash = AuthService.hash_password(account.password)
+
+    # Discover unavailable dependencies before touching database records.
+    if not await get_redis().ping() or not await get_minio().bucket_exists("cri-onssa"):
+        raise PresentationPreparationError("Redis ou le bucket ONSSA est indisponible.")
 
     async with get_session_factory()() as session:
         tenant = (
             await session.execute(
-                select(Tenant).where(Tenant.id == uuid.UUID(plan.tenant_id)).with_for_update()
+                select(Tenant).where(Tenant.id == tenant_id).with_for_update()
             )
         ).scalar_one_or_none()
         if tenant is None or tenant.slug != ONSSA_SLUG:
@@ -317,7 +371,7 @@ async def apply_presentation_plan(
             raise PresentationPreparationError(
                 "Le tenant ONSSA doit être restauré ou réconcilié avant une nouvelle purge."
             )
-        existing = (await session.execute(select(Admin).where(Admin.email == email))).scalar_one_or_none()
+        existing = (await session.execute(select(Admin).where(Admin.email == account.email))).scalar_one_or_none()
         if existing is not None:
             raise PresentationPreparationError("L'adresse du compte de présentation est déjà utilisée.")
         tenant.status = TenantStatus.inactive
@@ -331,19 +385,21 @@ async def apply_presentation_plan(
         whatsapp_config=None,
     )
     try:
-        async with get_session_factory()() as session:
+        async with context.db_session() as session:
+            documents = list((await session.scalars(select(KBDocument).with_for_update())).all())
+            if _document_revision(documents) != plan.document_revision:
+                raise PresentationPreparationError("Le corpus a changé depuis l'inventaire.")
+            quarantine_ids = {uuid.UUID(value) for value in plan.quarantine_document_ids}
+            for doc in documents:
+                if doc.id in quarantine_ids:
+                    doc.status = KBDocumentStatus.rejected
+                    doc.error_message = "Retiré de la recherche lors de la préparation de la démonstration."
             for model in PUBLIC_CLEANUP_MODELS:
                 await session.execute(delete(model).where(model.tenant_id == tenant.id))
-            await session.commit()
-
-        async with context.db_session() as session:
             for model in TENANT_CLEANUP_MODELS:
                 await session.execute(delete(model))
-            await session.commit()
 
-        minio_objects_removed = await _remove_non_corpus_objects(
-            context, plan.preserved_document_ids
-        )
+        minio_objects_removed = await _remove_test_import_objects(context)
         redis_keys_removed = await _clear_tenant_redis_keys(ONSSA_SLUG)
 
         async with get_session_factory()() as session:
@@ -360,10 +416,11 @@ async def apply_presentation_plan(
                     )
                 ).scalars()
             ]
+            await _deactivate_sessions(old_admin_ids)
             new_admin = Admin(
-                email=email,
-                password_hash=AuthService.hash_password(password),
-                full_name=full_name,
+                email=account.email,
+                password_hash=password_hash,
+                full_name=account.full_name,
                 role=AdminRole.admin_tenant,
                 tenant_id=tenant.id,
                 is_active=True,
@@ -392,18 +449,19 @@ async def apply_presentation_plan(
                         "minio_objects_removed": minio_objects_removed,
                         "redis_keys_removed": redis_keys_removed,
                         "preserved_documents": len(plan.preserved_document_ids),
+                        "quarantined_documents": len(plan.quarantine_document_ids),
                         "deactivated_admins": len(old_admin_ids),
                     },
                 )
             )
             await session.commit()
-        await _deactivate_sessions(old_admin_ids)
     except Exception:
         # Do not reopen a tenant whose reset was interrupted or partially applied.
         raise
 
     return {
         "preserved_documents": len(plan.preserved_document_ids),
+        "quarantined_documents": len(plan.quarantine_document_ids),
         "minio_objects_removed": minio_objects_removed,
         "redis_keys_removed": redis_keys_removed,
         "deactivated_admins": len(old_admin_ids),

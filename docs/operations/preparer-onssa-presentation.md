@@ -26,8 +26,12 @@ docker compose --env-file .env.demo -f docker-compose.hostinger.yml run --rm \
 Vérifier que `safe_to_apply` vaut `true`, que les documents présents dans
 `preserved_document_ids` sont les sources attendues, et conserver le champ
 `digest`. Une source du manifeste absente est informative : elle ne doit pas
-être importée automatiquement. Ne pas appliquer la commande si elle signale un
-document inattendu ; le cas doit être examiné séparément, sans attestation rétroactive.
+être importée automatiquement. Examiner les documents inattendus avant de les
+retirer. Pour un document confirmé comme fiche de test, relancer l'inventaire
+avec `--quarantine-document <UUID>`, puis reprendre exactement ces options
+avec le nouveau digest lors de l'application. L'outil refuse les identifiants
+inconnus ou correspondant à une entrée du manifeste. Le retrait exclut la fiche
+de la recherche et conserve le fichier et les passages pour réexamen.
 
 ## Application contrôlée
 
@@ -50,8 +54,9 @@ L'opération vide les conversations, contacts, campagnes, escalades,
 évaluations, dossiers et files tenant ONSSA ; elle vide aussi les files
 partagées attachées à ONSSA, invalide les sessions des anciens administrateurs,
 désactive leurs comptes et crée un unique `admin_tenant`. Les documents,
-fichiers MinIO et vecteurs du corpus officiel ne sont jamais supprimés par cet
-outil ; les autres objets du bucket tenant sont supprimés. La configuration WhatsApp est retirée et un événement d'audit sans
+fichiers MinIO et vecteurs du corpus officiel sont préservés. La suppression
+d'objets est limitée au dossier MinIO des imports manuels de dossiers et
+exclut les fichiers de la base de connaissances. La configuration WhatsApp est retirée et un événement d'audit sans
 contenu sensible est écrit.
 
 Après l'opération, vérifier le compte dans `/admin`, le corpus dans la base de

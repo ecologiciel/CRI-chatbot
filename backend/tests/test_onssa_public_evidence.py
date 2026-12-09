@@ -98,3 +98,22 @@ async def test_fallback_abstains_when_no_official_passage_matches():
         tenant, "Quel était le code de la fiche d’essai ?", fallback=True
     )
     assert result is None
+
+
+@pytest.mark.asyncio
+async def test_certificate_matches_direction_product_and_country_without_generation():
+    rows = []
+    for direction in ("Importation", "Exportation"):
+        doc, chunk = corpus_row("certificats-" + direction, "Produits animaux", "", "unused")
+        chunk.content = (
+            "Répertoire documentaire • Tableau ONSSA consulté le 09/12/2026\n"
+            f"{direction} — produits animaux et d’origine animale — Brésil — Lait et produits laitiers\n"
+            f"https://www.onssa.gov.ma/{direction.lower()}-lait-bresil.pdf"
+        )
+        rows.append((doc, chunk))
+    result = await answer_onssa_public_evidence(
+        tenant_with(*rows),
+        "Où trouver le modèle cité par l’ONSSA pour exporter des produits laitiers du Maroc vers le Brésil ?",
+    )
+    assert result["chunk_ids"] == ["valide-certificats-Exportation"]
+    assert "exportation-lait-bresil.pdf" in result["response"]

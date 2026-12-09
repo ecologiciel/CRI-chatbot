@@ -37,6 +37,20 @@ def _words(text: str) -> set[str]:
     return {word.rstrip("s") for word in re.findall(r"[a-z]{3,}", _fold(text)) if word not in _STOP}
 
 
+def _directory_words(text: str) -> set[str]:
+    return {
+        next(
+            (
+                stem
+                for stem in ("lait", "bovin", "caprin", "ovin", "equid")
+                if word.startswith(stem)
+            ),
+            word,
+        )
+        for word in _words(text)
+    } - {"certificat", "modele", "produit", "maroc", "lien", "document"}
+
+
 @dataclass(frozen=True)
 class Topic:
     terms: tuple[str, ...]
@@ -143,7 +157,7 @@ def _passages(category: str, chunk: RetrievedChunk) -> list[Evidence]:
         if line.startswith("https://"):
             if current:
                 directory = category.startswith("certificats-")
-                heading = "" if directory else current[0]
+                heading = "Répertoire des certificats" if directory else current[0]
                 body = normalize_excerpt(" ".join(current if directory else current[1:]))
                 if 50 <= len(body) <= 650:
                     link = (
@@ -195,8 +209,21 @@ def _select(
             if (category, _fold(heading)) in by_heading
         ]
     words = _words(query)
+    direction = ""
+    folded_query = _fold(query)
+    if "export" in folded_query and "import" not in folded_query:
+        direction = "exportation"
+    elif "import" in folded_query and "export" not in folded_query:
+        direction = "importation"
     candidates = []
     for item in passages:
+        if item.category.startswith("certificats-"):
+            if not direction or not _fold(item.excerpt).startswith(direction):
+                continue
+            matches = _directory_words(query) & _directory_words(item.excerpt)
+            if len(matches) >= 2:
+                candidates.append((len(matches), -len(item.excerpt), item))
+            continue
         intersection = words & _words(item.excerpt + " " + item.heading)
         if len(intersection) >= max(2, min(4, len(words) // 2)):
             candidates.append((len(intersection), -len(item.excerpt), item))
@@ -236,7 +263,9 @@ async def answer_onssa_public_evidence(
         and not (topic.targets[0][0] == "decision-semences" and "registre" in text)
     ):
         topic = None
-    directories_only = "certificat" in text and any(word in text for word in ("export", "import"))
+    directories_only = any(word in text for word in ("certificat", "modele")) and any(
+        word in text for word in ("export", "import")
+    )
     if not codes and not topic and not (fallback or directories_only):
         return None
     if not codes and not topic and (NUMERIC_QUESTION.search(query) or years):

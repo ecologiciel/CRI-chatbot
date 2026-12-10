@@ -234,6 +234,71 @@ def _select(
     return [candidates[0][2]]
 
 
+async def load_onssa_chunks(
+    tenant: TenantContext, groups: list[str], *, source_url: str | None = None
+) -> list[tuple[str, RetrievedChunk]]:
+    """Load approved ONSSA passages from the current tenant index."""
+    async with tenant.db_session() as session:
+        candidates = (
+            select(KBDocument, KBChunk)
+            .join(KBChunk, KBChunk.document_id == KBDocument.id)
+            .where(
+                KBDocument.category.startswith(PREFIX),
+                KBDocument.language == "fr",
+                KBDocument.status == KBDocumentStatus.indexed,
+                KBDocument.source_authority
+                == "Office National de Sécurité Sanitaire des Produits Alimentaires (ONSSA)",
+                KBDocument.validated_at.is_not(None),
+                KBDocument.validated_by.is_not(None),
+                *_complete_provenance(),
+                or_(KBDocument.expires_at.is_(None), KBDocument.expires_at >= date.today()),
+                KBChunk.index_version == KBDocument.active_index_version,
+                KBChunk.qdrant_point_id.is_not(None),
+            )
+        )
+        if source_url:
+            candidates = candidates.where(KBDocument.source_url == source_url)
+        if groups:
+            candidates = candidates.where(
+                KBDocument.category.in_([PREFIX + category for category in groups])
+            )
+        elif not source_url:
+            candidates = candidates.where(
+                or_(
+                    KBDocument.source_version.startswith("Synthèse documentaire"),
+                    KBDocument.source_version.startswith("Répertoire documentaire"),
+                )
+            )
+        rows = (
+            await session.execute(candidates.order_by(KBDocument.id, KBChunk.chunk_index))
+        ).all()
+
+    chunks = []
+    for doc, row in rows:
+        if not _valid_host(doc.source_url):
+            continue
+        category = doc.category.removeprefix(PREFIX)
+        chunk = RetrievedChunk(
+            row.qdrant_point_id,
+            str(doc.id),
+            row.content,
+            0.0,
+            {
+                "title": doc.title,
+                "source_authority": doc.source_authority,
+                "source_reference": doc.source_reference,
+                "source_version": doc.source_version,
+                "source_url": doc.source_url,
+                "published_at": doc.published_at.isoformat() if doc.published_at else None,
+                "language": doc.language,
+                "page_numbers": _safe_page_numbers((row.metadata_ or {}).get("page_numbers")),
+            },
+        )
+        chunks.append((category, chunk))
+
+    return chunks
+
+
 async def answer_onssa_public_evidence(
     tenant: TenantContext, query: str, *, fallback: bool = False, language: str = "fr"
 ) -> dict | None:
@@ -285,63 +350,12 @@ async def answer_onssa_public_evidence(
         else []
     )
 
-    async with tenant.db_session() as session:
-        candidates = (
-            select(KBDocument, KBChunk)
-            .join(KBChunk, KBChunk.document_id == KBDocument.id)
-            .where(
-                KBDocument.category.startswith(PREFIX),
-                KBDocument.language == "fr",
-                KBDocument.status == KBDocumentStatus.indexed,
-                KBDocument.source_authority
-                == "Office National de Sécurité Sanitaire des Produits Alimentaires (ONSSA)",
-                KBDocument.validated_at.is_not(None),
-                KBDocument.validated_by.is_not(None),
-                *_complete_provenance(),
-                or_(KBDocument.expires_at.is_(None), KBDocument.expires_at >= date.today()),
-                KBChunk.index_version == KBDocument.active_index_version,
-                KBChunk.qdrant_point_id.is_not(None),
-            )
-        )
-        if groups:
-            candidates = candidates.where(
-                KBDocument.category.in_([PREFIX + category for category in groups])
-            )
-        else:
-            candidates = candidates.where(
-                or_(
-                    KBDocument.source_version.startswith("Synthèse documentaire"),
-                    KBDocument.source_version.startswith("Répertoire documentaire"),
-                )
-            )
-        rows = (
-            await session.execute(candidates.order_by(KBDocument.id, KBChunk.chunk_index))
-        ).all()
-
-    passages = []
-    for doc, row in rows:
-        if not _valid_host(doc.source_url):
-            continue
-        category = doc.category.removeprefix(PREFIX)
-        if not groups and directories_only and not category.startswith("certificats-"):
-            continue
-        chunk = RetrievedChunk(
-            row.qdrant_point_id,
-            str(doc.id),
-            row.content,
-            0.0,
-            {
-                "title": doc.title,
-                "source_authority": doc.source_authority,
-                "source_reference": doc.source_reference,
-                "source_version": doc.source_version,
-                "source_url": doc.source_url,
-                "published_at": doc.published_at.isoformat() if doc.published_at else None,
-                "language": doc.language,
-                "page_numbers": _safe_page_numbers((row.metadata_ or {}).get("page_numbers")),
-            },
-        )
-        passages.extend(_passages(category, chunk))
+    passages = [
+        item
+        for category, chunk in await load_onssa_chunks(tenant, groups)
+        if groups or not directories_only or category.startswith("certificats-")
+        for item in _passages(category, chunk)
+    ]
     selected = _select(passages, query, topic, codes)
     if not selected:
         return None

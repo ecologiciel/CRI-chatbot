@@ -42,6 +42,7 @@ from app.services.rag.numeric_evidence import normalize_excerpt
 from app.services.rag.onssa_bilan import answer_onssa_bilan
 from app.services.rag.onssa_language import response_language
 from app.services.rag.onssa_public_evidence import answer_onssa_public_evidence
+from app.services.rag.onssa_verified_numbers import answer_onssa_verified_numbers
 from app.services.rag.retrieval import _complete_provenance, _safe_page_numbers
 
 router = APIRouter(prefix="/public", tags=["public-chat"])
@@ -100,6 +101,18 @@ DEFAULT_DISCLAIMER = (
 
 def _public_citation(source: dict) -> PublicSource:
     """Mask detected identifiers in display metadata before public release."""
+    reference_url = source.get("verified_reference_url")
+    if reference_url:
+        page_match = re.fullmatch(r"page=(\d{1,3})", urlsplit(reference_url).fragment)
+        # These locators have already passed the public delivery guard.
+        displayed = {**source, "url": reference_url}
+        if page_match:
+            pages = [int(page_match[1])]
+            displayed["page_numbers"] = pages
+            displayed["passages"] = [
+                {**passage, "page_numbers": pages} for passage in displayed["passages"]
+            ]
+        source = displayed
     citation = PublicSource.model_validate(source)
     masker = get_pii_masker()
     url = citation.url
@@ -238,6 +251,29 @@ async def _public_source_guard(tenant: TenantContext, result: dict, session=None
             )
         )
 
+    def reference_matches(source: dict, base_url: str | None, passages: list[dict]) -> bool:
+        reference = source.get("verified_reference_url")
+        if reference is None:
+            return True
+        if (
+            tenant.slug != "onssa"
+            or not passages
+            or GenerationService._safe_source_url(reference) != reference
+        ):
+            return False
+        parsed = urlsplit(reference)
+        if parsed.scheme != "https" or parsed.hostname != "www.onssa.gov.ma" or parsed.query:
+            return False
+        cited_rows = [current_chunks[passage["point_id"]] for passage in passages]
+        if all(reference in row.content.split() for row in cited_rows):
+            return True
+        page = re.fullmatch(r"page=([1-9]\d{0,2})", parsed.fragment)
+        return (
+            page is not None
+            and reference == f"{base_url}#page={page[1]}"
+            and all(int(page[1]) in passage["page_numbers"] for passage in passages)
+        )
+
     def citation_matches(source: dict) -> bool:
         row = current_documents.get(source["document_id"])
         if row is None:
@@ -256,6 +292,7 @@ async def _public_source_guard(tenant: TenantContext, result: dict, session=None
             all(source.get(key) == value for key, value in expected.items())
             and isinstance(passages, list)
             and all(passage_matches(passage, source["document_id"]) for passage in passages)
+            and reference_matches(source, expected["url"], passages)
         )
 
     yield current_ids == set(point_ids) and all(citation_matches(source) for source in sources)
@@ -386,6 +423,8 @@ async def _process_public_message(tenant: TenantContext, tenant_record: Tenant, 
             result = await answer_onssa_public_evidence(tenant, safe_message)
     elif onssa_language in {"ar", "darija"}:
         result = await answer_onssa_bilan(tenant, safe_message, language=onssa_language)
+        if result is None:
+            result = await answer_onssa_verified_numbers(tenant, safe_message, language=onssa_language)
         if result is None:
             result = await answer_onssa_public_evidence(tenant, safe_message, language=onssa_language)
     if result is None:

@@ -293,6 +293,39 @@ class TestFAQAgent:
         assert gen_request.language == "ar"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "output_language"),
+    [
+        ("ما العملية التي أعلن عنها المكتب؟", "ar"),
+        ("ما العملية التي أعلن عنها المكتب؟ جاوبني بالدارجة المغربية.", "darija"),
+    ],
+)
+async def test_onssa_web_faq_searches_french_sources_and_respects_output_language(query, output_language):
+    from dataclasses import replace
+
+    from app.services.rag.prompts import PromptTemplates
+
+    chunk = _make_chunk("fr-chunk", 0.9)
+    chunk.metadata["language"] = "fr"
+    retrieval = AsyncMock()
+    retrieval.retrieve.return_value = _make_retrieval_result(chunks=[chunk])
+    generation = AsyncMock()
+    generation.generate.return_value = _make_generation_response()
+    agent, _, _ = _make_faq_agent(retrieval, generation)
+    state = _make_state(language="ar", query=query)
+    state["channel"] = "web"
+    await agent.handle(state, replace(TEST_TENANT, slug="onssa"))
+
+    assert retrieval.retrieve.call_args.kwargs["language"] is None
+    request = generation.generate.call_args.args[1]
+    assert request.language == output_language
+    assert request.chunks == [chunk]
+    if output_language == "darija":
+        assert "جاوب بالدارجة المغربية" in PromptTemplates.get_system_prompt(request.language)
+        assert "أجب بالعربية الفصحى" not in PromptTemplates.get_system_prompt(request.language)
+
+
 class TestConsecutiveLowConfidence:
     """Wave 17: FAQAgent consecutive_low_confidence counter tracking."""
 

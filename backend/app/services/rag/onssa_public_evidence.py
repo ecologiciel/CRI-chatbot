@@ -17,6 +17,7 @@ from app.schemas.rag import RetrievedChunk
 from app.services.guardrails.pii_masker import get_pii_masker
 from app.services.rag.generation import GenerationService
 from app.services.rag.numeric_evidence import NUMERIC_QUESTION, normalize_excerpt
+from app.services.rag.onssa_language import TRANSLATED_PASSAGES, public_topic
 from app.services.rag.retrieval import _complete_provenance, _safe_page_numbers
 
 PREFIX = "Corpus ONSSA · "
@@ -234,11 +235,14 @@ def _select(
 
 
 async def answer_onssa_public_evidence(
-    tenant: TenantContext, query: str, *, fallback: bool = False
+    tenant: TenantContext, query: str, *, fallback: bool = False, language: str = "fr"
 ) -> dict | None:
     """Return exact excerpts only, with the same delivery check as generated answers."""
-    if re.search(r"[\u0600-\u06ff]", query) or re.search(
-        r"\[(?:CIN|DOSSIER|IBAN|PHONE|EMAIL)_\d+\]", query
+    if re.search(r"\[(?:CIN|DOSSIER|IBAN|PHONE|EMAIL)_\d+\]", query):
+        return None
+    target = public_topic(query) if language in {"ar", "darija"} else None
+    if (language != "fr" and target is None) or (
+        language == "fr" and re.search(r"[\u0600-\u06ff]", query)
     ):
         return None
     text = _fold(query)
@@ -266,6 +270,9 @@ async def answer_onssa_public_evidence(
     directories_only = any(word in text for word in ("certificat", "modele")) and any(
         word in text for word in ("export", "import")
     )
+    if target:
+        codes = []
+        topic = Topic((), (target,))
     if not codes and not topic and not (fallback or directories_only):
         return None
     if not codes and not topic and (NUMERIC_QUESTION.search(query) or years):
@@ -338,6 +345,12 @@ async def answer_onssa_public_evidence(
     selected = _select(passages, query, topic, codes)
     if not selected:
         return None
+    localized_answer = None
+    if target:
+        original, arabic, darija = TRANSLATED_PASSAGES[target]
+        if selected[0].excerpt != original:
+            return None
+        localized_answer = f"{darija if language == 'darija' else arabic} [1]"
     chunks = list({item.chunk.chunk_id: item.chunk for item in selected}.values())
     sources = GenerationService._build_sources(chunks)
     for source in sources:
@@ -377,8 +390,8 @@ async def answer_onssa_public_evidence(
         )
         paragraphs.append(f"{heading}{excerpt} [{i}]{link}")
     return {
-        "response": "\n\n".join(paragraphs),
-        "language": "fr",
+        "response": localized_answer or "\n\n".join(paragraphs),
+        "language": "ar" if localized_answer else "fr",
         "intent": "onssa_public_evidence",
         "chunk_ids": [chunk.chunk_id for chunk in chunks],
         "sources": sources,

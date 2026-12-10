@@ -168,3 +168,36 @@ async def test_public_delivery_rejects_changed_evidence(report):
     current.content = current.content.replace("5 760", "5 999")
     async with _public_source_guard(tenant, result, session) as valid:
         assert not valid
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "question", "expected", "count"),
+    [
+        (
+            "ar",
+            "حسب حصيلة 2018، ما نسبة الوزن المراقب عند الاستيراد من إجمالي الوزن المراقب؟",
+            "61,94٪",
+            2,
+        ),
+        (
+            "darija",
+            "فحصيلة ديال ٢٠١٨، شحال بالمية كيمثل الوزن اللي تراقب فالاستيراد من مجموع الوزن المراقب؟",
+            "61,94٪",
+            2,
+        ),
+        ("ar", "كم بلغ عدد الشحنات المرفوضة عند الاستيراد في 2018؟", "لا تذكر عدد الشحنات", 1),
+        ("darija", "فحصيلة 2018، شحال من شحنة ترفضات فالاستيراد؟", "ما كاينش عدد الشحنات", 1),
+    ],
+)
+async def test_localized_report_reads_the_same_published_evidence(report, language, question, expected, count):
+    _, tenant = report
+    result = await onssa_bilan.answer_onssa_bilan(tenant, question, language=language)
+    assert expected in result["response"]
+    assert len(result["sources"][0]["passages"]) == count
+    assert result["sources"][0]["language"] == "fr"
+    if count == 1:
+        assert "5 760 [1]" in result["response"]
+    assert await onssa_bilan.answer_onssa_bilan(
+        tenant, question.replace("2018", "2020").replace("٢٠١٨", "٢٠٢٠"), language=language
+    ) is None

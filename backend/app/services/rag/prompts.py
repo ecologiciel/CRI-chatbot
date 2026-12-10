@@ -219,12 +219,25 @@ class PromptTemplates:
     @classmethod
     def get_system_prompt(cls, language: str) -> str:
         """Return system prompt for the given language, defaulting to French."""
+        if language == "darija":
+            return cls.SYSTEM_PROMPTS["ar"].replace(
+                "أجب بالعربية الفصحى.",
+                "جاوب بالدارجة المغربية مكتوبة بالحروف العربية. استعمل تعابير مغربية طبيعية "
+                "وخلي الأرقام والأسماء والشروط كيف ما جاو فالمصادر، حتى إلا كانت الوثائق بالفرنسية.",
+            )
         return cls.SYSTEM_PROMPTS.get(language, cls.SYSTEM_PROMPTS["fr"])
 
     @classmethod
     def get_message(cls, key: str, language: str) -> str:
         """Return a system message by key and language, defaulting to French."""
         messages = cls.MESSAGES.get(key, {})
+        if language == "darija":
+            localized = {
+                "no_answer": "ما لقيتش فالمصادر المتاحة شي معلومة نقدر نأكد بها هاد الجواب.",
+                "error_generic": "وقع مشكل فإعداد الجواب. عافاك عاود جرّب من بعد شوية.",
+                "disclaimer": "هاد الجواب مبني على معلومات جزئية. تأكّد من المؤسسة إلا احتجتي.",
+            }
+            return localized.get(key, messages.get("ar", ""))
         return messages.get(language, messages.get("fr", ""))
 
     @classmethod

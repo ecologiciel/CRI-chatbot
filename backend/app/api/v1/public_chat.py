@@ -40,6 +40,7 @@ from app.services.orchestrator.graph import run_conversation
 from app.services.rag.generation import GenerationService
 from app.services.rag.numeric_evidence import normalize_excerpt
 from app.services.rag.onssa_bilan import answer_onssa_bilan
+from app.services.rag.onssa_language import response_language
 from app.services.rag.onssa_public_evidence import answer_onssa_public_evidence
 from app.services.rag.retrieval import _complete_provenance, _safe_page_numbers
 
@@ -377,11 +378,16 @@ async def _process_public_message(tenant: TenantContext, tenant_record: Tenant, 
     )
     incentive_state = (conversation.metadata_ or {}).get("incentive_state")
     result = None
-    onssa_french = tenant.slug == "onssa" and language == Language.fr
+    onssa_language = (response_language(safe_message) or language.value) if tenant.slug == "onssa" else None
+    onssa_french = onssa_language == "fr"
     if onssa_french:
         result = await answer_onssa_bilan(tenant, safe_message)
         if result is None:
             result = await answer_onssa_public_evidence(tenant, safe_message)
+    elif onssa_language in {"ar", "darija"}:
+        result = await answer_onssa_bilan(tenant, safe_message, language=onssa_language)
+        if result is None:
+            result = await answer_onssa_public_evidence(tenant, safe_message, language=onssa_language)
     if result is None:
         history = await conversations.get_history(tenant, conversation.id, limit=10)
         result = await run_conversation(

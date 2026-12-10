@@ -20,6 +20,7 @@ from app.services.rag.generation import (
     GenerationService,
     get_generation_service,
 )
+from app.services.rag.onssa_language import response_language
 from app.services.rag.prompts import PromptTemplates
 from app.services.rag.retrieval import RetrievalService, get_retrieval_service
 
@@ -91,6 +92,9 @@ class FAQAgent:
         """
         query = state.get("query", "")
         language = state.get("language", "fr")
+        onssa_web = tenant.slug == "onssa" and state.get("channel") == "web"
+        output_language = (response_language(query) if onssa_web else None) or language
+        search_language = None if onssa_web and output_language in {"ar", "darija"} else language
         updates: dict = {}
         low_confidence = True
 
@@ -100,7 +104,7 @@ class FAQAgent:
             retrieval_result = await self._retrieval.retrieve(
                 tenant,
                 safe_query,
-                language=language,
+                language=search_language,
                 allow_language_fallback=True,
             )
 
@@ -108,7 +112,7 @@ class FAQAgent:
             if not retrieval_result.chunks:
                 updates["response"] = PromptTemplates.get_message(
                     "no_answer",
-                    language,
+                    output_language,
                 )
                 updates["confidence"] = 0.0
                 updates["chunk_ids"] = []
@@ -135,10 +139,10 @@ class FAQAgent:
             # Step 4: Generate answer (pass chunks to skip double retrieval)
             gen_request = GenerationRequest(
                 query=query,
-                language=language,
+                language=output_language,
                 conversation_history=history,
                 chunks=retrieval_result.chunks,
-                verify_numbers=tenant.slug == "onssa" and state.get("channel") == "web",
+                verify_numbers=onssa_web,
             )
             gen_response = await self._generation.generate(tenant, gen_request)
 
@@ -176,7 +180,7 @@ class FAQAgent:
             updates["error"] = "faq_agent: execution failed"
             updates["response"] = PromptTemplates.get_message(
                 "error_generic",
-                language,
+                output_language,
             )
             updates["confidence"] = 0.0
             updates["chunk_ids"] = []

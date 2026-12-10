@@ -17,6 +17,7 @@ from app.models.kb import KBChunk, KBDocument
 from app.schemas.rag import RetrievedChunk
 from app.services.rag.generation import GenerationService
 from app.services.rag.numeric_evidence import format_rounded, normalize_excerpt
+from app.services.rag.onssa_language import localized_report_answer, report_question
 from app.services.rag.retrieval import _complete_provenance, _safe_page_numbers
 
 # SHA-256 of the indexed text of the official communiqué n° 03/2019.
@@ -158,7 +159,9 @@ def _matches_reviewed_text(chunks: list[KBChunk]) -> bool:
     return hashlib.sha256(text.encode()).hexdigest() == REPORT_TEXT_HASH
 
 
-def _format_answer(kind: str, precision: int | None, passages: dict[str, Passage]) -> str:
+def _format_answer(
+    kind: str, precision: int | None, passages: dict[str, Passage], language: str = "fr"
+) -> str:
     def value(key: str, index: int = 0) -> int:
         return passages[key].values[index]
 
@@ -185,7 +188,10 @@ def _format_answer(kind: str, precision: int | None, passages: dict[str, Passage
                 if kind == "import_share"
                 else "Part du tonnage contrôlé à l’importation qui a été refoulée"
             )
-            return f"{label} en 2018\n{cited(keys[0])} ÷ {cited(keys[1])} × 100 = {result} %."
+            formula = f"{cited(keys[0])} ÷ {cited(keys[1])} × 100 = {result} %"
+            if language != "fr":
+                return localized_report_answer(kind, language, result, formula)
+            return f"{label} en 2018\n{formula}."
         case "difference":
             delta = value("rejected") - value("destroyed")
             comparator = {1: " de plus à l’importation", -1: " de moins à l’importation"}.get(
@@ -209,6 +215,8 @@ def _format_answer(kind: str, precision: int | None, passages: dict[str, Passage
                 f"Le cumul depuis le lancement de l’opération atteignait {cited('approvals', 1)}."
             )
         case "lots":
+            if language != "fr":
+                return localized_report_answer(kind, language, cited("rejected"))
             return (
                 "Le bilan 2018 ne donne pas le nombre de lots refoulés à l’importation. "
                 f"Il indique que {cited('rejected')} tonnes ont été refoulées. "
@@ -221,15 +229,30 @@ def _integer(value: int) -> str:
     return f"{value:,}".replace(",", " ")
 
 
-async def answer_onssa_bilan(tenant: TenantContext, query: str) -> dict | None:
-    question = _question(query)
+async def answer_onssa_bilan(
+    tenant: TenantContext, query: str, *, language: str = "fr"
+) -> dict | None:
+    question = _question(query) if language == "fr" else report_question(query)
+    result_language = "fr" if language == "fr" else "ar"
+
+    def unavailable(french: str) -> dict:
+        return {
+            "response": {
+                "ar": "لا أستطيع التحقق من هذه المعلومة في حصيلة 2018 المتاحة.",
+                "darija": "ما قدرتش نتأكّد من هاد المعلومة فالحصيلة المتاحة ديال 2018.",
+            }.get(language, french),
+            "language": result_language,
+        }
     if question is None:
         return None
     kind, precision = question
     if precision is not None and precision > 12:
         return {
-            "response": "Ce calcul est disponible avec un arrondi de 0 à 12 décimales.",
-            "language": "fr",
+            "response": {
+                "ar": "يمكن تقريب نتيجة هذا الحساب إلى ما بين 0 و12 منزلة عشرية.",
+                "darija": "نقدر ندوّر نتيجة هاد الحساب من 0 حتى لـ12 رقم من بعد الفاصلة.",
+            }.get(language, "Ce calcul est disponible avec un arrondi de 0 à 12 décimales."),
+            "language": result_language,
         }
 
     async with tenant.db_session() as session:
@@ -257,18 +280,12 @@ async def answer_onssa_bilan(tenant: TenantContext, query: str) -> dict | None:
             )
         ).all()
     if not rows:
-        return {
-            "response": "Je ne dispose pas du bilan 2018 validé pour vérifier cette donnée.",
-            "language": "fr",
-        }
+        return unavailable("Je ne dispose pas du bilan 2018 validé pour vérifier cette donnée.")
 
     document = rows[0][0]
     report_chunks = [chunk for doc, chunk in rows if doc.id == document.id]
     if not _matches_reviewed_text(report_chunks):
-        return {
-            "response": "Je ne peux pas vérifier l’intégralité du bilan 2018.",
-            "language": "fr",
-        }
+        return unavailable("Je ne peux pas vérifier l’intégralité du bilan 2018.")
     chunks = [
         RetrievedChunk(
             chunk_id=chunk.qdrant_point_id,
@@ -294,10 +311,7 @@ async def answer_onssa_bilan(tenant: TenantContext, query: str) -> dict | None:
     if len(passages) != len(REQUIRED[kind]) or (
         precision is not None and not passages[REQUIRED[kind][1]].values[0]
     ):
-        return {
-            "response": "Je ne peux pas vérifier la donnée demandée dans le bilan 2018.",
-            "language": "fr",
-        }
+        return unavailable("Je ne peux pas vérifier la donnée demandée dans le bilan 2018.")
 
     cited_chunks = list({p.chunk.chunk_id: p.chunk for p in passages.values()}.values())
     sources = GenerationService._build_sources(cited_chunks)
@@ -310,9 +324,10 @@ async def answer_onssa_bilan(tenant: TenantContext, query: str) -> dict | None:
         }
         for number, passage in enumerate(passages.values(), start=1)
     ]
+    response = _format_answer(kind, precision, passages, language)
     return {
-        "response": _format_answer(kind, precision, passages),
-        "language": "fr",
+        "response": response,
+        "language": result_language,
         "intent": "onssa_bilan",
         "chunk_ids": [chunk.chunk_id for chunk in cited_chunks],
         "sources": sources,

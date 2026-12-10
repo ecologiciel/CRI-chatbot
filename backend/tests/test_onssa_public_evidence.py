@@ -117,3 +117,29 @@ async def test_certificate_matches_direction_product_and_country_without_generat
     )
     assert result["chunk_ids"] == ["valide-certificats-Exportation"]
     assert "exportation-lait-bresil.pdf" in result["response"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "question", "expected"),
+    [
+        ("ar", "أين يودع صاحب منشأة غذائية طلب الترخيص الصحي وما محتوى الملف؟", "شق إداري وشق تقني"),
+        ("darija", "فين نحط طلب الترخيص الصحي لوحدة غذائية وشنو فالدوسي؟", "واحد إداري وواحد تقني"),
+    ],
+)
+async def test_localized_answer_requires_the_reviewed_french_passage(language, question, expected):
+    original = (
+        "L’exploitant dépose la demande auprès du service d’inspection de l’ONSSA compétent "
+        "pour la province d’implantation. Le dossier comprend des volets administratif et technique. "
+        "Les formulaires distincts sont publiés sur la page des établissements agroalimentaires."
+    )
+    row = corpus_row("agrements", "Autorisations", "Établissements alimentaires", original)
+    tenant = tenant_with(row)
+    result = await answer_onssa_public_evidence(tenant, question, language=language)
+    assert expected in result["response"]
+    [source] = result["sources"]
+    assert source["language"] == "fr"
+    assert source["passages"][0]["excerpt"] == original
+
+    row[1].content = row[1].content.replace("administratif et technique", "technique uniquement")
+    assert await answer_onssa_public_evidence(tenant, question, language=language) is None

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -51,7 +52,11 @@ def corpus(monkeypatch):
     }
 
     async def load(tenant, groups, *, source_url):
-        return [("public", chunks[source_url])]
+        chunk = chunks[source_url]
+        if source_url == numbers.APPROVALS:
+            overlap = replace(chunk, chunk_id="overlap", content=chunk.content.splitlines()[0])
+            return [("public", overlap), ("public", chunk)]
+        return [("public", chunk)]
 
     monkeypatch.setattr(numbers, "load_onssa_chunks", load)
     return chunks
@@ -102,6 +107,8 @@ async def test_calculates_from_active_passages(corpus, language, query, expected
     assert public.url == reference
     if "#page=" in reference:
         assert public.page_numbers == [int(reference.split("#page=")[1])]
+    if reference == numbers.ATP:
+        assert answer["chunk_ids"] == [corpus[numbers.APPROVALS].chunk_id]
     if reference.startswith(numbers.TARIFF):
         assert "DH TTC" in public.passages[-1].excerpt and "[AMOUNT" not in public.passages[-1].excerpt
 

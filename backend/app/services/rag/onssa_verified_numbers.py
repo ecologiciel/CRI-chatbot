@@ -161,8 +161,10 @@ def _atp_answer(query: str, chunks: list[RetrievedChunk], darija: bool) -> dict 
         return None
     if not re.search(r"استبع(?:د|اد)|استثناء|خارج الحساب|بلا", query):
         return None
+    # The chunk before this one can contain the same sentence through overlap.
+    # Keep the passage that also contains the original locator.
     fact = _locate(
-        chunks,
+        [chunk for chunk in chunks if ATP in chunk.content.split()],
         r"contrôle avant la mise en service, un contrôle sanitaire tous les (trois|\d+) ans "
         r"et le contrôle de qualification au moins tous les (six|\d+) ans\.",
     )

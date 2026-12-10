@@ -21,6 +21,20 @@ _DARIJA_WORDS = re.compile(
 _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 
 
+EID_2024_COMMUNIQUE_URLS = (
+    "https://www.onssa.gov.ma/wp-content/uploads/2024/03/CP-indentification-version-francaise.pdf",
+    "https://www.onssa.gov.ma/wp-content/uploads/2024/03/CP-indentification-version-arabe.pdf",
+)
+_EID_INSCRIPTION_IN_VISUAL_ORDER = re.compile(
+    r"(?<!\w)(?:ال[اأ]ضحى\s+عيد|ىحض(?:ل[اأ]{2}|[اأ]ل[اأ]?)\s+ديع)(?!\w)"
+)
+
+
+def normalize_eid_inscription(text: str) -> str:
+    """Restore the published inscription when PDF extraction used visual order."""
+    return _EID_INSCRIPTION_IN_VISUAL_ORDER.sub("عيد الأضحى", text)
+
+
 def normalize_arabic(query: str) -> str:
     return "".join(
         char for char in unicodedata.normalize("NFKC", query).translate(_DIGITS)

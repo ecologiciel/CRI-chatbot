@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 import time
 import uuid
+from dataclasses import replace
 
 import structlog
 from prometheus_client import Counter, Histogram
@@ -35,6 +36,7 @@ from app.services.rag.numeric_evidence import (
     NUMERIC_QUESTION,
     validate_numeric_answer,
 )
+from app.services.rag.onssa_language import EID_2024_COMMUNIQUE_URLS, normalize_eid_inscription
 from app.services.rag.prompts import PromptTemplates
 from app.services.rag.retrieval import get_retrieval_service
 
@@ -224,6 +226,18 @@ class GenerationService:
 
             # 5. Anonymize chunks
             anonymized_chunks = self._anonymize_chunks(chunks)
+            eid_communique_used = tenant.slug == "onssa" and language in {"ar", "darija"} and any(
+                chunk.metadata.get("source_url") in EID_2024_COMMUNIQUE_URLS for chunk in anonymized_chunks
+            )
+            if eid_communique_used:
+                # Keep the indexed passage and citation intact. Repair only the
+                # known inscription in the copy used to generate the answer.
+                anonymized_chunks = [
+                    replace(chunk, content=normalize_eid_inscription(chunk.content))
+                    if chunk.metadata.get("source_url") in EID_2024_COMMUNIQUE_URLS
+                    else chunk
+                    for chunk in anonymized_chunks
+                ]
 
             # 6. Build prompt
             history_turns = self._anonymize_history(
@@ -253,6 +267,8 @@ class GenerationService:
             # 8. Build response
             latency_ms = (time.monotonic() - start_time) * 1000
             answer = gemini_response.text
+            if eid_communique_used:
+                answer = normalize_eid_inscription(answer)
             passages = {}
             if numeric:
                 verified = validate_numeric_answer(answer, safe_query, anonymized_chunks)

@@ -2,7 +2,7 @@
 
 import os
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -214,6 +214,46 @@ def _make_generation_service(
 # ---------------------------------------------------------------------------
 # Tests — Full pipeline
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "title_in_source", "title_in_answer", "official_source"),
+    [
+        ("ar", "الاضحى  عيد", "ىحضلاا ديع", True),
+        ("darija", "ىحضلاا ديع", "الاضحى عيد", True),
+        ("darija", "عيد الأضحى", "عيد الأضحى", True),
+        ("ar", "ىحضألا ديع", "ىحضألا ديع", True),
+        ("ar", "الاضحى عيد", "ىحضلاا ديع", False),
+    ],
+)
+async def test_eid_inscription_is_repaired_in_prompt_and_answer(
+    language, title_in_source, title_in_answer, official_source
+):
+    service, _, gemini, _ = _make_generation_service()
+    url = (
+        "https://www.onssa.gov.ma/wp-content/uploads/2024/03/CP-indentification-version-francaise.pdf"
+        if official_source
+        else "https://www.onssa.gov.ma/communiques-de-presse/"
+    )
+    source_text = f'Une boucle portant la mention « {title_in_source} ».'
+    raw_answer = f'النقش على الحلقة هو « {title_in_answer} ».'
+    chunk = RetrievedChunk("chunk", "document", source_text, 0.9, {"source_url": url})
+    gemini.generate.return_value = _make_gemini_response(raw_answer)
+
+    response = await service.generate(
+        replace(TEST_TENANT, slug="onssa"),
+        GenerationRequest(query="ما الكتابة على الحلقة؟", language=language, chunks=[chunk]),
+    )
+
+    prompt = gemini.generate.await_args.args[0].contents
+    inscription = "عيد الأضحى"
+    expected_prompt = source_text.replace(title_in_source, inscription) if official_source else source_text
+    expected_answer = raw_answer.replace(title_in_answer, inscription) if official_source else raw_answer
+    assert expected_prompt in prompt
+    assert response.answer == expected_answer
+    assert chunk.content == source_text
+    assert response.sources[0]["url"] == url
 
 
 class TestGenerationSuccess:
